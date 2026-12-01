@@ -3366,7 +3366,9 @@ def _polars_col_buffers(pf):
     get_ptr = ctypes.pythonapi.PyCapsule_GetPointer
     get_ptr.restype = ctypes.c_void_p
     get_ptr.argtypes = [ctypes.py_object, ctypes.c_char_p]
-    addr = get_ptr(pf.__arrow_c_stream__(), b"arrow_array_stream")
+    # keep the capsule alive while its stream pointer is borrowed
+    cap = pf.__arrow_c_stream__()
+    addr = get_ptr(cap, b"arrow_array_stream")
     stream = ArrowArrayStream.from_address(addr)
     get_next = ctypes.CFUNCTYPE(
         ctypes.c_int,
