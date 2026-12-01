@@ -99,7 +99,7 @@ test-command = "python {project}/tools/smoke_wheel.py"
 environment = { CFLAGS = "-O3 -DNDEBUG -fvisibility=hidden -flto", LDFLAGS = "-flto -Wl,--strip-all" }
 
 [tool.cibuildwheel.macos]
-# See the linux table. ld64's -S/-x are the `strip -Sx` pair (debug and
+# ld64's -S/-x are the `strip -Sx` pair (debug and
 # local symbols; globals stay).
 environment = { CFLAGS = "-O3 -DNDEBUG -fvisibility=hidden -flto", LDFLAGS = "-flto -Wl,-S -Wl,-x" }
 

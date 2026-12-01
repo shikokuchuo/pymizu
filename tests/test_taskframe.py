@@ -202,8 +202,7 @@ def test_size_pass_view_carried_into_write(pool):
     # the write pass consumes the size pass's open buffer view — one
     # negotiation per leaf, so an exporter refusing a second export still
     # stages as buffer leaves: big by reference (a read-only view), small
-    # a writable copy. The P-17 write-pass decline this replaces is gone
-    # by construction: the write never re-exports.
+    # a writable copy.
     big = np.full(16000, 1.0)  # 125 KiB: past the zero-copy floor
     flaky = BufferFailAfterFirst(np.full(10, 2.0))
     out = pool.submit(two_buffers, big, flaky).collect(timeout=15)
@@ -290,7 +289,7 @@ def dict_frame(n=24000):
 
 def test_frame_rebuild_complex_na():
     # a complex payload's None rebuilds as the NA pair, never a
-    # malformed-state error (P-15)
+    # malformed-state error
     f = _frame_rebuild(["z"], [("Z", [1 + 2j, None, 3 - 1j])], None)
     out = f.to_dict()["z"]
     assert out[0] == 1 + 2j and out[2] == 3 - 1j
@@ -312,14 +311,11 @@ def test_frame_arg_zero_copy_view(pool):
     assert head["i"] == [-(2**31), 1, 2]
     assert math.isnan(head["x"][0]) and head["x"][1:] == [0.5, 1.0]
     assert head["s"] == [None, "s1", "s2"]
-    # and again: the region recycled back to the free list
     report = pool.submit(frames_report, big_frame()).collect(timeout=10)
     assert report[0][0]["i"] == "_ShmView"
 
 
 def test_small_frame_arg_pickles(pool):
-    # below the floor the whole task tuple pickles: a copy-backed Frame,
-    # values exact
     report = pool.submit(frames_report, big_frame(100)).collect(timeout=5)
     backing, head = report[0]
     assert backing["i"] != "_ShmView" and backing["x"] != "_ShmView"

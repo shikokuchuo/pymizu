@@ -367,7 +367,7 @@ def _settle_via_loop(st: _Any, settle: _Any, arg: _Any) -> None:
     try:
         loop.call_soon_threadsafe(settle, st, arg)
     except RuntimeError:
-        settle(st, arg)  # a closed loop: settle in place
+        settle(st, arg)
 
 
 def settle_channel(ch: pymizu.Channel, value: _Any) -> None:
@@ -462,8 +462,6 @@ class _PoolState:
                     return
                 colls = [c for c in self.collections if not c.done]
                 if not colls and left == 0:
-                    # the sticky arm drops only on a wake that finds
-                    # nothing enrolled; a worked pass leaves it standing
                     if first and n == 0:
                         self._disarm()
                     return
@@ -475,9 +473,6 @@ class _PoolState:
                     )
                     for c in colls:
                         if not _collection_ready(c, term):
-                            # the morsel trim, as the sync collect's
-                            # passes: dead-weight runners cancel into a
-                            # wake
                             if c.pre_scan is not None:
                                 c.pre_scan(term)
                             continue
@@ -548,7 +543,6 @@ def _fail_all(st: _PoolState, exc: BaseException) -> None:
         # best-effort: the pool may already be gone — nothing to withdraw
         # from then, and the flags still clear
         st.pool_h._tasks_release(tasks)
-    # the singles half, one C sweep over the registry
     st.pool_h._singles_fail(exc)
     for c in colls:
         c.done = True
@@ -569,8 +563,6 @@ def _arm(st: _PoolState, loop: _asyncio.AbstractEventLoop) -> bool:
     a publish's signal ended at its closed call_soon_threadsafe (the C
     callback's RuntimeError disarm), so no pump rides that wake."""
     if st.armed and st.loop is not loop:
-        # as the channel's: the old loop closed; fail its waiters and
-        # re-capture
         _fail_all(st, RuntimeError("pymizu: event loop changed"))
         st.armed = False
     if st.armed:
@@ -603,7 +595,6 @@ def _enroll_collection(
         st.pool_h._tasks_enroll(c.tasks)
     try:
         if c.tasks and _collection_ready_now(st, c):
-            # already terminal: settle here, never arming
             _settle_collection(st, c)
             return fut
         fresh_arm = _arm(st, loop)

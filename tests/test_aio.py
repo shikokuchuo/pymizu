@@ -61,7 +61,6 @@ def test_recv_async(ch):
 
 
 def test_recv_async_fifo(ch):
-    # several outstanding calls resolve in FIFO call order
     async def main():
         f1 = ch.recv_async()
         f2 = ch.recv_async()
@@ -79,7 +78,7 @@ def test_recv_async_arm_after_data():
     try:
 
         async def main():
-            peer.send(1)  # physically in the ring before the arm
+            peer.send(1)
             fut = host.recv_async()
             assert fut.done()
             assert fut.result() == 1
@@ -258,7 +257,7 @@ def test_channel_closed_loop_settle_with_callback(ch):
 
     asyncio.run(first())
     ch.send(1)
-    time.sleep(0.2)  # the wake bounces off the closed loop
+    time.sleep(0.2)
 
     async def second():
         assert await ch.recv_async() == 1
@@ -290,7 +289,6 @@ def test_recv_async_cancelled_head_skipped():
 
 
 def test_recv_async_terminal_skips_cancelled():
-    # the terminal broadcast skips a cancelled waiter
     host, peer = chan_pair()
     try:
 
@@ -310,8 +308,6 @@ def test_recv_async_terminal_skips_cancelled():
 
 
 def test_recv_async_cancelled_middle_keeps_order():
-    # a cancelled waiter mid-FIFO consumes nothing: the live waiters
-    # resolve in arrival order
     host, peer = chan_pair()
     try:
 
@@ -359,8 +355,6 @@ def test_recv_batch_async_cancelled_batch_skipped(n):
 
 
 def test_channel_drain_error_fails_waiters():
-    # a handle broken under an armed drain fails the waiters with the
-    # closed-handle error
     host, peer = chan_pair()
     try:
 
@@ -428,7 +422,6 @@ def test_async_for_reentry_skips_a_foreign_payload():
 
 
 def test_recv_batch_async():
-    # a batch waiter resolves with the burst as one list
     host, peer = chan_pair()
     try:
 
@@ -444,7 +437,6 @@ def test_recv_batch_async():
 
 
 def test_recv_batch_async_one_returns_list():
-    # n=1 keeps the batch return type, unlike a single receive
     host, peer = chan_pair()
     try:
 
@@ -461,7 +453,6 @@ def test_recv_batch_async_one_returns_list():
 
 
 def test_recv_batch_async_fills_n():
-    # the batch resolves with exactly n; the rest keeps its order
     host, peer = chan_pair()
     try:
 
@@ -478,7 +469,6 @@ def test_recv_batch_async_fills_n():
 
 
 def test_recv_batch_async_mixed_fifo():
-    # single and batch waiters share the FIFO: call order, right arities
     host, peer = chan_pair()
     try:
 
@@ -590,7 +580,7 @@ def test_recv_batch_async_index_n():
 
         async def main():
             fut = host.recv_batch_async(Index(2))
-            peer.send_batch(["a", "b", "c"])  # in the ring before the drain
+            peer.send_batch(["a", "b", "c"])
             assert await fut == ["a", "b"]
             assert await host.recv_async() == "c"
 
@@ -694,7 +684,6 @@ def test_channel_quantum_cap_reschedule():
 
 
 def test_close_settles_pending_recv(ch):
-    # a completed close settles pending recv futures with CLOSED
     async def main():
         fut = ch.recv_async()
         assert ch.close()
@@ -704,8 +693,6 @@ def test_close_settles_pending_recv(ch):
 
 
 def test_settle_tolerates_a_done_future():
-    # the settle helper's contract: set_result/set_exception on an
-    # already-settled waiter is a no-op
     from pymizu import _aio
 
     async def main():
@@ -832,7 +819,6 @@ def test_collect_async(pool):
 
 
 def test_await_task_error(pool):
-    # a task error rejects with the flattened remote error
     async def main():
         task = pool.submit(fail_at, 4, 4)
         with pytest.raises(pymizu.TaskError):
@@ -871,8 +857,7 @@ def test_blocking_collect_refuses_armed_task(pool):
 
 def test_failed_collection_enroll_keeps_existing_consumer(pool):
     # a conflicting collection enrollment is all-or-nothing: it must not
-    # disturb the conflicting task's existing consumer (the old per-task
-    # rollback cleared every task's flag, including that legitimate one)
+    # disturb the conflicting task's existing consumer
     async def main():
         t1 = pool.submit(square, 5)
         t2 = pool.submit(square, 6)
@@ -933,8 +918,6 @@ def test_pool_destroy_settles():
 
 
 def test_pool_pump_error_fails_waiters():
-    # a handle broken under an armed pump fails the waiters with the
-    # closed-handle error
     p = pymizu.Pool.create(1)
     try:
 
@@ -1067,7 +1050,7 @@ def test_collect_async_on_destroyed_pool_rolls_back():
             with pytest.raises(ValueError, match="closed"):
                 task.collect_async()
             with pytest.raises(ValueError, match="closed"):
-                task.collect_async()  # no flag left behind
+                task.collect_async()
 
         asyncio.run(main())
     finally:
@@ -1193,13 +1176,13 @@ def test_arm_survives_settle_and_detach(pool):
         pool._h._aio = _aio._PoolState(rec)
         t1 = pool.submit(sleep_ident, 0.2)
         assert await t1.collect_async() == 0.2
-        assert pool._h._aio.armed  # the emptied set kept the arm
+        assert pool._h._aio.armed
         t2 = pool.submit(sleep_ident, 0.2)
         f2 = t2.collect_async()
         assert rec.arm_calls == 1  # reused, never re-armed
         f2.cancel()
         await asyncio.sleep(0)
-        assert pool._h._aio.armed  # a detach is not a disarm
+        assert pool._h._aio.armed
         pool._h._aio._pump()  # the empty wake: the disarm lands here
         assert not pool._h._aio.armed
         assert t2.collect(timeout=5) == 0.2
@@ -1235,7 +1218,6 @@ def test_enrollment_never_scans_the_enrolled_set(pool):
 
 
 def test_blocking_collect_beside_an_armed_pool(pool):
-    # a non-enrolled task's blocking collect works while the pool is armed
     async def main():
         t1 = pool.submit(sleep_ident, 0.3)
         fut = t1.collect_async()
@@ -1276,7 +1258,6 @@ def test_collect_any_async(pool):
         idx, val = await pool.collect_any_async(tasks)
         assert idx == 0
         assert abs(val - 0.5) < 1e-9
-        # the losers stay collectible
         rest = [t.collect(timeout=5) for t in tasks[1:]]
         assert rest[0] == pytest.approx(1.0)
         assert rest[1] == pytest.approx(1.5)
@@ -1293,7 +1274,6 @@ def test_collect_all_async(pool):
 
 
 def test_collect_all_async_one_future(pool):
-    # one Future per collection, never one per task
     async def main():
         tasks = [pool.submit(square, i) for i in range(8)]
         fut = pool.collect_all_async(tasks)
@@ -1448,8 +1428,8 @@ def test_collection_cancel_at_settle_detaches_late(pool):
         deadline = time.monotonic() + 5
         while not pool._h._tasks_terminal([task])[0]:
             assert time.monotonic() < deadline
-            time.sleep(0.001)  # hold the loop: the wake queues behind it
-        time.sleep(0.05)  # the wake's trampoline is queued
+            time.sleep(0.001)
+        time.sleep(0.05)
         fut.cancel()
         await asyncio.sleep(0.05)
         assert fut.cancelled()
@@ -1558,7 +1538,6 @@ def test_map_collect_async_numpy_scalars(pool):
 
 
 def test_map_collect_async_error(pool):
-    # a runner error rejects with the failing element's index
     async def main():
         m = pool.map(fail_at, [1, 2, 3, 3], args=(3,))
         with pytest.raises(pymizu.TaskError) as exc_info:
@@ -1569,7 +1548,6 @@ def test_map_collect_async_error(pool):
 
 
 def test_map_collect_async_cancel_detaches(pool):
-    # cancelling the Future detaches: the handle collects blocking again
     async def main():
         m = pool.map(square, range(4))
         fut = m.collect_async()
@@ -1773,7 +1751,7 @@ def test_pool_signal_coalesces_into_one_wake():
 
         asyncio.run(main())
     finally:
-        h.destroy()  # the shutdown broadcast breaks the worker's park
+        h.destroy()
         if th is not None:
             th.join(timeout=5)
             assert not th.is_alive()
@@ -1807,7 +1785,7 @@ def test_pool_pump_quantum_split():
 
         asyncio.run(main())
     finally:
-        h.destroy()  # the shutdown broadcast breaks the worker's park
+        h.destroy()
         if th is not None:
             th.join(timeout=5)
             assert not th.is_alive()
@@ -1837,7 +1815,7 @@ def test_collection_pump_quantum_split():
 
         asyncio.run(main())
     finally:
-        h.destroy()  # the shutdown broadcast breaks the worker's park
+        h.destroy()
         if th is not None:
             th.join(timeout=5)
             assert not th.is_alive()

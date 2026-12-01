@@ -1,7 +1,7 @@
 /* pyshmframe.h — the pulled-batch Arrow stream state shared by interop.c's
- * frame paths (the 'I' inline writer and the core's MIZL writer, which
- * moved upstream to libmizu's arrow.c), the custom-row_names blob emitter,
- * and shmframe.c's export-provenance registry (Phase 3.8). */
+ * frame paths (the 'I' inline writer and the core's MIZL writer), the
+ * custom-row_names blob emitter, and shmframe.c's export-provenance
+ * registry. */
 
 #ifndef PYMIZU_SHMFRAME_H
 #define PYMIZU_SHMFRAME_H
@@ -63,7 +63,7 @@ size_t mizu_py_blob_frame(uint8_t *dst, char **names, int ncols, int64_t rows,
 
 /* Drain an __arrow_c_stream__ producer into a fresh column block: a single
    batch's columns whose fcol layout IS the Arrow layout adopt the
-   producer's buffers behind one mizu_arrow_hold (nulls included — the
+   producer's buffers behind one mizu_py_arrow_hold (nulls included — the
    validity bitmap adopts with the values); the rest copy per column
    (multi-batch concat, typed conversions, string gathers). Names from the
    schema children; nrow the drained row count. NULL with an exception set
@@ -71,7 +71,7 @@ size_t mizu_py_blob_frame(uint8_t *dst, char **names, int ncols, int64_t rows,
    failure the export's own text). */
 struct frame_cols *ixs_frame_cols_build(PyObject *obj);
 
-// shmframe.c: the export-provenance registry (Phase 3.8) -------------------------
+// shmframe.c: the export-provenance registry -------------------------------------
 
 /* A region-backed Frame's Arrow export records what each acquisition
    handed out; an outgoing frame whose columns all match one acquisition's
@@ -84,7 +84,7 @@ void pymizu_shmframe_pv_unregister(const void *owner);
 struct pv_entry;   /* shmframe.c's provenance record */
 int pymizu_shmframe_pv_match(ixs *x, char **names, mizu_slot_hdr *hdr,
                              uint8_t *payload, uint32_t inline_max);
-/* The per-column match (F2): hits filled with the matched entries (NULL
+/* The per-column match: hits filled with the matched entries (NULL
    on a miss), the hit count returned. */
 int pymizu_shmframe_pv_match_cols(ixs *x, char **names,
                                   struct pv_entry const **hits);

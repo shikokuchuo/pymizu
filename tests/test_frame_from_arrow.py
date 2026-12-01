@@ -403,7 +403,6 @@ def test_from_arrow_duckdb_relation():
 
 
 def test_from_arrow_edge_cases():
-    # zero rows / zero-length columns
     f = pymizu.Frame.from_arrow(
         pa.table(
             {
@@ -418,7 +417,6 @@ def test_from_arrow_edge_cases():
     assert len(f) == 0
     d = f.to_dict()
     assert len(d["i"]) == 0 and d["s"] == [] and d["d"] == []
-    # an all-null column
     f = pymizu.Frame.from_arrow(
         pa.table({"i": pa.array([None, None, None], type=pa.int32())})
     )
@@ -440,7 +438,6 @@ def test_from_arrow_edge_cases():
 
 
 def test_from_arrow_below_floor_pickles():
-    # a small constructed frame takes the pickle fallback; nulls intact
     t = pa.table(
         {
             "x": pa.array([1.5, None, 3.5]),
@@ -589,7 +586,6 @@ def test_from_arrow_ns_wire_verbatim():
 
 
 def test_from_arrow_ns_echo_peer():
-    # the spawned-peer harness: the region handoff between real processes
     peer = """
 import pymizu
 while True:
@@ -637,7 +633,7 @@ def test_from_arrow_ns_skew_fallback():
 def test_from_arrow_sm_verbatim():
     # the s/m corollary: second/millisecond columns adopt verbatim and
     # surface at their own unit (no coerced µs); a far-future timestamp[s]
-    # past the old 9e18 µs decline round-trips exactly, copy arm included
+    # past 9e18 µs round-trips exactly, copy arm included
     t = pa.table(
         {
             "s": pa.array([1 << 60, None, 1700000000], type=pa.timestamp("s")),
@@ -823,11 +819,9 @@ def test_from_arrow_malformed_offsets_declined():
 
 
 def test_from_arrow_producer_failures():
-    # no __arrow_c_stream__
     with pytest.raises(pymizu.MizuError, match="no __arrow_c_stream__"):
         pymizu.Frame.from_arrow(object())
 
-    # the export itself fails
     class BadExport:
         def __arrow_c_stream__(self):
             raise RuntimeError("no stream today")
@@ -843,7 +837,6 @@ def test_from_arrow_producer_failures():
     with pytest.raises(pymizu.MizuError, match="needs pyarrow"):
         pymizu.Frame.from_arrow(NoPyArrow())
 
-    # a non-capsule return
     class BadCapsule:
         def __arrow_c_stream__(self):
             return 42
@@ -859,7 +852,6 @@ def test_from_arrow_producer_failures():
     with pytest.raises(pymizu.MizuError, match="unknown error"):
         pymizu.Frame.from_arrow(prod)
 
-    # a non-struct root (a bare array, not a table)
     with pytest.raises(pymizu.MizuError, match="not a struct"):
         pymizu.Frame.from_arrow(pa.chunked_array([[1.5, 2.5]]))
 
@@ -941,7 +933,7 @@ class UnknownNullsStream(RawArrowStream):
 
 def test_from_arrow_unknown_null_count():
     # a spec-legal producer count of -1: the export serves the popcount,
-    # never a bare MemoryError (P-14). The producer must stay referenced:
+    # never a bare MemoryError. The producer must stay referenced:
     # the adoption borrows its buffers
     prod = UnknownNullsStream([("g", "x", [([1.5, 2.0, 3.0], [1, 0, 1])])])
     f = pymizu.Frame.from_arrow(prod)
@@ -954,7 +946,7 @@ def test_from_arrow_unknown_null_count():
 
 def test_frame_rebuild_rejects_a_surrogate_tz():
     # a crafted pickle state with a lone-surrogate tz raises the
-    # malformed-state ValueError, never a SystemError (P-20)
+    # malformed-state ValueError, never a SystemError
     f = pymizu.Frame.from_arrow(
         pa.table({"ts": pa.array([0, 1], type=pa.timestamp("us", tz="UTC"))})
     )
@@ -1154,7 +1146,7 @@ def test_frame_export_stream_schema_served_once():
         fields[2]
     )
     release = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(fields[3])
-    schema = (ctypes.c_byte * 96)()  # ArrowSchema: 9 pointer-sized fields
+    schema = (ctypes.c_byte * 96)()  # ArrowSchema is 72 bytes (9 fields)
     try:
         assert get_schema(addr, schema) == 0
         sfields = ctypes.cast(schema, ctypes.POINTER(ctypes.c_void_p))

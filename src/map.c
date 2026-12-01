@@ -1,18 +1,7 @@
-/* pymizu Pool.map staging and worker-side context — one fresh mizu region
-   per map call, holding a 128-byte header, ONE pickled descriptor stream
-   ((fn, args, kwargs), or (fn, args, kwargs, x) when x rides the
-   descriptor), an optional bare-bytes x section (a C-contiguous buffer of
-   a supported dtype, wrapped once per worker and indexed per element), the
-   morsel state (cancel word + generation on one cache line, the shared
-   cursor alone on the next, then the CLAIM array of (generation << 2) |
-   state words), and an optional template output area (n x m results
-   written in place by the runners, gathered with one copy — or none, as a
-   view). Runner tasks are ordinary pool tasks and this file touches
+/* pymizu Pool.map staging and worker-side context. Runner tasks are
+   ordinary pool tasks and this file touches
    no pool internals: the signal words arrive as an opaque capsule the
-   caller created in-process. The layout mirrors the R package's map.c.
-   Prepared maps re-arm in place: _map_reset bumps the generation and the
-   runner payloads carry it, so a prior run's straggler fails its
-   first-call CAS against the re-armed word. */
+   caller created in-process. */
 
 #include <limits.h>
 #include <stdlib.h>
@@ -23,8 +12,8 @@
 #include "mizu.h"
 #include "mizu_ext.h"
 
-static PyObject *MizuErr;   /* pymizu.MizuError (borrowed at registration) */
-static PyObject *MizuShmErr;   /* pymizu.ShmError */
+static PyObject *MizuErr;   /* pymizu.MizuError (incref'd at registration) */
+static PyObject *MizuShmErr;
 
 /* The map region's protocol half — the 128-byte header, the morsel-state
    words, the claim CAS, the AIMD batch sizing, reset/trim, and the lost-set
@@ -375,10 +364,10 @@ static PyObject *py_map_close(PyObject *Py_UNUSED(module), PyObject *caps) {
   }
   void *p = PyCapsule_GetPointer(caps, MIZU_PY_MAP_CAPSULE);
   if (p == NULL) {
-    PyErr_Clear();   /* tolerate a NULL payload */
+    PyErr_Clear();
     Py_RETURN_NONE;
   }
-  if (p == MIZU_PYMAP_CLOSED) Py_RETURN_NONE;   /* idempotent */
+  if (p == MIZU_PYMAP_CLOSED) Py_RETURN_NONE;
   if (PyCapsule_SetPointer(caps, MIZU_PYMAP_CLOSED) < 0) return NULL;
   pymap_free((mizu_pymap *) p);
   Py_RETURN_NONE;
@@ -804,8 +793,6 @@ static PyObject *mapview_arrow_c_array(PyObject *obj, PyObject *args,
     mizu_shm_close(shm, 0);
     return NULL;
   }
-  /* zc stays 0: no counted loan on a map region, so the release skips
-     the unref */
   array->private_data = loan;
   array->buffers = buffers;
   array->release = mizu_py_arrow_array_release;
@@ -946,7 +933,7 @@ static PyObject *py_map_next(PyObject *Py_UNUSED(module),
     Py_RETURN_NONE;
 
   uint64_t lo, hi;
-  mizu_morsel_span_of(&mh->h, m, k, &lo, &hi);   /* 0-based half-open */
+  mizu_morsel_span_of(&mh->h, m, k, &lo, &hi);
   return Py_BuildValue("(KKi)", (unsigned long long) lo,
                        (unsigned long long) hi, help);
 }
@@ -981,7 +968,7 @@ stops every peer within ~a batch. Idempotent.");
 static PyObject *py_map_cancel_set(PyObject *Py_UNUSED(module),
                                    PyObject *caps) {
   void *p = PyCapsule_GetPointer(caps, MIZU_PY_MAP_CAPSULE);
-  if (p == NULL) PyErr_Clear();   /* foreign capsule: no-op */
+  if (p == NULL) PyErr_Clear();
   if (p == NULL || p == MIZU_PYMAP_CLOSED)
     Py_RETURN_NONE;   /* closed or foreign: no-op (runs from unwind paths) */
   mizu_pymap *mh = (mizu_pymap *) p;
@@ -1076,13 +1063,6 @@ static PyObject *py_map_swap_x(PyObject *Py_UNUSED(module), PyObject *args) {
   return NULL;
 }
 
-/* Worker-death lost set, in element space: issued = [0, cursor) clamped to
-   n, lost = issued minus the union of the collected batch histories — a
-   batch in no history was issued but never completed (its claimant died,
-   or fn errored mid-batch); a dead runner's whole history lands here too —
-   it publishes only at exhaustion. histories is a list of per-runner
-   lists of (lo, hi) 0-based half-open element ranges. Returns a list of
-   (lo, hi) tuples. */
 typedef mizu_morsel_span mizu_pyrange;
 
 PyDoc_STRVAR(map_lost_doc,

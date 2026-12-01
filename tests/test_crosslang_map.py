@@ -36,7 +36,6 @@ def test_name_kind(r_pool):
         5.0,
         2.0,
     ]
-    # spec constants, and a numpy array crossing as an R numeric vector
     import numpy as np
 
     out = r_pool.map(
@@ -188,7 +187,6 @@ def test_prepared_swap_conversion_warning_escalates(r_pool):
 
 
 def test_a_dead_r_workers_lost_set_scan():
-    # a killed worker mid-map reports the lost element ranges
     try:
         launcher = pymizu.r_launcher(
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -336,9 +334,7 @@ def test_prepared_spec_map_converted_swap(r_pool):
         name = pm._name
         assert pm.run(np.full(6, 3.0, dtype=np.float32)).collect() == [6.0] * 6
         assert pm._name == name
-        # a wire-compatible float64 swaps in place too (the gate is the
-        # staged wire type, not the source dtype); a different wire type
-        # restages transparently
+        # a different wire type restages transparently
         assert pm.run(np.arange(6, dtype=np.int16)).collect() == [
             int(v) * 2 for v in range(6)
         ]

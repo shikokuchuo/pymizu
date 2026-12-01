@@ -18,7 +18,7 @@
 
 #include "pyinterop.h"
 
-static PyObject *MizuErr;   /* pymizu.MizuError (borrowed at registration) */
+static PyObject *MizuErr;   /* pymizu.MizuError (incref'd at registration) */
 
 /* The SHM_VEC commit shared by the three roots: the slot header over
    the staged region (the region name the payload), the producer loan
@@ -158,8 +158,8 @@ static void leaf_release(pymizu_leaf *lf) {
   lf->temporal = 0;
 }
 
-/* The int64 counts behind a temporal array or scalar (the shared probe;
-   a failure declines as today). 0 ok (the view and buffer held;
+/* The int64 counts behind a temporal array or scalar (the shared probe).
+   0 ok (the view and buffer held;
    leaf_release), -1 a value that cannot cross (nd > 1 included — the
    'I' writer's decline set). */
 static int temporal_counts(PyObject *obj, pymizu_leaf *lf) {
@@ -277,7 +277,7 @@ static size_t blob_class(uint8_t *dst, const char *const *names, int n) {
   return sz;
 }
 
-/* The {dim} blob of an attributed MIZH root (§3.5): byte-identical to
+/* The {dim} blob of an attributed MIZH root: byte-identical to
    the 'I' writer's dict portion (the corpus's mat-2x3 form) by
    construction — sized and written through the same put helpers. */
 static size_t blob_dim(uint8_t *dst, const int32_t *dims, int nd) {
@@ -429,24 +429,19 @@ static void mizh_leaf_blob_write(uint8_t *dst, const pymizu_leaf *lf) {
 
 /* A top-level buffer or temporal array staged as SHM_VEC: one MIZH
    layout write plus the attrs blob tail — the peer wraps a matrix view
-   (no copy, no transpose) or a POSIXct / Date / difftime view. The
-   F-order flat the region holds is byte-identical to the 'I' writer's
-   vector body for the same value, so tier choice by size never changes
-   semantics (the stage_mizh_dim doctrine, generalized past F-contiguity
-   by the shared gather). -1 declines to the 'I' writer's value-exact
-   copy; 0 staged. */
+   (no copy, no transpose) or a POSIXct / Date / difftime view. -1
+   declines to the 'I' writer's value-exact copy; 0 staged. */
 static int mizh_root(PyObject *Py_UNUSED(obj), pymizu_leaf *lf,
                      mizu_slot_hdr *hdr, uint8_t *payload,
                      uint32_t inline_max, mizu_handle *h) {
   const uint64_t body = mizh_leaf_body_size(lf);
   const uint64_t blob = mizh_leaf_blob_size(lf);
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
-  /* the churn read behind the size gate (the single-read discipline) */
   if (body + blob < zc_gate || mizu_handle_churn(h)) return -1;
   mizu_shm *shm;
   if (mizu_stage_spill_get(h, (size_t) (MIZU_HEADER_SIZE + body + blob),
                            &shm) != MIZU_OK)
-    return -1;   /* the copy tier is the fallback (the BUFREF precedent) */
+    return -1;
   uint8_t *base = (uint8_t *) shm->addr;
   const int type = lf->temporal ? MIZU_TYPE_REAL : lf->type;
   mizu_mizh_write(base, type, (int64_t) lf->total);
@@ -939,11 +934,10 @@ static int mizl_root(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
   if (!tree_node_size(obj, 0, &total, &caps)) return -1;
   if ((peer_caps & caps) != caps) return -1;
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
-  /* the churn read behind the size gate (the single-read discipline) */
   if (total < zc_gate || mizu_handle_churn(h)) return -1;
   mizu_shm *shm;
   if (mizu_stage_spill_get(h, (size_t) total, &shm) != MIZU_OK)
-    return -1;   /* the copy tier is the fallback (the BUFREF precedent) */
+    return -1;
   uint8_t *base = (uint8_t *) shm->addr;
   const uint64_t used = tree_node_write(base, obj);
   if (used == 0) return 1;
@@ -952,14 +946,8 @@ static int mizl_root(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
   return layout_shm_vec_commit(h, shm, hdr, payload, MIZU_TYPE_VEC, used);
 }
 
-/* The top-level layout dispatch (stage_impl's foreign order, after the
-   Arrow front-ends, before the 'I' writer): a list[str | None] -> the
-   MIZS root; a buffer (any strides) or temporal array -> the MIZH root
-   — nd >= 2 in any order, a 1-D strided view, a temporal 1-D array; a
-   1-D contiguous identity buffer already took stage_raw; a list / tuple
-   / dict -> the MIZL tree. Every decline decision returns -1 ahead of
-   the checkout (nothing to roll back); past the checkout the only exit
-   is a raised MizuError. */
+/* Every decline decision returns -1 ahead of the checkout (nothing to
+   roll back); past the checkout the only exit is a raised MizuError. */
 int pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
                         uint8_t *payload, uint32_t inline_max,
                         mizu_handle *h, uint32_t peer_caps) {

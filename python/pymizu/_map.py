@@ -448,10 +448,10 @@ def _run_batch(
     out = []
 
     if seed_spec is None:
-        # the unseeded hot path runs without call_one: one try around the
-        # loop (j + base is the in-flight element on raise, as there) and
-        # no per-element closure call or *args/**kwargs unpack — the
-        # common no-args map calls fn(get(j)) directly
+        # the unseeded hot path: one try around the loop (j + base is the
+        # in-flight element on raise) and no per-element closure call or
+        # *args/**kwargs unpack — the common no-args map calls fn(get(j))
+        # directly
         append = out.append
         j = j0 = lo - base
         j1 = hi - base
@@ -481,8 +481,6 @@ def _run_batch(
     state = _random.getstate()
     try:
         if not args and not kwargs:
-            # the no-args case skips the call_one closure, as the
-            # unseeded hot path does
             append = out.append
             for j in range(lo - base, hi - base):
                 i = j + base
@@ -1233,7 +1231,6 @@ class _StreamWindowSpec:
         plan = self.plan
         c = len(self.ranges)
         while self.next_k < c and len(self.oi) < self.w:
-            # the deadline pre-check, as the same-language refill's
             if expired():
                 return False
             lo, hi = self.ranges[self.next_k]
@@ -1307,8 +1304,6 @@ class _StreamWindowSpec:
                     [self.handles[k] for k in self.oi], remaining()
                 )
             except pymizu.WorkerDiedError as e:
-                # the position stamp names the dead chunk; its lost set is
-                # the chunk's fixed range — the blob-path precedent
                 e.lost = [self.ranges[self.oi[e.index]]]
                 raise
             except pymizu.TaskError as e:
@@ -1394,9 +1389,6 @@ def _submit_runners(
     name, ordinal and generation packed in one i64, the (seed, offset)
     pair — framed off a `_RunnerFrame`."""
     for k in range(r):
-        # pre-check, not just the verb's: a nested (worker-side) submit
-        # never waits on ring space, so an expired deadline must be caught
-        # here, before the payload is built
         if expired():
             return True
         payload = (
@@ -1553,7 +1545,7 @@ def _collect_region(
                 t = 0.05
             if consume(pending[0], t):
                 pending.pop(0)
-    if lang == _LANG_R:  # R workers publish morsel-pair histories: normalize
+    if lang == _LANG_R:
         runs = _runs_to_spans(runs, morsel, n)
     if died is None and doomed:
         # the registry-read verdict carries no claimant record: None
@@ -1625,7 +1617,7 @@ class Map:
         self.pool = pool
         self.plan = plan
         self.seed = None  # the run's resolved wire seed
-        self.collect_mode = "copy"  # the run's resolved collect mode
+        self.collect_mode = "copy"
         self.kind = ""
         self.n = 0
         self.live = 0
@@ -1677,9 +1669,6 @@ class Map:
         )
         c = max(1, c)
         for lo, hi in _stream_geometry(n, c):
-            # pre-check, not just the verb's: a nested (worker-side)
-            # submit never waits on ring space, so an expired deadline
-            # must be caught here, before the payload is built
             if expired():
                 return True
             h = self.pool._h.submit(

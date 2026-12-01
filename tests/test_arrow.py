@@ -219,7 +219,6 @@ class _PatchedArray:
 
 
 def test_numpy_dtype_matrix(rcheck):
-    # every fixed-width numeric dtype crosses; R asserts the type and values
     cases = [
         ("raw", np.array([0, 127, 255], dtype=np.uint8)),
         ("int", np.array([-1, 2, 3], dtype=np.int8)),
@@ -242,7 +241,7 @@ def test_numpy_dtype_matrix(rcheck):
 def test_numpy_echo_dtypes(rcheck):
     # the echo's dtype reports the R-side wire type (R re-stages what it
     # received): int64 arrives as int64 (R integer64), bool as bool_ (an
-    # NA-free R logical, the 3.2 copied-read rule)
+    # NA-free R logical, the copied-read rule)
     b = r_case(rcheck, "i64", np.array([-1, 2, 3], dtype=np.int64))
     assert b.dtype == np.int64
     b = r_case(rcheck, "lgl", np.array([True, False, True]))
@@ -266,7 +265,7 @@ def test_int64_exact_and_sentinel(rcheck):
         )
         assert np.array_equal(b, [2**53 + 1, -(2**53) - 1])
     # INT64_MIN is the missing sentinel (documented): a genuine one reads
-    # as NA_integer64_ in R, and its echo warns (3.2), dtype unchanged
+    # as NA_integer64_ in R, and its echo warns, dtype unchanged
     with pytest.warns(UserWarning, match="to_arrow"):
         b = r_case(
             rcheck, "i64na2", np.array([2**53 + 1, -(2**63)], dtype=np.int64)
@@ -352,8 +351,8 @@ def test_uint64_masked_null_slots_do_not_warn():
 
 def test_int32_frame_column_genuine_intmin_warns():
     # a genuine INT32_MIN in a nullable int32 column reads as NA_integer_
-    # in R: the frame path now raises the single path's one-warning
-    # contract (it was silently dropped before)
+    # in R: the frame path raises the single path's one-warning
+    # contract
     h, p = foreign_pair()
     t = pa.table({"a": pa.array([-(2**31), None], type=pa.int32())})
     with pytest.warns(RuntimeWarning, match="-2147483648"):
@@ -381,7 +380,7 @@ def test_prefixed_buffer_formats():
 def test_arrow_import_nulls(rcheck):
     b = r_case(rcheck, "intna", pa.array([1, None, 3], type=pa.int32()))
     # the echo of an R integer with NA: float64 with the NA_real_ payload
-    # (the 3.2 copied-read rule), every int32 exact
+    # (the copied-read rule), every int32 exact
     assert b.dtype == np.float64
     assert b[0] == 1 and np.isnan(b[1]) and b[2] == 3
     r_case(rcheck, "lglena", pa.array([True, None, False]))
@@ -392,7 +391,7 @@ def test_arrow_import_nulls(rcheck):
 def test_arrow_masked_int64(rcheck):
     # values cross exactly, the null lane writes INT64_MIN (reads as
     # NA_integer64_ in R); the echo of an R int64 with NA keeps the dtype
-    # and warns (3.2's warn-only rule, .to_arrow() the NA-honest accessor)
+    # and warns (the warn-only rule, .to_arrow() the NA-honest accessor)
     with pytest.warns(UserWarning, match="to_arrow"):
         b = r_case(rcheck, "i64na24", pa.array([2, None, 4], type=pa.int64()))
     assert list(b) == [2, -(2**63), 4]
@@ -559,24 +558,20 @@ def test_uint64_arrow_array_convert_with_a_warning():
 
 
 def test_arrow_rejections_foreign():
-    # the send-time declines on a foreign channel
     h, p = foreign_pair()
     # uint8 with nulls: RAWSXP has no NA
     with pytest.raises(TypeError, match="raw vectors have no NA"):
         h.send(pa.array([1, None], type=pa.uint8()))
-    # nested
     with pytest.raises(pymizu.DeclinedError, match="no portable home"):
         h.send(pa.array([[1, 2], [3]]))
     # a struct with null rows: no frame shape
     with pytest.raises(pymizu.DeclinedError, match="null struct rows"):
         h.send(pa.array([{"x": 1}, None]))
-    # a time32 column: no portable home
     with pytest.raises(pymizu.DeclinedError, match="no portable home"):
         h.send(pa.table({"t": pa.array([1], type=pa.time32("s"))}))
-    # decimal: no portable home
     with pytest.raises(pymizu.DeclinedError, match="no portable home"):
         h.send(pa.table({"d": pa.array([1], type=pa.decimal128(5, 2))}))
-    # strings, timestamps and chunked producers cross now (the stream
+    # strings, timestamps and chunked producers cross (the stream
     # front-end): a string array as 0x0b, a timestamp as POSIXct
     assert h.send(pa.array(["a", "b"])) is None
     assert p.recv(timeout=5) == ["a", "b"]
@@ -595,13 +590,11 @@ def test_arrow_invalid_capsules():
     assert list(p.recv(timeout=5)) == [1, 2, 3]
     with pytest.raises(TypeError, match="invalid Arrow"):
         h.send(patched)
-    # null_count < -1 rejects
     with pytest.raises(TypeError, match="invalid Arrow"):
         h.send(
             _PatchedArray(pa.array([1, 2, 3], type=pa.int32()), null_count=-2)
         )
 
-    # an exception from the dunder itself propagates
     class Boom:
         def __arrow_c_array__(self):
             raise ValueError("boom")
@@ -695,7 +688,6 @@ def test_arrow_stream_schema_failures():
         with pytest.raises(pymizu.DeclinedError, match="invalid Arrow"):
             h.send(prod)
 
-        # a non-capsule return
         class BadCapsule:
             def __arrow_c_stream__(self):
                 return 42
@@ -718,7 +710,6 @@ def test_arrow_stream_schema_failures():
 
         with pytest.raises(pymizu.DeclinedError, match="no stream today"):
             h.send(BadExport())
-        # the channel still flows
         assert h.send(1) is None
         assert p.recv(5) == 1
     finally:
@@ -763,7 +754,6 @@ def test_arrow_array_pair_contract_violations():
         assert p.recv(5) == ["a"]
         with pytest.raises(RuntimeError, match="boom"):
             h.send(BoomArray())
-        # the channel still flows
         assert h.send(1) is None
         assert p.recv(5) == 1
     finally:
@@ -1080,7 +1070,7 @@ def test_view_export_after_producer_death():
 def test_export_r_logical_and_na(r_mizu):
     # every Arrow export of LGL is Arrow bool with a validity bitmap (the
     # bit-pack built at export); an INT with NAs exports int32 with the
-    # validity bitmap built off the sentinels (3.2). The peer waits for
+    # validity bitmap built off the sentinels. The peer waits for
     # the host's ack: a clean exit would otherwise race the payload
     # regions' teardown against the host's reads
     src = """
@@ -1386,7 +1376,6 @@ def test_mapview_export_outlives_view(pool):
 
 
 def test_mapview_export_unconsumed_gc(pool):
-    # an export never consumed: the capsule destructors call release
     before = set(pymizu._pymizu._debug_export_spans())
     out = pool.map(
         scalar_double, list(range(10)), template=np.empty(1), collect="view"
@@ -1410,8 +1399,6 @@ def test_mapview_export_complex_rejected(pool):
 
 
 def test_mapview_export_requested_schema_ignored(pool):
-    # an unsupported-but-compatible request gets the default export (the
-    # spec's sanctioned fallback); the requested capsule is borrowed
     out = pool.map(
         scalar_double, list(range(10)), template=np.empty(1), collect="view"
     ).collect()
@@ -1427,8 +1414,6 @@ def test_mapview_export_polars_smoke(pool):
     out = pool.map(
         scalar_double, list(range(100)), template=np.empty(1), collect="view"
     ).collect()
-    # the Arrow-array entry point for a flat producer (from_arrow builds a
-    # DataFrame and demands a struct)
     s = pl.Series(_mapview(out))
     assert s.len() == 100
     assert s[0] == 0.0 and s[-1] == 198.0

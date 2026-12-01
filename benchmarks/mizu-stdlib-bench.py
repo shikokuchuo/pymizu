@@ -131,10 +131,6 @@ def with_pool(workers, f, **args):
         p.stop(timeout=15)
 
 
-# every cf row runs each available executor flavour: processes (real
-# parallelism, pickled payloads), threads (in-process, GIL-bound for CPU
-# work), and on 3.14+ subinterpreters (per-interpreter GILs, shareable
-# payloads only)
 def with_executors(workers, f):
     flavours = [
         (ProcessPoolExecutor, "cf process pool"),
@@ -231,9 +227,6 @@ def main():
 
     print("\n== 3. payload round-trip (identity task on a float64 vector) ==")
 
-    # slots sized to the payload where the cap allows: 8 KB and 800 KB
-    # ride in-slot (RAWVEC, no spill); 8 MB exceeds 2^20 and takes the
-    # zero-copy tier on default slots
     payloads = [
         (1000, 1000, dict(slot_size=16384)),
         (
@@ -272,7 +265,6 @@ def main():
             try:
                 assert np.array_equal(ex.submit(identity, x).result(), x)
             except NotShareableError:
-                # the interpreter pool rejects numpy payloads outright
                 note(scenario, label, float("nan"), "unsupported")
                 continue
 

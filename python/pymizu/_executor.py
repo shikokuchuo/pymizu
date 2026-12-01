@@ -331,7 +331,6 @@ class PoolExecutor(_Executor):
                             if ident is not None:
                                 _pkg._check_native(ident, "Pool.submit")
                                 self._native = True
-                        # the fused submit + announce + terminal re-check
                         task, terminal = self._exec_submit(fn, args, kwargs)
                 except _pkg.SlotsExhaustedError:
                     # only the result table is retried: MIZU_FULL is the
@@ -447,7 +446,7 @@ class PoolExecutor(_Executor):
         pass rides the re-armed word's next signal (the announce/recheck
         transplant)."""
         if not self._draining.acquire(blocking=False):
-            return  # the running drain's re-check covers this call
+            return
         self._drain_state.active = True
         try:
             while True:
@@ -466,7 +465,6 @@ class PoolExecutor(_Executor):
                 try:
                     results = self._collect_terminal([t for _, t in items])
                 except Exception as e:
-                    # infrastructure failure: fail everything outstanding
                     self._fail_all(e)
                     return
                 for index, value, is_exc in results:

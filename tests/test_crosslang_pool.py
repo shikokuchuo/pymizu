@@ -133,7 +133,6 @@ def test_both_kinds_and_result_values(r_pool):
     # source with no trailing value yields NULL
     assert r_pool.submit(pymizu.call(source="z <- 1")).collect() == 1
     assert r_pool.submit(pymizu.call(source="invisible()")).collect() is None
-    # an R list result crosses as a Python list
     t3 = r_pool.submit(pymizu.call(source='list(1.5, "two", NULL)'))
     assert t3.collect() == [1.5, "two", None]
     # a large vector result crosses as a zero-copy view (Python's
@@ -151,7 +150,6 @@ def test_errors_cross_with_remote_type(r_pool):
     # a bare unqualified name errors at submit, never reaches a worker
     with pytest.raises(TypeError, match="qualified name"):
         r_pool.submit(pymizu.call("log", 1.5))
-    # a non-portable argument declines at submit
     with pytest.raises(pymizu.DeclinedError):
         r_pool.submit(pymizu.call("base::print", {1, 2, 3}))
 
@@ -239,7 +237,6 @@ def test_large_array_arg_crosses_by_reference(r_pool):
     import numpy as np
 
     big = np.random.default_rng(0).random(200_000)  # 1.6 MB
-    # the value crosses, and the R worker proves the zero-copy arrival
     assert r_pool.submit(
         pymizu.call("base::mean", big)
     ).collect() == pytest.approx(float(big.mean()))
@@ -250,7 +247,6 @@ def test_large_array_arg_crosses_by_reference(r_pool):
 def test_received_view_resent_as_arg(r_pool):
     import numpy as np
 
-    # receive a view on the Python side first: an ndarray over a _ShmView
     big = r_pool.submit(
         pymizu.call(source="runif(200000, 0.5, 1.5)")
     ).collect()
@@ -260,7 +256,6 @@ def test_received_view_resent_as_arg(r_pool):
         pymizu.call("base::mean", big)
     ).collect() == pytest.approx(float(big.mean()))
     assert big.base.flags & 1 == 1  # REFHELD
-    # an R worker releases a decoded argument loan only at its own GC
     _gc_r_workers(r_pool, lambda: big.base.refcount <= 1)
     rc0 = big.base.refcount
     r_pool.submit(pymizu.call("base::mean", big)).collect()
@@ -282,7 +277,7 @@ def test_multiple_ref_args_and_a_nested_view(r_pool):
     assert type(va.base).__name__ == "_ShmView"
     assert type(vb.base).__name__ == "_ShmView"
     big = np.random.default_rng(3).random(100_000)
-    # two positional REFs, a named REF, a fresh SHM_VEC, one nested in a list
+    # two positional REFs, a named REF, one nested in a list
     t = r_pool.submit(
         pymizu.call(
             None,
@@ -295,7 +290,6 @@ def test_multiple_ref_args_and_a_nested_view(r_pool):
     )
     expected = float(a.sum() + b.sum() + a.sum() + b.sum())
     assert t.collect() == pytest.approx(expected)
-    # an R worker releases a decoded argument loan only at its own GC
     _gc_r_workers(
         r_pool, lambda: va.base.refcount <= 1 and vb.base.refcount <= 1
     )
@@ -323,7 +317,7 @@ def test_ref_candidate_declines_without_taskref():
 
 
 def test_ref_to_a_vanished_region_fails_the_task(r_pool):
-    ident = 3 | (15 << 32)  # this build's word as the submitter identity
+    ident = 3 | (15 << 32)  # a Python submitter identity, caps through TASKREF
     stream = _pymizu._write_task(
         "base::mean", 0, (_pymizu._IxRef("/mizu_0_0"),), {}, 2, ident
     )

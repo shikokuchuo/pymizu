@@ -136,11 +136,11 @@ def test_pool_stop_while_submit_in_flight_raises():
         pool.destroy()
         parked.join(timeout=5)
     assert not parked.is_alive()
-    assert blocked == ["closed"]  # the parked submit broke out cleanly
+    assert blocked == ["closed"]
 
 
 def test_pool_concurrent_submit_collect_stays_loud_and_exact():
-    # the shiny-bench P3 repro: threads submit+collect on ONE handle.
+    # threads submit+collect on ONE handle.
     # Overlaps raise ConcurrentUseError; every accepted task collects
     # its own value; nothing hangs.
     n_threads, iters = 4, 20
@@ -185,7 +185,7 @@ def test_pool_concurrent_submit_collect_stays_loud_and_exact():
 def test_channel_ready_wait_holds_the_side():
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     parked, waiting = parked_thread(lambda: h.ready_wait(None))
-    wait_guard_held(lambda: h.recv(0))  # the ready_wait parks in the guard
+    wait_guard_held(lambda: h.recv(0))
     try:
         with pytest.raises(pymizu.ConcurrentUseError):
             h.recv(0)
@@ -203,7 +203,7 @@ def test_channel_close_while_recv_in_flight_raises():
     # must refuse a recv parked on the mapping, not unmap under it
     h, p = chan_pair()
     parked, received = parked_thread(h.recv)
-    wait_guard_held(lambda: h.recv(0))  # the recv parks inside the guard
+    wait_guard_held(lambda: h.recv(0))
     try:
         with pytest.raises(pymizu.ConcurrentUseError):
             h.close(0.1)

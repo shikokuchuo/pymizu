@@ -52,8 +52,6 @@ def test_golden_corpus():
         value = case["value"]
         if kind == "read-err":
             with pytest.raises(pymizu.MizuError):
-                # err-taskdec- rows ride the task decoder, the rest the
-                # value reader
                 if cid.startswith("err-taskdec-"):
                     _pymizu._read_task(bytes.fromhex(CORPUS[cid]))
                 else:
@@ -162,7 +160,6 @@ def test_scalar_and_container_roundtrips():
     # top-level bytes stage raw and read back as a uint8 array
     assert h.send(b"\x00\xff") is None
     assert np.array_equal(p.recv(5), [0, 255])
-    # scalar NAs read as None (documented lossy)
     p.destroy()
     h.destroy()
 
@@ -207,7 +204,6 @@ def test_write_runner_validation():
 
 
 def test_task_hook_validation():
-    # the test-only hooks' argument gates
     with pytest.raises(TypeError, match="_runner_frame expects"):
         _pymizu._runner_frame(1, 2, None)
     with pytest.raises(TypeError, match="_call_frame expects"):
@@ -377,12 +373,10 @@ def test_dim_shape_orders_and_strides():
     a3 = np.arange(24, dtype=np.int32).reshape(2, 3, 4)
     got = _read(_pymizu._write_stream(a3))
     assert got.shape == (2, 3, 4) and np.array_equal(got, a3)
-    # strided and negatively-strided normalize (top level)
     s = np.arange(12, dtype=np.float64).reshape(3, 4)[:, ::2]
     assert np.array_equal(_read(_pymizu._write_stream(s)), s)
     neg = np.arange(6, dtype=np.float64).reshape(2, 3)[::-1]
     assert np.array_equal(_read(_pymizu._write_stream(neg)), neg)
-    # an integer64 matrix and a bool matrix
     im = np.arange(4, dtype=np.int64).reshape(2, 2)
     got = _read(_pymizu._write_stream(im))
     assert got.dtype == np.int64 and np.array_equal(got, im)
@@ -638,7 +632,6 @@ def test_arrow_temporal_columns():
     assert d["u"][0] == np.timedelta64(90, "s") and np.isnat(d["u"][1])
     assert d["n"][0] == np.timedelta64(250, "us")
     assert d["n"][1] == np.timedelta64(1, "ms")
-    # the frame's own Arrow export speaks duration[us]
     schema = pa.table(f).schema
     assert schema.field("u").type == pa.duration("us")
     assert schema.field("n").type == pa.duration("us")
@@ -767,7 +760,7 @@ def test_multibatch_frame():
 def test_region_frame_with_strings_resends():
     # a region-backed Frame's string column (FCOL_STR64) walks the MIZS
     # block's i64 offsets/validity through the 'I' writer — an explicit
-    # arm, values and NAs crossing exact (P-02)
+    # arm, values and NAs crossing exact
     s = ["x" * 10] * 8000
     s[17] = None
     tbl = pa.table({"s": s, "v": np.arange(8000.0)})
@@ -871,7 +864,7 @@ def test_declined_path_and_reason():
 )
 def test_a_declined_write_pass_fails_the_send():
     # an exporter whose later __buffer__ call fails declines walk 2
-    # mid-write: the send must fail, never stage a partial stream (P-07)
+    # mid-write: the send must fail, never stage a partial stream
     class Flaky:
         def __init__(self, a):
             self.a = a
@@ -902,7 +895,7 @@ def test_a_declined_write_pass_fails_the_send():
 
 def test_attr_shapes_decline_at_the_depth_cap():
     # the attr shapes count their cursor frames: a value the reader would
-    # reject declines at the send instead (P-10). The dim shape is attr +
+    # reject declines at the send instead. The dim shape is attr +
     # dict, two frames (its intv is a leaf), so 62 enclosing lists land
     # exactly on the cap and 63 cross it.
     for depth in (61, 62):
@@ -924,7 +917,7 @@ def test_attr_shapes_decline_at_the_depth_cap():
 
 def test_declined_path_decodes_past_truncated_utf8():
     # a long non-ASCII key's repr truncates mid-sequence in the path
-    # buffer: the DeclinedError still raises (P-13)
+    # buffer: the DeclinedError still raises
     with pytest.raises(pymizu.DeclinedError) as ei:
         _pymizu._write_stream({"€" * 100: object()})
     assert isinstance(ei.value.path, str)
@@ -933,7 +926,6 @@ def test_declined_path_decodes_past_truncated_utf8():
 
 def test_frame_export_machinery():
     pl = pytest.importorskip("polars")
-    # a three-column frame: factor and int64 columns, Arrow dictionary out
     f = _read(bytes.fromhex(CORPUS["frame-3col"]))
     df = pl.DataFrame(f)
     assert df.schema["n"] == pl.Float64
@@ -947,11 +939,9 @@ def test_frame_export_machinery():
     assert t.to_pydict() == {"n": [1.5, 2.5], "f": ["f", None], "i": [5, None]}
     # bitmap laziness: to_dict() alone builds none
     assert f.to_dict()["n"].tolist() == [1.5, 2.5]
-    # a Frame re-sent through its own export keeps row names
     fi = _read(bytes.fromhex(CORPUS["frame-char-rownames"]))
     assert fi.row_names == ["a", "b", "c"]
     assert _write(fi) == CORPUS["frame-char-rownames"]
-    # pickling on a same-language handle
     f2 = pickle.loads(pickle.dumps(fi))
     assert f2.row_names == ["a", "b", "c"]
     assert _write(f2) == CORPUS["frame-char-rownames"]
@@ -1003,13 +993,11 @@ def test_pandas_frame_foreign():
     assert (
         "__index_level_0__" in f.names or "index" in f.names or "x" in f.names
     )
-    # a named RangeIndex is dropped
     df3 = pd.DataFrame({"x": [1, 2]})
     df3.index.name = "myidx"
     h.send(df3)
     f = p.recv(5)
     assert f.names == ("x",)
-    # an ordered Categorical declines
     df4 = pd.DataFrame(
         {
             "c": pd.Series(
@@ -1245,7 +1233,6 @@ def test_frame_vector_column_forms():
 
 
 def test_frame_column_malformed_forms():
-    # the column reader's refusals, byte-exact
     cases = [
         # a string column whose second element is not a string
         (
@@ -1292,20 +1279,16 @@ def test_frame_column_malformed_forms():
 
 
 def test_attr_dict_malformed_forms():
-    # the attribute dict's refusals (on a standalone POSIXct-shaped value)
     def attr_val(dict_bytes):
         return b"I\x01\x0f" + _ix_real(1.5) + dict_bytes
 
-    # the attributes are not a dict
     with pytest.raises(pymizu.MizuError, match="not a dict"):
         _read(attr_val(_ix_int(1)))
-    # past 1024 entries (the extended frame's extras raised the bound)
     big = b"\x0d" + (1025).to_bytes(8, "little")
     for i in range(1025):
         big += _ix_key(f"k{i}") + _ix_int(1)
     with pytest.raises(pymizu.MizuError, match="past 1024"):
         _read(attr_val(big))
-    # a duplicate key
     dup = b"\x0d" + (2).to_bytes(8, "little")
     dup += (
         _ix_key("class")
@@ -1315,14 +1298,12 @@ def test_attr_dict_malformed_forms():
     )
     with pytest.raises(pymizu.MizuError, match="duplicate"):
         _read(attr_val(dup))
-    # an NA string value
     nastr = b"\x0d" + (1).to_bytes(8, "little")
     nastr += (
         _ix_key("class") + b"\x04" + (-1).to_bytes(4, "little", signed=True)
     )
     with pytest.raises(pymizu.MizuError, match="NA attribute string"):
         _read(attr_val(nastr))
-    # a value of an unsupported kind
     badk = b"\x0d" + (1).to_bytes(8, "little")
     badk += _ix_key("class") + _ix_real(1.5)
     with pytest.raises(pymizu.MizuError, match="unsupported kind"):
@@ -1335,8 +1316,6 @@ def test_attr_dict_malformed_forms():
 
 
 def test_factor_standalone_forms():
-    # the standalone factor homes a list[str | None]; the scalar code and
-    # the NA code included
     def factor(codes, levels):
         s = bytearray(b"I\x01\x0f")
         s += _ix_vec(0x07, struct.pack(f"<{len(codes)}i", *codes), len(codes))
@@ -1361,10 +1340,8 @@ def test_factor_standalone_forms():
         b"\x0b" + (2).to_bytes(8, "little") + _ix_strelt("a") + _ix_strelt("b")
     )
     assert _read(bytes(s)) == ["b"]
-    # a code outside the levels
     with pytest.raises(pymizu.MizuError, match="outside the levels"):
         _read(factor([3], ["a", "b"]))
-    # an NA level
     with pytest.raises(pymizu.MizuError, match="NA factor level"):
         _read(factor([1], [None]))
 
@@ -1379,10 +1356,8 @@ def test_dim_malformed_forms():
         s += _ix_key("dim") + dims_bytes
         return bytes(s)
 
-    # an empty dim (the zero-length intv)
     with pytest.raises(pymizu.MizuError, match="an empty dim"):
         _read(dim_val(_ix_vec(0x07, b"", 0)))
-    # a negative dim
     with pytest.raises(pymizu.MizuError, match="a negative dim"):
         _read(
             dim_val(
@@ -1394,14 +1369,11 @@ def test_dim_malformed_forms():
                 )
             )
         )
-    # a dim product overflow
     big = struct.pack("<3i", 2**31 - 1, 2**31 - 1, 2**31 - 1)
     with pytest.raises(pymizu.MizuError, match="product overflow"):
         _read(dim_val(_ix_vec(0x07, big, 3)))
-    # a dim past 32 axes
     with pytest.raises(pymizu.MizuError, match="past 32"):
         _read(dim_val(_ix_vec(0x07, struct.pack("<33i", *([1] * 33)), 33)))
-    # the product is not the element count
     with pytest.raises(
         pymizu.MizuError, match="not the value's element count"
     ):
@@ -1438,7 +1410,6 @@ def test_attr_value_form_errors():
 
 
 def test_int64_na_warning_as_error():
-    # the sentinel-carrying read honors the warning filter
     s = b"I\x01" + _ix_vec(0x0E, struct.pack("<2q", 1, -(2**63)), 2)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -1465,7 +1436,6 @@ def test_dict_and_strv_malformed_forms():
     s = b"I\x01\x0d" + (1).to_bytes(8, "little") + _ix_int(1) + _ix_int(2)
     with pytest.raises(pymizu.MizuError):
         _read(s)
-    # a duplicate dict key
     s = b"I\x01\x0d" + (2).to_bytes(8, "little")
     s += _ix_key("a") + _ix_int(1) + _ix_key("a") + _ix_int(2)
     with pytest.raises(pymizu.MizuError, match="duplicate"):
@@ -1477,7 +1447,6 @@ def test_dict_and_strv_malformed_forms():
 
 
 def test_str_list_length_one_is_a_scalar():
-    # the ixe_strv shape: length 1 is the 0x04 scalar both ways
     assert _read(_pymizu._write_stream(["a"])) == "a"
     assert _read(_pymizu._write_stream([["a"]])) == ["a"]
 
@@ -1571,8 +1540,6 @@ def test_write_task_hook_validation():
 
 
 def test_write_task_kwargs_forms():
-    # the named-dict walk: values through the generic writer, a non-str or
-    # lone-surrogate key a decline
     b = _pymizu._write_task(
         "math.sqrt", 0, (16,), {"y": 2.5, "z": None}, 2, 99
     )
@@ -1607,7 +1574,6 @@ def test_read_task_malformed_dicts():
 
 
 def test_map_desc_hooks():
-    # the descriptor's 'I' form, both x forms, and the reader's refusals
     b = _pymizu._map_desc_write("math.sqrt", 0, (), {"k": 1}, [1, 2.5, "x"], 1)
     kind, code, pos, kw, x = _pymizu._map_desc_read(b)
     assert (kind, code, pos, kw, x) == (
@@ -1623,7 +1589,6 @@ def test_map_desc_hooks():
         _pymizu._map_desc_write("m.f", 0, (), {}, [object()], 1)
     with pytest.raises(TypeError, match="expects"):
         _pymizu._map_desc_write(42, 0, (), {}, None, 1)
-    # the reader's shape checks
     s = b"I\x01\x0c" + (1).to_bytes(8, "little") + b"\x00"
     with pytest.raises(pymizu.MizuError, match="two-element list"):
         _pymizu._map_desc_read(s)
@@ -1652,7 +1617,7 @@ ch.recv()  # stay alive until the test's kill lands
     reason="no unlink on Windows: the name resolves while a handle lives",
 )
 def test_map_desc_view_ref_resolve_and_gone():
-    # a re-sendable view rides the descriptor as one REF leaf (D6): the
+    # a re-sendable view rides the descriptor as one REF leaf: the
     # read resolves it while the region lives; once a dead producer's
     # verdict unlinked the name the resolve is the clean "not found"
     # (the descriptor reader carries no gone signal)
@@ -1673,7 +1638,6 @@ def test_map_desc_view_ref_resolve_and_gone():
 
 
 def test_write_runner_hook():
-    # the kind-2 stream off the frame fields: nil and (seed, offset) forms
     b = _pymizu._write_runner("/mizu_xyz", 5 << 32 | 1, None, 1, 0)
     assert b[:3] == b"I\x01\x12"
     b2 = _pymizu._write_runner("/mizu_xyz", 1, (42, 7), 1, 0)
@@ -1711,7 +1675,6 @@ def test_container_truncated_forms():
 
 
 def test_attr_dict_truncated_forms():
-    # the attr dict reader's cursor-failure arms
     def attr_val(body):
         return b"I\x01\x0f" + _ix_real(1.5) + body
 
@@ -1760,7 +1723,6 @@ def test_frame_row_names_malformed():
     for rn, match in cases:
         with pytest.raises(pymizu.MizuError, match=match):
             _read(_ix_frame([col], ["a"], 2, rownames=rn))
-    # an NA in a character row.names
     s = bytearray(b"\x0f")
     s += b"\x0c" + (1).to_bytes(8, "little") + col
     s += b"\x0d" + (3).to_bytes(8, "little")
@@ -1910,7 +1872,6 @@ def test_datetime_probe_before_any_datetime_import():
 
 
 def test_dict_stream_duplicate_key():
-    # the dict reader's duplicate-key refusal
     b = bytearray(_pymizu._write_stream({"a": 1, "b": 2}))
     b[b.rfind(ord("b"))] = ord("a")
     with pytest.raises(pymizu.MizuError, match="duplicate dict key"):
@@ -1918,8 +1879,6 @@ def test_dict_stream_duplicate_key():
 
 
 def test_frame_names_malformed_forms():
-    # the names block's refusals: a count that is not the column count, an
-    # NA name, a duplicate name
     col = _ix_int(5)
     with pytest.raises(pymizu.MizuError, match="do not match its columns"):
         _read(_ix_frame([col], ["a", "b"], 1))
@@ -2065,7 +2024,6 @@ def test_arrow_pair_bad_capsule_names():
 
 
 def test_map_desc_read_malformed_forms():
-    # the descriptor reader's refusals past the header checks
     base = _pymizu._map_desc_write("math.sqrt", 0, (), {"a": 1}, [1, 2], 3)
     b = bytearray(base)
     b[47] = 0x0C  # the named field as a list

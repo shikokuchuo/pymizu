@@ -1,6 +1,3 @@
-# Great Docs configuration
-# See https://posit-dev.github.io/great-docs/user-guide/configuration.html
-
 display_name: pymizu
 
 # Navbar + favicon use the icon; the full logo (logo.svg / logo-dark.svg)
@@ -13,7 +10,6 @@ logo:
 hero:
   enabled: false
 
-# Docstrings are NumPy-style (Parameters / Returns / Examples sections)
 parser: numpy
 
 site_url: "https://shikokuchuo.net/pymizu/"

@@ -184,7 +184,7 @@ def test_destroy_breaks_indefinite_collect_any(pool):
 
     th = threading.Thread(target=collect, daemon=True)
     th.start()
-    time.sleep(0.1)  # the collect is parked with the GIL released
+    time.sleep(0.1)
     pool.destroy()
     th.join(timeout=5)
     assert len(got) == 1
@@ -232,7 +232,7 @@ def test_destroy_breaks_indefinite_collect_all(pool):
 
     th = threading.Thread(target=collect, daemon=True)
     th.start()
-    time.sleep(0.1)  # the collect is parked with the GIL released
+    time.sleep(0.1)
     pool.destroy()
     th.join(timeout=5)
     assert len(got) == 1
@@ -420,7 +420,6 @@ def test_unpicklable_result(pool):
     with pytest.raises(pymizu.TaskError) as exc_info:
         t.collect(timeout=5)
     assert exc_info.value.remote_type == "TypeError"
-    # the worker survived
     assert pool.submit(len, [1, 2, 3]).collect(timeout=5) == 3
 
 
@@ -520,7 +519,6 @@ def test_submit_batch_short_on_full_ring():
 
 
 def test_submit_blocked_until_worker_pops():
-    # a full ring parks the submitter; a worker's pop wakes it
     p = pymizu.Pool.create(1, injection_cap=2)
     try:
         blocker = p.submit(time.sleep, 0.5)
@@ -572,7 +570,6 @@ def test_collect_any_error_index(pool):
     with pytest.raises(pymizu.TaskError) as exc_info:
         pool.collect_any([slow, bad], timeout=10)
     assert exc_info.value.index == 1
-    # the other handle stays collectible
     assert slow.collect(timeout=10) is None
 
 
@@ -656,13 +653,13 @@ def test_collect_any_cancelled_index(pool):
     with pytest.raises(pymizu.CancelledError) as exc_info:
         pool.collect_any([runs, never], timeout=10)
     assert exc_info.value.index == 1
-    assert runs.collect(timeout=10) == 1  # the other handle stays valid
+    assert runs.collect(timeout=10) == 1
     for t in slow:
         t.collect(timeout=10)
 
 
 def test_collect_all_cancelled_index(pool):
-    slow = [pool.submit(time.sleep, 2) for _ in range(2)]  # both busy
+    slow = [pool.submit(time.sleep, 2) for _ in range(2)]
     never = pool.submit(len, [1])
     also = pool.submit(len, [2])
     assert never.cancel() is True
@@ -680,7 +677,7 @@ def test_collect_all_cancelled_index(pool):
 
 def test_collect_all_read_failure_attaches_prefix(pool):
     # a mid-batch read failure: the exception carries the failing slot's
-    # index and the consumed prefix (P-04)
+    # index and the consumed prefix
     t0 = pool.submit(abs, -1)
     t1 = pool.submit(make_fail_on_unpickle)
     t2 = pool.submit(abs, -2)
@@ -697,7 +694,7 @@ def test_collect_all_read_failure_attaches_prefix(pool):
 
 def test_submit_batch_mid_failure_attaches_accepted(pool):
     # a mid-batch stage failure: the exception carries the accepted
-    # handles, which stay valid and collectible (P-05)
+    # handles, which stay valid and collectible
     with pytest.raises(TypeError, match="unpicklable on purpose") as ei:
         pool.submit_batch([partial(abs, -1), BadCallable()])
     accepted = ei.value.accepted
@@ -719,7 +716,7 @@ def test_worker_died():
 
 def test_task_lost():
     # the claimant's own gone verdict (no death) collects as TaskLostError,
-    # distinct from WorkerDiedError (C-03); the _exec_fail(2) arm stands in
+    # distinct from WorkerDiedError; the _exec_fail(2) arm stands in
     # for the gone read — the real trigger is a transient open failure
     h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
     try:
@@ -1068,7 +1065,6 @@ def _phantom_fn():
 
 
 def test_task_fn_reference_module_gone():
-    # a by-reference task fn whose module the worker cannot import
     h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
@@ -1304,7 +1300,6 @@ def test_retire_and_spawn():
 
 
 def test_attach_submitter(pool):
-    # a second process joins as a submitter and collects its own result
     prog = """
 import sys
 import pymizu
@@ -1422,7 +1417,7 @@ def test_submit_batch_on_a_stopped_pool():
 def test_pool_stop_default_timeout():
     h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
     try:
-        assert h.stop() is True  # the no-argument timeout
+        assert h.stop() is True
         with pytest.raises(TypeError):
             h.stop("x")
     finally:
@@ -1607,7 +1602,7 @@ def test_numpy_result_rawvec(pool):
 
 
 def test_numpy_result_int_sentinels_unscanned(pool):
-    # the copied-read scans are gated on a foreign writer (3.2): a pool
+    # the copied-read scans are gated on a foreign writer: a pool
     # result's writer is the pool's worker word, and Python workers stage
     # identity int32/int64 — a genuine -2^31/-2^63 stays a value, unwarned
     b = pool.submit(np.array, [1, -(2**31), 3], dtype=np.int32).collect(

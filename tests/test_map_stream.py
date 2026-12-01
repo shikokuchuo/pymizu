@@ -152,7 +152,7 @@ def test_stream_seed_wire_offset_gate():
     # the streaming spec map's R-worker gate: chunk bases compose the
     # element offsets in R doubles, so offset + (n - 1) must stay within
     # 2^53 (the region path's jump composition never rounds and stays
-    # ungated). The end-to-end form is test_crosslang_map.py's.
+    # ungated).
     with pytest.raises(TypeError, match=r"2\^53"):
         _map_mod._seed_wire_stream((7, 2**53 - 1), 3, _map_mod._LANG_R)
     # the boundary itself, same-language pools, and no seed all pass
@@ -235,7 +235,6 @@ def test_stream_submit_ring_full_timeout():
         # the pins really ran (the workers were genuinely busy)
         assert pin1.collect(timeout=15) == 3.0
         assert pin2.collect(timeout=15) == 3.0
-        # and the cancellation drained: the pool is usable after
         assert p.map(square, [2], timeout=15).collect() == [4]
     finally:
         p.stop()
@@ -349,8 +348,6 @@ def test_stream_fail_drains_sibling_errors():
 
 
 def test_stream_fail_death_takes_precedence():
-    # a sibling death in the drain beats the observed error and reports
-    # the dead chunk's range
     first = _task_error(3)
     handles = [
         _FakeHandle(_task_error(5)),
@@ -595,16 +592,15 @@ def test_stream_spec_chunk_context_not_cached(pool):
 
 
 def test_stream_ctx_cache_swept_on_idle():
-    # the worker's idle sweep drops completed maps' contexts (P-16): a
+    # the worker's idle sweep drops completed maps' contexts: a
     # multi-chunk map's cache entry clears at the first idle beat
     p = pymizu.Pool.create(1)
     try:
         pm = p.map_prepare(square, list(range(16)), n_chunks=4, stream=True)
         try:
             assert pm.run().collect() == [i * i for i in range(16)]
-            # poll until the completed map's context clears (pre-fix:
-            # never); the sleeps let the worker park — a busy worker
-            # never reaches the idle sweep
+            # poll until the completed map's context clears; the sleeps let
+            # the worker park — a busy worker never reaches the idle sweep
             names = None
             deadline = time.monotonic() + 15
             while names != [] and time.monotonic() < deadline:

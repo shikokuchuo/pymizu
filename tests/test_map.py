@@ -235,8 +235,6 @@ def test_map_late_runner_after_clean_close(pool, monkeypatch):
     name = m.name
     assert m.collect(timeout=30) == list(range(2000))
     assert m.capsule is None
-    # POSIX unlinks the name at close; a Win32 file mapping's name lives
-    # on while any handle (a worker's cached context) is open
     if sys.platform != "win32":
         with pytest.raises(pymizu.ShmError, match="cannot open map region"):
             pymizu._pymizu._map_open(name)
@@ -410,8 +408,7 @@ def test_map_worker_died():
 def test_map_queued_behind_a_dead_worker_fails_not_hangs():
     # the lone worker is inside the blocker, so the map's runners only
     # ever queue: the kill strands them with no claimant and no announce,
-    # so no result slot ever carries the death verdict — before the
-    # registry read in the collect loop this map parked to its timeout
+    # so no result slot ever carries the death verdict
     import numpy as np
 
     p = pymizu.Pool.create(1)
@@ -426,8 +423,6 @@ def test_map_queued_behind_a_dead_worker_fails_not_hangs():
         else:
             pytest.fail("worker did not claim the blocker")
         x = np.arange(1000.0)  # a raw x section: the region path
-        # the map submits its runners while the worker is pinned: they
-        # queue, and the kill strands them
         out, err = [], []
 
         def run():
@@ -517,10 +512,9 @@ def test_map_seed_restores_worker_rng(pool):
 
 
 def test_map_seed_stdlib_derivation_unchanged(pool):
-    # golden constants pin the stdlib per-element derivation against the
-    # current_rng stash edit: random.seed(SHA-256(seed_bytes +
-    # i.to_bytes(8, "little"))) — random.random() is stable across
-    # CPython versions
+    # golden constants pin the stdlib per-element derivation:
+    # random.seed(SHA-256(seed_bytes + i.to_bytes(8, "little"))) —
+    # random.random() is stable across CPython versions
     out = pool.map(rand_elt, list(range(4)), seed=42).collect()
     assert out == [
         0.42631878050691485,
@@ -545,7 +539,6 @@ def test_map_seed_stdlib_derivation_bytes_offset(pool):
 
 
 def test_current_rng_outside_seeded_element(pool):
-    # None in the submitter, in an ordinary task, and in an unseeded map
     assert pymizu.current_rng() is None
     t = pool.submit(current_rng_or_none)
     assert t.collect(timeout=5) is None
@@ -614,7 +607,6 @@ def test_map_numpy_chunking_invariance(pool):
 
 
 def test_map_result_numpy_scalar_exact(pool):
-    # the typed leaf: numpy scalar results keep their exact class
     for dt, fn in (
         (np.float64, np_f64),
         (np.int64, np_i64),
@@ -650,12 +642,10 @@ def test_map_result_tuple_and_list_shapes(pool):
     assert all(type(e) is tuple and len(e) == 2 for e in out)
     assert all(type(v) is np.float64 for e in out for v in e)
     assert out[500] == (500.0, 1000.0)
-    # lists of two np.float64 scalars
     out = pool.map(np_list_pair, a).collect()
     assert all(type(e) is list and len(e) == 2 for e in out)
     assert all(type(v) is np.float64 for e in out for v in e)
     assert out[500] == [500.0, 1000.0]
-    # tuples of two Python floats
     out = pool.map(py_pair, a).collect()
     assert all(type(e) is tuple for e in out)
     assert all(type(v) is float for e in out for v in e)
@@ -663,17 +653,17 @@ def test_map_result_tuple_and_list_shapes(pool):
 
 
 def test_map_result_pickled_leaf(pool):
-    # the decline set rides the pickled leaf, exactly as before
+    # the decline set rides the pickled leaf
     a = np.arange(200, dtype=np.float64)
     out = pool.map(mixed_type, a).collect()
     assert out == [float(v) if v % 2 == 0 else str(v) for v in a]
     out = pool.map(huge_int, a).collect()  # an int past int64
     assert out == [1 << 63] * 200
-    out = pool.map(is_even, list(range(10))).collect()  # bool
+    out = pool.map(is_even, list(range(10))).collect()
     assert out == [v % 2 == 0 for v in range(10)]
-    out = pool.map(str, list(range(10))).collect()  # str
+    out = pool.map(str, list(range(10))).collect()
     assert out == [str(v) for v in range(10)]
-    out = pool.map(none_result, list(range(10))).collect()  # None
+    out = pool.map(none_result, list(range(10))).collect()
     assert out == [None] * 10
 
 
@@ -953,7 +943,6 @@ def test_map_prepared_roundtrip(pool):
 
 
 def test_map_prepared_rearm_fences_stragglers(pool):
-    # repeated runs over the same region: every run returns the full set
     pm = pool.map_prepare(identity, list(range(2000)), n_chunks=8)
     try:
         for _ in range(5):
@@ -1049,7 +1038,7 @@ def test_map_prepared_error_and_reuse(pool):
         with pytest.raises(pymizu.TaskError) as exc_info:
             pm.run().collect()
         assert exc_info.value.index == 4
-        # the cancel word fired; the next run's re-arm clears it
+        # the cancel word fired; a fresh prepared map on the pool runs clean
         pm2 = pool.map_prepare(square, list(range(10)))
         try:
             assert pm2.run().collect() == [i * i for i in range(10)]
@@ -1446,7 +1435,6 @@ def test_map_spec_prepared(pool):
         assert pm._name == name
         r2 = pm.run(seed=7).collect()
         assert pm._name == name
-        # the run seed re-arms per run: identical streams
         assert r1 == r2
     finally:
         pm.close()
@@ -1669,7 +1657,6 @@ def test_map_stage_under_fd_starvation():
 
 
 def test_map_open_rejects_a_non_map_region():
-    # a live region of the wrong kind fails the map header check
     h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     try:
         prefix = "Local\\mizu_" if os.name == "nt" else "/mizu_"
@@ -1893,8 +1880,6 @@ def test_map_write_buffer_forms():
     try:
         Q._map_write(capsule, 0, [np.array([1.5, 2.5])])
         assert Q._map_gather(capsule)[:16] == np.array([1.5, 2.5]).tobytes()
-        # a buffer of another dtype, a wrong length, and a strided view
-        # all miss the template
         with pytest.raises(pymizu.MizuError, match="must match"):
             Q._map_write(capsule, 0, [np.array([1, 2], dtype=np.int32)])
         with pytest.raises(pymizu.MizuError, match="must match"):

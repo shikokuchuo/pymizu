@@ -57,7 +57,7 @@ def test_trace_hook_error_is_unraisable(pool, capsys):
 
 def test_trace_hook_cycle_is_garbage_collected():
     # a hook closing over the pool forms a cycle through the C handle;
-    # the GC sees and collects it (P-09)
+    # the GC sees and collects it
     def make():
         p = pymizu.Pool.create(1)
         p.trace(lambda ev, tid: p.info())

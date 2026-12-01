@@ -38,7 +38,6 @@ def test_submit_call_spec(pool):
 
 
 def test_submit_non_callable_raises(pool):
-    # the facade path's callable gate surfaces at the executor
     with pymizu.PoolExecutor(pool) as ex:
         with pytest.raises(TypeError, match="callable"):
             ex.submit(42)
@@ -377,7 +376,7 @@ def test_cancelled_claim_race_recovers():
     # a cancelled queued task is freed by the worker's CANCEL->FREE skip,
     # so the scan reads its slot as terminal and the drain's collect fails
     # "already collected": the drain drops the cancelled future and moves
-    # on rather than failing everything outstanding (P-03)
+    # on rather than failing everything outstanding
     p = pymizu.Pool.create(2)
     try:
         ex = pymizu.PoolExecutor(p)
@@ -406,14 +405,13 @@ def test_cancelled_claim_race_recovers():
 def test_stale_handle_recovers(pool):
     # a task collected outside the drain frees its slot: the next wake's
     # scan reads it as terminal and its collect fails "already collected"
-    # — the drain fails just that future and moves on (P-03). The outside
+    # — the drain fails just that future and moves on. The outside
     # collect wins the wake for its own slot, so another task's publish
     # prods the scan that picks the stale handle up.
     ex = pymizu.PoolExecutor(pool)
     try:
         f0 = ex.submit(sleep_ident, 0.3)
         f1 = ex.submit(sleep_ident, 0.6)
-        # collected outside the drain (the outside collect claims its wake)
         assert f1._task.collect(timeout=5) == 0.6
         f2 = ex.submit(square, 2)
         assert f0.result(timeout=5) == 0.3
@@ -592,7 +590,6 @@ def test_submit_recheck_losing_to_fail_all(pool, monkeypatch):
         while not ex._pool_h._tasks_terminal(tasks)[0]:
             assert time.monotonic() < deadline
             time.sleep(0.001)
-        # _cond is a Condition (RLock): this in-hold scan may re-enter it
         ex._fail_all(err)
         return [True] * len(tasks)
 
@@ -639,7 +636,7 @@ def test_drain_reentry_skips(pool, monkeypatch):
     t = threading.Thread(target=ex._drain, daemon=True)
     t.start()
     assert entered.wait(5)
-    ex._drain()  # skips: the running drain covers this pass
+    ex._drain()
     release.set()
     t.join(timeout=5)
     assert not t.is_alive()
@@ -648,8 +645,6 @@ def test_drain_reentry_skips(pool, monkeypatch):
 
 
 def test_drain_skips_future_cancelled_mid_scan(pool, monkeypatch):
-    # a future cancelled between the drain's snapshot and its resolve is
-    # dropped, not resolved
     ex = pymizu.PoolExecutor(pool)
     f0 = ex.submit(sleep_ident, 0.3)
     f1 = ex.submit(sleep_ident, 0.6)
@@ -708,8 +703,6 @@ def test_done_callback_destroying_pool_defers():
 
 
 def test_no_drain_thread(pool):
-    # futures resolve off the notify watch — the executor spawns no
-    # thread of its own
     before = {t.name for t in threading.enumerate()}
     with pymizu.PoolExecutor(pool) as ex:
         futs = [ex.submit(square, i) for i in range(8)]

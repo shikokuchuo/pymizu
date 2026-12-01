@@ -28,10 +28,8 @@ def _find_on_path(exe):
 class build_ext_mizu(build_ext):
     def build_extensions(self):
         if os.name == "nt":
-            # setuptools' msvc backend resolves cl.exe itself and ignores CC;
-            # force clang-cl (MSVC C11 atomics unsupported). initialize()
-            # sets compiler.cc from the Visual Studio environment, and
-            # compile() initializes only once, so the replacement sticks.
+            # initialize() sets compiler.cc from the Visual Studio environment,
+            # and compile() initializes only once, so the replacement sticks.
             # /GL (whole-program optimization) is cl.exe-specific: thin LTO
             # comes from /clang:-flto=thin instead, whose bitcode link.exe
             # cannot consume — link with lld-link (ships next to clang-cl).

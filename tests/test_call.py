@@ -26,7 +26,6 @@ def test_call_builds_name_and_source_specs():
         pymizu.call("f", source="x")
     with pytest.raises(TypeError, match="must be str"):
         pymizu.call(1)
-    # an ordinary object elsewhere: it pickles
     assert pickle.loads(pickle.dumps(spec)).code == "numpy.mean"
 
 
@@ -45,7 +44,7 @@ def test_task_hooks_roundtrip():
 
 def test_spec_bytes_arg_keeps_type_at_size():
     # exact bytes stay the bytes form past the zero-copy gate — never a
-    # uint8 array (P-11)
+    # uint8 array
     with pymizu.Pool.create(1) as p:
         for n in (10, 100000):
             t = p.submit(pymizu.call("builtins.type", b"x" * n))
@@ -54,7 +53,7 @@ def test_spec_bytes_arg_keeps_type_at_size():
 
 def test_spec_task_error_escapes_surrogates():
     # a lone surrogate in the task's error text crosses escaped, never
-    # blanked (P-12)
+    # blanked
     spec = pymizu.call(source="raise ValueError('bad path: /tmp/caf\\udce9')")
     with pymizu.Pool.create(1) as p:
         t = p._h.submit(_pymizu._call_frame(spec, (2, 7)), None)
@@ -65,8 +64,6 @@ def test_spec_task_error_escapes_surrogates():
 
 
 def test_spec_task_base_exception_takes_the_worker_down():
-    # a BaseException out of an 'I' task escapes the exec hook: the
-    # worker goes down, the collector meets WorkerDiedError
     with pymizu.Pool.create(1) as p:
         with pytest.raises(pymizu.WorkerDiedError):
             p.submit(pymizu.call("tests.helpers.raise_system_exit")).collect(
@@ -84,7 +81,6 @@ def test_spec_tasks_run_same_language():
         assert p.submit(pymizu.call(source="z = 1")).collect() is None
         t4 = p.submit(pymizu.call(None, 19, 23, source="_1 + _2"))
         assert t4.collect() == 42
-        # a spec held in a variable submits the same way
         spec = pymizu.call("builtins.len", [1, 2, 3])
         assert p.submit(spec).collect() == 3
         # errors keep the rich private format same-language
@@ -92,7 +88,6 @@ def test_spec_tasks_run_same_language():
             p.submit(pymizu.call("builtins.len", 1.5)).collect()
         assert ei.value.remote_type == "TypeError"
         assert ei.value.detail != ""
-        # extra args with a spec are rejected
         with pytest.raises(TypeError, match="carries its own arguments"):
             p.submit(pymizu.call("math.sqrt", 16), 1)
 
@@ -142,8 +137,6 @@ def test_spec_fn_resolve_miss_then_success(monkeypatch):
         )
         loop.start()
         p = pymizu.Pool._wrap(h)
-        # the plain callable warms the worker's identity word for the
-        # spec submits
         assert p.submit(helpers.square, 2).collect(timeout=10) == 4
         with pytest.raises(pymizu.TaskError):
             p.submit(pymizu.call("tests.helpers.late_spec_fn")).collect(
@@ -166,7 +159,7 @@ def test_spec_fn_resolve_miss_then_success(monkeypatch):
 def test_spec_task_conversion_warning_survives_the_rewrite():
     # a spec task past the inline budget rewrites its stream: the
     # conversion warning record rides the rewrite walk, so a large uint64
-    # argument warns exactly once at submit (P-06)
+    # argument warns exactly once at submit
     np = pytest.importorskip("numpy")
     with pymizu.Pool.create(1) as p:
         arr = np.full(200_000, 2**63, dtype=np.uint64)
@@ -217,7 +210,7 @@ def test_private_verbs_fail_fast_on_a_foreign_pool():
             pool.map(abs, [-1, -2])
         with pytest.raises(TypeError, match="pymizu.call"):
             pool.map_prepare(abs, [-1, -2])
-        # a spec fn passes the map guard on a foreign pool (Phase 5)
+        # a spec fn passes the map guard on a foreign pool
         from pymizu import _map
 
         assert _map._map_check_native(pool, pymizu.call("math.sqrt")) == (
@@ -283,7 +276,6 @@ def test_foreign_submitter_results_errors_gate():
         assert "set" in str(ei2.value)
         # unknown capability bits in the submitter identity are ignored
         assert submit(pymizu.call("math.sqrt", 36), (2, 15)).collect() == 6.0
-        # nested submit inside a foreign-run task
         src = (
             "import pymizu\n"
             "pool = pymizu.current_pool()\n"
@@ -367,7 +359,6 @@ def test_non_portable_args_decline_at_submit():
 
 
 def test_spec_on_a_channel_fails():
-    # the spec verb is pool-only: a call frame staged on a channel errors
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     try:
         with pytest.raises(pymizu.MizuError, match="through Pool.submit"):
@@ -589,7 +580,7 @@ def test_spec_strided_array_arg_crosses():
 
 def test_spec_view_arg_pinned_on_the_zc_path():
     # a re-sendable view beside the zc candidate: the ref leaf's emission
-    # pins the spec until the claim-side release (D4)
+    # pins the spec until the claim-side release
     import numpy as np
     from tests.helpers import foreign_pair
 
@@ -621,7 +612,7 @@ def test_spec_view_arg_pinned_on_the_rewrite():
     pymizu.launcher()(h.token, 0)
     try:
         pool = pymizu.Pool._wrap(h)
-        assert pool.submit(abs, -1).collect(timeout=10) == 1  # the join
+        assert pool.submit(abs, -1).collect(timeout=10) == 1
         a = np.arange(70_000, dtype=np.float64)
         b = np.arange(70_000, dtype=np.float64) * 2
         out = pool.submit(
@@ -657,7 +648,7 @@ def test_spec_zc_checkout_failure_abandons_to_value():
     pymizu.launcher()(h.token, 0)
     try:
         pool = pymizu.Pool._wrap(h)
-        assert pool.submit(abs, -1).collect(timeout=10) == 1  # the join
+        assert pool.submit(abs, -1).collect(timeout=10) == 1
         small = np.arange(12_000, dtype=np.float64)
         assert (
             pool.submit(pymizu.call("numpy.size", small)).collect(timeout=30)

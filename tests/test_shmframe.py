@@ -19,7 +19,7 @@ pa = pytest.importorskip("pyarrow", reason="the frame writer is Arrow-fed")
 np = pytest.importorskip("numpy")
 
 CAPS_R = 7  # MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL
-CAPS_R33 = CAPS_R | 16  # + MIZU_CAP_MIZL_REF (the F2 remote leaf)
+CAPS_R33 = CAPS_R | 16  # + MIZU_CAP_MIZL_REF (the remote leaf)
 
 
 def same_pair():
@@ -413,7 +413,7 @@ def test_same_language_frame_mizl():
     got = p.recv(10)
     assert type(got).__name__ == "Frame"
     d = got.to_dict()
-    assert type(d["i"].base).__name__ == "_ShmView"  # region-backed
+    assert type(d["i"].base).__name__ == "_ShmView"
     assert d["i"][0] == -(2**31) and d["i"][1] == 1
     assert d["x"][1] == 0.5
     assert d["s"][0] is None and d["s"][1] == "s1"
@@ -583,7 +583,7 @@ def test_pool_frame_result_mizl():
         h0.destroy()
 
 
-# Phase 3.8: the export-provenance REF
+# the export-provenance REF
 
 
 def provenance_setup():
@@ -659,11 +659,8 @@ def test_provenance_modifications_copy():
             ),
             lambda d: d["i"][0] == -(2**31) and d["i"][5] == 5,
         ),
-        # a new name
         (df.rename({"i": "j"}), lambda d: d["j"][1] == 1),
-        # a shorter row selection
         (df.head(n - 1), lambda d: d["i"][1] == 1),
-        # one computed column added
         (
             df.with_columns((pl.col("i") * 2).alias("j")),
             lambda d: d["j"][1] == 2,
@@ -689,7 +686,7 @@ def test_provenance_modifications_copy():
     h1.destroy()
 
 
-# F2: the per-column REF (MIZL directory tag 33)
+# the per-column REF (MIZL directory tag 33)
 
 
 def test_provenance_remote_leaf_one_computed():
@@ -751,10 +748,10 @@ def test_provenance_remote_leaf_deduped_hold():
     assert d["i"][1:4].tolist() == [1, 2, 3]
     assert d["l"][1] == 1
     assert d["s"][:3] == ["s0", "s1", "s2"]
-    assert d["x"][1:4].tolist() == [1.0, 2.0, 3.0]  # the computed column
+    assert d["x"][1:4].tolist() == [1.0, 2.0, 3.0]
     del d, got
     gc.collect()
-    assert src.refcount == rc0  # the hold and view loans released
+    assert src.refcount == rc0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -848,7 +845,7 @@ def test_provenance_remote_leaf_dictionary():
     assert src.refcount == rc0 + 1  # only f is remote
     d = got.to_dict()
     assert d["f"][:3] == ["u", "v", "w"]  # the referenced factor leaf
-    assert d["i"][1:4].tolist() == [2, 4, 6]  # the computed column
+    assert d["i"][1:4].tolist() == [2, 4, 6]
     # a recomputed dictionary: the layout write, no second remote leaf
     del d, got
     gc.collect()
@@ -899,7 +896,7 @@ def test_provenance_remote_leaf_dictionary_releveled_copies():
     h1.destroy()
 
 
-# F3: the polars string-column REF verification
+# the polars string-column REF verification
 
 
 def str_vals(n=20003, with_nulls=False):
@@ -951,8 +948,8 @@ def test_provenance_polars_string_column_refs():
     got = p2.recv(10)
     d = got.to_dict()
     assert d["s"] == vals
-    assert src.refcount == rc0 + 1  # the REF's add
-    assert src.flags & 1 == 1  # REFHELD
+    assert src.refcount == rc0 + 1
+    assert src.flags & 1 == 1
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -993,19 +990,16 @@ def test_provenance_polars_string_modifications_copy():
     cases = [
         # a reorder: the re-viewed rows no longer address their own spans
         (df.sort("s"), lambda d: d["s"] == sorted(vals)),
-        # a selection
         (
             df.filter(pl.col("i") % 2 == 0),
             lambda d: d["s"] == [v for k, v in enumerate(vals) if k % 2 == 0],
         ),
         # a slice (a nonzero Arrow offset)
         (df.slice(5, n - 10), lambda d: d["s"] == vals[5 : n - 5]),
-        # a recompute
         (
             df.with_columns(pl.col("s").str.to_uppercase()),
             lambda d: d["s"] == [v.upper() for v in vals],
         ),
-        # new nulls over the same values
         (
             df.with_columns(
                 pl.when(pl.col("i") < 5)
@@ -1022,8 +1016,8 @@ def test_provenance_polars_string_modifications_copy():
         got = p2.recv(10)
         d = got.to_dict()
         assert len(got) == len(mod) and check(d)
-        assert src.refcount == rc0  # never the REF
-        assert src.flags & 1 == 0  # no REFHELD
+        assert src.refcount == rc0
+        assert src.flags & 1 == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1103,7 +1097,7 @@ def test_provenance_polars_string_remote_leaf():
     assert src.flags & 1 == 1
     d = got.to_dict()
     assert d["s"] == vals  # off R's own region
-    assert d["i"][1:4].tolist() == [2, 4, 6]  # the computed column
+    assert d["i"][1:4].tolist() == [2, 4, 6]
     del d, got
     gc.collect()
     assert src.refcount == rc0  # the remote leaf's loan released
@@ -1405,7 +1399,7 @@ def test_provenance_remote_leaf_two_digit_index():
     h1.send(pa.table(cols))
     f = p1.recv(10)
     df = pl.DataFrame(f).with_columns((pl.col("c0") * 2).alias("c0"))
-    src = f.to_dict()["c1"].base  # a view over the source region
+    src = f.to_dict()["c1"].base
     rc0 = src.refcount
     h2, p2 = foreign_pair(caps=CAPS_R33)
     h2.send(df)
@@ -1416,7 +1410,7 @@ def test_provenance_remote_leaf_two_digit_index():
     # the [10] remote column: the source region's refcount word, exact
     assert d["c9"].base.refcount == src.refcount
     assert d["c9"][1:4].tolist() == [1, 2, 3]
-    assert d["c0"][1:4].tolist() == [2.0, 4.0, 6.0]  # the computed column
+    assert d["c0"][1:4].tolist() == [2.0, 4.0, 6.0]
     del d, got
     gc.collect()
     assert src.refcount == rc0

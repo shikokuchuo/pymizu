@@ -760,8 +760,9 @@ def foreign_pair(caps=0):
 #
 # The C Data Interface structs and callbacks in plain ctypes: builds a
 # producer for Frame.from_arrow's success-path cases in test_no_numpy's
-# shim, where pyarrow cannot import. Success-path use only: the release
-# callbacks are plain Python, safe while no exception is in flight.
+# shim, where pyarrow cannot import, and (fail=) a failing producer. The
+# Python release callbacks are success-path only, safe while no exception
+# is in flight; a failing producer's releases are NULL.
 
 _RELEASE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 _GET_SCHEMA = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
@@ -911,7 +912,6 @@ class RawArrowStream:
             )
             self._keep.extend(children)
             self._keep.extend([child_ptrs, root_buf, root_cb])
-        # the stream struct and its capsule
         self._err_buf = (
             None
             if fail in (None, "schema_silent")

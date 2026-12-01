@@ -21,7 +21,6 @@ import pymizu._r
 RSCRIPT = shutil.which("Rscript")
 REPO_PY = str(pathlib.Path(pymizu.__file__).resolve().parent.parent)
 
-# The R echo peer: a real user program crossing as a source drop.
 R_ECHO = """
 repeat {
   x <- mizu::mizu_recv(ch, timeout = 30)
@@ -64,13 +63,11 @@ def r_mizu():
 
 
 def test_r_launcher_missing_rscript():
-    # the error names the interpreter, not the mizu package
     with pytest.raises(pymizu.MizuError, match="Rscript interpreter"):
         pymizu.r_launcher(rscript="/nonexistent/Rscript")
 
 
 def test_r_launcher_rscript_not_on_path(monkeypatch):
-    # no rscript= argument: the PATH search comes up empty
     monkeypatch.setenv("PATH", "")
     with pytest.raises(pymizu.MizuError, match="Rscript"):
         pymizu.r_launcher()
@@ -134,7 +131,6 @@ def test_r_launcher_stale_probe_cache(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake is a shell script")
 def test_r_launcher_stale_cache_reprobes(tmp_path, monkeypatch):
-    # a stale entry falls through to a fresh probe, which re-caches
     script = tmp_path / "mizu-child.R"
     script.write_text("")
     fake = tmp_path / "Rscript"
@@ -255,8 +251,6 @@ mizu::mizu_recv(ch, timeout = 60)   # stay alive while the consumer reads
 
 
 def test_r_peer_string_vector_view(r_mizu):
-    # an R character vector past the floor crosses as a region-backed
-    # string view (MIZS): to_list() is the explicit copy
     ch = pymizu.Channel.create(R_STR_VIEW, launcher=r_mizu)
     try:
         v = ch.recv(30)
@@ -278,7 +272,7 @@ def test_r_peer_string_view_arrow(r_mizu):
     ch = pymizu.Channel.create(R_STR_VIEW, launcher=r_mizu)
     try:
         v = ch.recv(30)
-        rc0 = _settled_refcount(v)  # wait R's producer loan out
+        rc0 = _settled_refcount(v)
         arr = pa.array(v)
         assert v.refcount == rc0 + 1
         assert arr.type == pa.large_string()
@@ -326,8 +320,6 @@ mizu::mizu_send(ch, c(
 
 
 def test_r_peer_string_view_relayed_by_reference(r_mizu):
-    # R -> Python -> R: the return hop is a REF naming R's own region, so
-    # R gets a view of it (REFHELD) that is identical() to what it sent
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create(R_STR_RELAY, launcher=r_mizu)
     try:
@@ -462,8 +454,7 @@ def test_py_peer_str_list_same_language():
 
 
 def test_str_list_no_cap_peer_copies():
-    # a peer short of MIZU_CAP_MIZS gets the 0x0b value copy
-    h, p = foreign_pair(caps=30)  # every current cap minus MIZS
+    h, p = foreign_pair(caps=30)  # ATTRS | MIZL | TASKREF | MIZL_REF (no MIZS)
     try:
         xs = [f"s{i}" for i in range(20_000)]
         assert h.send(xs) is None
@@ -676,7 +667,7 @@ def test_py_peer_dim_array_gather_zero_copy(r_mizu):
                 )[::2, ::2]
             )
             is None
-        )  # strided slice
+        )
         assert ch.recv(60).tolist() == [1, 1]
     finally:
         ch.close()
@@ -777,7 +768,6 @@ mizu::mizu_send(ch, c(!.Call(mizu:::mizu_zc_view_check, x),
 
 
 def test_py_peer_temporal_below_floor_copies(r_mizu):
-    # below the zc floor the 'I' copy still serves: no view, values exact
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create(R_MIZH_TEMPORAL_SMALL, launcher=r_mizu)
     try:
@@ -844,7 +834,6 @@ mizu::mizu_send(ch, c(!.Call(mizu:::mizu_zc_view_check, x),
 
 
 def test_py_peer_tree_below_floor_copies(r_mizu):
-    # below the zc floor the 'I' copy still serves: no view, values exact
     ch = pymizu.Channel.create(R_MIZL_TREE_SMALL, launcher=r_mizu)
     try:
         assert ch.send({"k": [1, 2, 3]}) is None
@@ -981,8 +970,6 @@ mizu::mizu_send(ch, c(.Call(mizu:::mizu_zc_view_check, x),
 
 
 def test_py_peer_dim_array_3d(r_mizu):
-    # a 3-D F-order array past the floor: R wraps a dim c(20, 30, 40)
-    # view, values exact (the array-3d corpus form)
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create(R_MIZH_3D, launcher=r_mizu)
     try:
@@ -1007,7 +994,6 @@ mizu::mizu_send(ch, c(!.Call(mizu:::mizu_zc_view_check, x),
 
 
 def test_py_peer_dim_array_below_floor_copies(r_mizu):
-    # below the zc floor the 'I' copy still serves: no view, values exact
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create(R_MIZH_SMALL, launcher=r_mizu)
     try:
@@ -1038,9 +1024,8 @@ def test_py_peer_dim_array_same_language():
 
 
 def test_dim_array_no_cap_peer_copies():
-    # a peer short of MIZU_CAP_ATTRS gets the 'I' value copy
     np = pytest.importorskip("numpy")
-    h, p = foreign_pair(caps=29)  # every current cap minus ATTRS
+    h, p = foreign_pair(caps=29)  # MIZS | MIZL | TASKREF | MIZL_REF (no ATTRS)
     try:
         a = np.arange(1024 * 1024, dtype=np.float64).reshape(
             (1024, 1024), order="F"
@@ -1078,11 +1063,11 @@ def test_py_peer_dim_array_retain_balance(r_mizu):
         )
         assert ch.send(a) is None
         assert ch.recv(60)  # R's read was a MIZH view
-        assert ch.send("ping") is None  # its reap drops the loan
-        assert ch.recv(60) == 1  # the settled floor: the wrap
-        assert ch.info()["ledger_entries"] == 1  # lent to R's view
+        assert ch.send("ping") is None
+        assert ch.recv(60) == 1
+        assert ch.info()["ledger_entries"] == 1
         assert ch.recv(60) == "released"
-        assert ch.send(a) is None  # recycles the released region
+        assert ch.send(a) is None
         assert ch.info()["fl_hits"] >= 1
     finally:
         ch.close()
@@ -1105,7 +1090,7 @@ mizu::mizu_recv(ch, timeout = 60)
 
 
 def test_r_peer_copied_read_na_rules(r_mizu):
-    # the copied-read rule (3.2): a foreign INT with NAs reads float64
+    # the copied-read rule: a foreign INT with NAs reads float64
     # with NA_real_-payload NaNs on the raw tiers; LGL reads bool_ when
     # NA-free, int32 with the sentinel otherwise; the zero-copy view stays
     # int32 on the raw page buffer
@@ -1180,12 +1165,10 @@ send(i)
 
 
 def test_r_peer_view_to_numpy(r_mizu):
-    # _ShmView.to_numpy() (3.4): the copied-read rule over views, with
+    # _ShmView.to_numpy(): the copied-read rule over views, with
     # NA-freeness read off the region's validity section before any scan
     # ({0, 0} pre-section regions here — the fallback scan, cached)
     np = pytest.importorskip("numpy")
-    # the acks pace the sends: each stage recycles the region the consumer
-    # just released, so the Linux churn fallback never engages
     src = """
 send <- function(x) {
   mizu::mizu_send(ch, x)
@@ -1239,7 +1222,7 @@ mizu::mizu_recv(ch, timeout = 30)
         v = ch.recv(30).base
         a = v.to_numpy()
         assert a.dtype == np.int32 and list(a[:3]) == [1, 0, -(2**31)]
-        b = v.to_numpy()  # the cached verdict: the int32 view again
+        b = v.to_numpy()
         assert b.dtype == np.int32 and list(b[:3]) == [1, 0, -(2**31)]
         del a, b
         ch.send(b"")
@@ -1379,7 +1362,7 @@ mizu::mizu_recv(ch, timeout = 30)
 
 
 def test_r_peer_view_to_arrow(r_mizu):
-    # .to_arrow() re-exposes the __arrow_c_array__ export (3.4): LGL is
+    # .to_arrow() re-exposes the __arrow_c_array__ export: LGL is
     # Arrow bool, INT64 carries its validity bitmap
     pa = pytest.importorskip("pyarrow")
     src = """
@@ -1415,7 +1398,7 @@ def test_py_peer_stamped_region_to_numpy():
 
 
 def test_r_peer_int64_na_warns(r_mizu):
-    # int64 keeps its dtype and warns on a detected INT64_MIN (3.2's
+    # int64 keeps its dtype and warns on a detected INT64_MIN (the
     # warn-only rule), naming .to_arrow() as the NA-honest accessor
     np = pytest.importorskip("numpy")
     src = r"""
@@ -1591,11 +1574,11 @@ def test_r_peer_tree_element_views_resend(r_mizu):
         got = ch.recv(60)
         view = got["v"].base
         sview = got["s"]
-        arr = pa.array(sview)  # the borrowed leaf's own export
+        arr = pa.array(sview)
         assert arr.to_pylist()[:3] == ["x", "y", "x"]
         del arr
         assert not pymizu._pymizu._view_check(view)
-        assert ch.send(view) is None  # by value, never REF
+        assert ch.send(view) is None
         assert ch.recv(60) is True
         big = np.arange(200000, dtype=np.float64)
         with pytest.raises(pymizu.DeclinedError, match="no portable home"):
@@ -1787,7 +1770,7 @@ def test_r_peer_strview_export_after_producer_death(r_mizu):
 def test_py_peer_int_sentinels_stay_exact():
     # the copied-read scans are gated on a foreign writer: a
     # Python<->Python int32 holding a genuine -2^31 (or int64 a -2^63)
-    # round-trips unchanged, dtype and value, no warning (3.2)
+    # round-trips unchanged, dtype and value, no warning
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create("import pymizu\n" + PY_ECHO)
     try:
@@ -1821,7 +1804,6 @@ mizu::mizu_recv(ch, timeout = 60)   # stay alive while the consumer reads
         assert v.dtype == np.dtype("float64")
         assert len(v) == 2000000
         assert v[0] == 1.0 and v[-1] == 2000000.0
-        # the zero-copy proof: a read-only array over the owner's mapping
         assert not v.flags.writeable
         assert type(v.base).__name__ == "_ShmView"
         with pytest.raises(ValueError):
@@ -1883,7 +1865,7 @@ mizu::mizu_send(ch, if (isTRUE(ok)) v else "R check failed")
     try:
         assert ch.send(np.array([-(2**63), 7], dtype=np.int64)) is None
         with pytest.warns(UserWarning, match="to_arrow"):
-            got = ch.recv(30)  # 3.2's warn-only rule: dtype unchanged
+            got = ch.recv(30)  # the warn-only rule: dtype unchanged
         assert isinstance(got, np.ndarray) and got.dtype == np.int64
         assert list(got) == [-(2**63), 2**53 + 1]
     finally:
@@ -2054,7 +2036,6 @@ def test_py_r_py_exact_families(r_mizu):
                     assert np.array_equal(got, x)
             else:
                 assert got == x
-        # numpy scalars nested in a dict read as Python scalars
         assert (
             ch.send(
                 {"m": np.float64(1.5), "i": np.int64(7), "b": np.bool_(True)}
@@ -2062,7 +2043,6 @@ def test_py_r_py_exact_families(r_mizu):
             is None
         )
         assert ch.recv(30) == {"m": 1.5, "i": 7, "b": True}
-        # a nested bool_ array returns as a bool_ array (lglv both ways)
         assert ch.send({"b": np.array([True, False])}) is None
         got = ch.recv(30)
         assert got["b"].dtype == np.bool_ and list(got["b"]) == [True, False]
@@ -2074,10 +2054,8 @@ def test_py_r_py_documented_shifts(r_mizu):
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
     try:
-        # a tuple returns as a list
         assert ch.send((1, "a")) is None
         assert ch.recv(30) == [1, "a"]
-        # a C-order multi-dim array returns F-order, value-exact
         m = np.arange(6, dtype=np.float64).reshape(2, 3)
         assert ch.send(m) is None
         got = ch.recv(30)
@@ -2088,7 +2066,6 @@ def test_py_r_py_documented_shifts(r_mizu):
         assert ch.send(datetime.date(2022, 3, 21)) is None
         got = ch.recv(30)
         assert got == np.array(["2022-03-21"], dtype="datetime64[D]")[0]
-        # timedelta64 arrays return in us, NaT kept
         assert ch.send(np.array([90, -3600, "NaT"], dtype="m8[s]")) is None
         got = ch.recv(30)
         assert got.dtype == np.dtype("m8[us]")
@@ -2102,14 +2079,12 @@ def test_py_r_py_documented_shifts(r_mizu):
         assert ch.send(np.datetime64("2026-01-15")) is None
         got = ch.recv(30)
         assert got == np.array(["2026-01-15"], dtype="datetime64[D]")[0]
-        # stdlib timedelta scalar: microseconds preserved
         assert (
             ch.send(datetime.timedelta(days=1, seconds=30, microseconds=500))
             is None
         )
         got = ch.recv(30)
         assert got == np.timedelta64(86430000500, "us")
-        # length-1 int32 / float64 / complex128 / bool_ arrays -> scalars
         for a, want in [
             (np.array([5], dtype=np.int32), 5),
             (np.array([1.5]), 1.5),
@@ -2127,17 +2102,15 @@ def test_py_r_py_documented_shifts(r_mizu):
         assert ch.send(-(2**63)) is None
         assert ch.recv(30) is None
         # an int32 array holding -2^31: R reads NA_integer_ (the value
-        # shift); the return hop applies the copied-read rule (3.2) —
+        # shift); the return hop applies the copied-read rule —
         # a foreign INT with NAs reads float64 with NA_real_-payload NaNs
         a = np.array([1, -2147483648, 3], dtype=np.int32)
         assert ch.send(a) is None
         got = ch.recv(30)
         assert got.dtype == np.float64
         assert got[0] == 1 and np.isnan(got[1]) and got[2] == 3
-        # bytes -> a uint8 array
         assert ch.send(b"\x00\x01") is None
         assert np.array_equal(ch.recv(30), [0, 1])
-        # the widened dtypes
         cases = [
             (np.array([1, 2], dtype=np.int8), np.int32),
             (np.array([1, 2], dtype=np.uint32), np.float64),
@@ -2153,7 +2126,6 @@ def test_py_r_py_documented_shifts(r_mizu):
 
 
 def test_r_py_r_exact_families(r_mizu):
-    # the R side holds each value and reports identical() on the relay
     src = r"""
 report <- function(x, expect = x) {
   mizu::mizu_send(ch, x)
@@ -2204,14 +2176,12 @@ mizu::mizu_send(ch, identical(y, lx))   # the strv round-trips a strv
         lx = ch.recv(30)
         assert lx == ["héllo", "wörld"]
         assert ch.send(lx) is None
-        # a length != 1 string vector round-trips a string vector
         assert ch.recv(30) is True
     finally:
         ch.close()
 
 
 def test_r_py_r_documented_shifts(r_mizu):
-    # one row per documented R->Python->R shift, R reporting the verdict
     src = r"""
 report2 <- function(x, expect) {
   mizu::mizu_send(ch, x)
@@ -2357,11 +2327,10 @@ report_err(bs)
         with pytest.raises(pymizu.DeclinedError, match="no portable home"):
             ch.send(pa.table({"t": pa.array([1], type=pa.time32("s"))}))
         pl = pytest.importorskip("polars")
-        # a polars Enum (exports ordered) now crosses as an ordered factor:
+        # a polars Enum (exports ordered) crosses as an ordered factor:
         # the standalone home is list[str | None]
         ch.send(pl.Series("e", ["a"], dtype=pl.Enum(["a", "b"])))
         assert ch.recv(30) == ["a"]
-        # an ordered pyarrow dictionary: the Frame's export carries ORDERED
         ch.send(
             pa.table(
                 {
@@ -2391,7 +2360,6 @@ report_err(bs)
 def test_crosslang_frame_and_arrow_consumers(r_mizu):
     pa = pytest.importorskip("pyarrow")
     pl = pytest.importorskip("polars")
-    # data.frame -> Frame: to_dict with no Arrow library, consumers one line
     src = r"""
 df <- data.frame(
   n = c(1.5, 2.5, 3.5),
@@ -2424,7 +2392,6 @@ mizu::mizu_send(ch, df)
             "s": ["x", "y", "z"],
             "i": [1, 2, 3],
         }
-        # the factor column is an Arrow dictionary column
         assert str(pa.table(f).schema.field("f").type).startswith("dictionary")
     finally:
         ch.close()
@@ -2455,7 +2422,7 @@ relay(data.frame(u = as.difftime(c(90, 135, NA), units = "secs"),
         for _ in range(src.count("relay(")):
             f = ch.recv(30)
             assert isinstance(f, pymizu.Frame)
-            assert ch.send(f) is None  # the Frame's own export
+            assert ch.send(f) is None
             f2 = ch.recv(30)  # R echoes the data.frame back
             assert ch.send(f2) is None
             assert ch.recv(30) is True
@@ -2497,8 +2464,6 @@ mizu::mizu_send(ch, df)
 
 
 def test_crosslang_arrow_frames_to_dataframe(r_mizu):
-    # Arrow frames write the frame shape, R reads a data.frame (polars,
-    # pyarrow, pandas rows; multi-batch included)
     src = r"""
 chk <- function(expected_names, n) {
   df <- mizu::mizu_recv(ch, timeout = 30)
@@ -2668,8 +2633,7 @@ mizu::mizu_send(ch, if (isTRUE(ok)) "OK" else ok)
 
 def test_crosslang_arrow_ns_temporal_to_r(r_mizu):
     # a nanosecond Arrow column reaches R in the double-second POSIXct /
-    # difftime form (mizu declares MIZU_CAP_MIZL_TSN and lands the verbatim
-    # counts with the fallback's own double rescale — byte-identical values)
+    # difftime form
     src = r"""
 df <- mizu::mizu_recv(ch, timeout = 30)
 mizu::mizu_send(ch, inherits(df$t, "POSIXct") &&
@@ -2803,8 +2767,6 @@ mizu::mizu_send(ch, identical(y, n1))
 
 def test_crosslang_matrices_and_mixed_dict(r_mizu):
     np = pytest.importorskip("numpy")
-    # matrices both directions identical(), a 3-D array, an integer64
-    # matrix, and the mixed dict-of-arrays (the data-science payload)
     src = r"""
 m <- matrix(c(1.5, 2.5, 3.5, 4.5, 5.5, 6.5), 2, 3)
 mizu::mizu_send(ch, m)
@@ -2836,7 +2798,6 @@ mizu::mizu_send(ch, identical(y, im))
         assert ch.recv(30) is True
     finally:
         ch.close()
-    # the mixed dict-of-arrays
     ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
     try:
         x = {
@@ -2860,7 +2821,7 @@ mizu::mizu_send(ch, identical(y, im))
 
 
 # ---------------------------------------------------------------------------
-# Phase 3.5: attributed layouts R -> Python — the region-backed homes (the
+# Attributed layouts R -> Python — the region-backed homes (the
 # MIZL tree wrap, the region-backed Frame, MIZH attr roots) and the validity
 # sections on foreign sends.
 
@@ -3047,7 +3008,7 @@ mizu::mizu_recv(ch, timeout = 60)
         assert im.shape == (400, 500) and im.flags.f_contiguous
         assert im.dtype == np.int64 and im[:3, 0].tolist() == [1, 2, 3]
         assert im[0, :3].tolist() == [1, 401, 801]  # F-order layout
-        assert ch.send(np.ascontiguousarray(im)) is None  # C-order
+        assert ch.send(np.ascontiguousarray(im)) is None
         assert ch.recv(30) is True
     finally:
         ch.close()
@@ -3117,7 +3078,6 @@ mizu::mizu_recv(ch, timeout = 60)
         assert n["p"]["q"].dtype == np.float64
         assert n["r"]["s"][:2].tolist() == [1, 2]
         assert n["r"]["t"].to_list() == ["hi"]
-        # one loan for the tree
         assert _settled_refcount(n["p"]["q"].base) == 1
     finally:
         ch.close()
@@ -3194,7 +3154,7 @@ def test_r_peer_tree_refcount_balance(r_mizu):
         v = f.to_dict()["x"].base
         # the tree's wrap, R's producer loan reaped
         assert _settled_refcount(v) == 1
-        assert ch.send(f) is None  # the frame REF
+        assert ch.send(f) is None
         # R's producer loan is reaped by its own later verbs, so the
         # steady state is the tree anchor + R's own view ...
         assert ch.recv(30) == 2
@@ -3429,7 +3389,7 @@ def _polars_col_buffers(pf):
             )
 
 
-# Phase 3.6/3.8: attributed layouts Python -> R (the MIZL frame writer) and
+# Attributed layouts Python -> R (the MIZL frame writer) and
 # the export-provenance REF on the round trip.
 
 
@@ -3509,8 +3469,6 @@ mizu::mizu_send(ch, res)
 
 
 def test_py_peer_pyarrow_frame_kinds(r_mizu):
-    # pyarrow: int64 -> integer64, date32 -> Date, timestamp -> POSIXct
-    # (tzone kept), dictionary -> factor
     pa = pytest.importorskip("pyarrow")
     import datetime
 
@@ -3621,7 +3579,7 @@ mizu::mizu_send(ch, c(
 
 
 def test_py_peer_frame_relay_one_computed_remote_leaves(r_mizu):
-    # R -> polars (one computed column) -> R, F2: the unmodified columns
+    # R -> polars (one computed column) -> R: the unmodified columns
     # cross back as remote leaves (directory tag 33) over R's own region
     # — R reads views of it; the computed column a layout leaf
     pl = pytest.importorskip("polars")
@@ -3650,9 +3608,9 @@ mizu::mizu_send(ch, identical(v, x))
 
 
 def test_py_peer_frame_with_view_column_remote_leaf(r_mizu):
-    # F2.5: R stages a frame whose column is a received view — the column
+    # R stages a frame whose column is a received view — the column
     # crosses as a remote leaf (directory tag 33), the production caller
-    # of the frame path's per-column hold (F2.3)
+    # of the frame path's per-column hold
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create(R_VIEW_COLUMN_FRAME, launcher=r_mizu)
     try:
@@ -3672,7 +3630,7 @@ def test_py_peer_frame_with_view_column_remote_leaf(r_mizu):
         assert rb == rx
         assert x.base.flags & 1 == 1
         assert d["b"].dtype == np.float64
-        assert d["b"][0:3].tolist() == x[0:3].tolist()  # the view's values
+        assert d["b"][0:3].tolist() == x[0:3].tolist()
         assert d["a"].dtype == np.float64
         assert ch.recv(60) is True
     finally:
@@ -3746,7 +3704,7 @@ mizu::mizu_send(ch, c(rc[[1]] >= 2L, rc[[2]] %% 2L == 1L, identical(y, df)))
 
 
 def test_py_peer_frame_resend_refs(r_mizu):
-    # the received region-backed Frame re-sent whole is the 3.7 REF route
+    # the received region-backed Frame re-sent whole is the REF route
     # (string and factor columns included): R reads its own region back
     ch = pymizu.Channel.create(R_FRAME_REFS, launcher=r_mizu)
     try:
@@ -3783,7 +3741,7 @@ mizu::mizu_send(ch, c(rc[[1]] >= 2L, rc[[2]] %% 2L == 1L, identical(y, df)))
 
 
 def test_py_peer_polars_relay_refs_strings(r_mizu):
-    # F3: polars re-views the string column as string_view; verified
+    # polars re-views the string column as string_view; verified
     # read-only against the export record (short strings by value, the
     # null set by bitmap equality), the unmodified round trip REFs — R
     # reads its own region back. (R_FRAME_REFS's factor never matches a
@@ -3819,7 +3777,7 @@ mizu::mizu_send(ch, c(
 
 
 def test_py_peer_polars_relay_string_remote_leaf(r_mizu):
-    # F3 feeding F2, cross-language: the re-viewed long-string column
+    # the re-viewed long-string column
     # (the pointer half of the verification) crosses as a remote leaf,
     # the computed column a layout leaf
     pl = pytest.importorskip("polars")

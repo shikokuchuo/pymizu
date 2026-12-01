@@ -25,8 +25,8 @@
 static PyObject *MizuError;
 static PyObject *MizuDeclinedError;
 
-/* The cursor failure's exception: the core's thread-local message. void
-   so the return-NULL / return -1 / goto fail sites share the one call. */
+/* void so the return-NULL / return -1 / goto fail sites share the one
+   call. */
 static void ixr_cursor_err(void) {
   PyErr_Format(MizuError, "pymizu: %s", mizu_last_error_message());
 }
@@ -35,9 +35,6 @@ static void store_na_r(uint8_t *dst) {
   const uint64_t bits = PYMIZU_NA_REAL_BITS;
   memcpy(dst, &bits, 8);
 }
-
-/* The UTF-8 rule single-sources through the core's mizu_ix_utf8_valid
-   (the byte-shape helper registry; the vendored mizu_ext.h inline). */
 
 /* Days-from-civil (Howard Hinnant's algorithm): days since 1970-01-01. */
 static int64_t days_from_civil(int64_t y, int64_t m, int64_t d) {
@@ -106,7 +103,7 @@ static int64_t attr_as_long(PyObject *obj, const char *name, int *ok) {
 
 // The writer ------------------------------------------------------------------------
 
-/* The W2 plan record: the task walk's record mode captures the first 16
+/* The plan record: the task walk's record mode captures the first 16
    SHM_VEC candidates in document order, each with its by-value subtree
    size (a recorded candidate's subtree walks with detection suppressed —
    the never-nest rule). The selection is arithmetic: the first candidate
@@ -126,7 +123,7 @@ typedef struct {
    accumulates the conversion warnings through the write pass (raised
    after it completes, never mid-write).
 
-   The F1 refs state: with refs, a re-sendable view emits a 0x13 leaf
+   The refs state: with refs, a re-sendable view emits a 0x13 leaf
    (the caps filter read off the peer word, skipped when h is NULL) and
    the plan's zc_node stages the stream's one SHM_VEC checkout on its
    first encounter — a mid-write checkout failure sets abandon and
@@ -166,7 +163,7 @@ typedef struct {
   int zc_spent;
   int abandon;
   int ref_emitted;
-  /* non-NULL runs the walk in record mode (W2): the optimistic write
+  /* non-NULL runs the walk in record mode: the optimistic write
      flips to count-only at the first SHM_VEC candidate, the candidates
      recorded for the caller's arithmetic selection */
   ixp_plan *plan;
@@ -264,9 +261,8 @@ static void ixw_decline_type(ixw *w, PyObject *obj, const char *what) {
   }
 }
 
-/* Raise DeclinedError with msg, the stub's path and reason riding as
-   attributes. Both decodes replace an invalid sequence (the walk's repr
-   truncation can cut one) so the decline itself always raises. */
+/* Both decodes replace an invalid sequence (the walk's repr truncation
+   can cut one) so the decline itself always raises. */
 static void declined_raise(PyObject *msg, const char *path,
                            const char *reason) {
   PyObject *p = PyUnicode_DecodeUTF8(path, strlen(path), "replace");
@@ -286,7 +282,6 @@ out:
   Py_XDECREF(exc);
 }
 
-/* The plain form: the message is "pymizu: <reason>". */
 static void declined_raise_plain(const char *path, const char *reason) {
   PyObject *msg = PyUnicode_FromFormat("pymizu: %s", reason);
   if (msg == NULL) return;
@@ -353,9 +348,6 @@ static size_t ixe_vec_begin(uint8_t *dst, int tag, uint64_t n) {
   return 9;
 }
 
-/* The wire-type -> vector-tag table is the core's mizu_ix_tag_of (the
-   byte-shape helper registry), used via ixe_vec_begin below. */
-
 /* The vector-body bracket shared by the emit arms: reserve runs the
    capacity check and the overflow latch (IXW_PUT's discipline — past the
    limit the count runs on but the writes stop), returning the fill
@@ -388,14 +380,11 @@ static void ixe_strv(ixw *w, Py_ssize_t n, const char **strs,
     IXW_PUT(w, mizu_ix_put_strelt(IXW_DST(w), strs[i], (int32_t) lens[i]));
 }
 
-/* The list[str | None] predicate, the one home of the rule: an exact
-   list, every element an exact str or None with at least one str, every
-   str UTF-8 encodable (a lone surrogate fails the probe). An all-None
-   list is not a string vector: [None] crosses as a 0x0c list of nil (R's
-   list(NULL), the depth-64 corpus pin) at every size. The 'I' writer's
-   list branch and the MIZS tiers (stage_mizs_list, layout.c's leaf) gate
-   on it, so tier choice by size never changes the type the value crosses
-   as. 1 hit (str_bytes takes the UTF-8 byte sum), 0 not. */
+/* An all-None list is not a string vector: [None] crosses as a 0x0c list
+   of nil (R's list(NULL), the depth-64 corpus pin) at every size. The 'I'
+   writer's list branch and the MIZS tiers (stage_mizs_list, layout.c's
+   leaf) gate on it, so tier choice by size never changes the type the
+   value crosses as. */
 int mizu_py_strlist_probe(PyObject *obj, int64_t *str_bytes) {
   if (!PyList_CheckExact(obj)) return 0;
   const Py_ssize_t n = PyList_GET_SIZE(obj);
@@ -474,7 +463,6 @@ static void ixe_intv(ixw *w, Py_ssize_t n, const int64_t *vals,
   ixe_body_done(w, (size_t) n * 4);
 }
 
-/* An intv from an i32 span (row.names reads). */
 static void ixe_intv_i32(ixw *w, const int32_t *vals, Py_ssize_t n) {
   if (n == 1) {
     int64_t v = vals[0] == MIZU_NA_INT32 ? INT64_MIN : vals[0];
@@ -492,7 +480,6 @@ static void ixe_key(ixw *w, const char *key) {
   IXW_PUT(w, mizu_ix_put_key(IXW_DST(w), key, (uint32_t) strlen(key)));
 }
 
-/* The class attribute: strv form, scalar at length 1. */
 static void ixe_class(ixw *w, const char *const *names, Py_ssize_t n) {
   const char *strs[2] = { NULL, NULL };
   int64_t lens[2] = { 0, 0 };
@@ -503,9 +490,6 @@ static void ixe_class(ixw *w, const char *const *names, Py_ssize_t n) {
   ixe_strv(w, n, strs, lens);
 }
 
-/* A realv value from an int64-count source with a per-unit scale (the
-   temporal shapes' value half): out = count * scale, NaT (INT64_MIN) ->
-   the NA payload. */
 /* The REALV body off int64 counts: valid NULL keys on the owned sentinel
    (INT64_MIN); an adopted column's nulls ride the bitmap instead. */
 static void ixe_realv_counts(ixw *w, const int64_t *counts,
@@ -591,8 +575,6 @@ static void ixe_difftime(ixw *w, const int64_t *counts,
 
 // The layout attribute blobs (pyshmframe.h's; complete 'I' streams) ----------------
 
-/* The labeled shapes' writer helpers, defined with the writer below:
-   the caps gate, the stashed class vector, and the extras' raw splice. */
 static int ixw_labeled_gate(ixw *w);
 static void ixe_class_tuple(ixw *w, PyObject *kt);
 static void ixe_span(ixw *w, const void *src, size_t n);
@@ -610,16 +592,9 @@ static void ixe_names(ixw *w, char **names, int n) {
                                   (int32_t) strlen(names[i])));
 }
 
-/* The frame dict {names, class, row.names[, extras...]} with a custom
-   row_names (a same-language Frame's int32 or character form; the
-   automatic c(NA, -n) form is the core writer's) and, when r_attrs is
-   set, the stashed class vector verbatim plus the extras spliced raw in
-   stored order — the extended frame's blob form (MIZU_CAP_LABELED;
-   caps must carry the bit). 0 with an exception set on a malformed
-   row_names, a malformed stash, or a caps-less peer (never on the size
-   pass's own account — the caller clears and falls to the next tier).
-   The attribute-blob emitters for the layout leaves (factor levels,
-   Date, POSIXct, difftime) moved upstream to libmizu's arrow.c. */
+/* 0 with an exception set on a malformed row_names, a malformed stash, or
+   a caps-less peer (never on the size pass's own account — the caller
+   clears and falls to the next tier). */
 size_t mizu_py_blob_frame(uint8_t *dst, char **names, int ncols, int64_t rows,
                           PyObject *row_names, PyObject *r_attrs,
                           uint32_t caps) {
@@ -743,7 +718,6 @@ static PyObject *ixr_dt_cached(const char *dt) {
   return NULL;
 }
 
-/* np.empty(dims, dt[, "F"]); NULL with an exception set. */
 /* Every caller has already gated on numpy's presence. */
 static PyObject *ixr_np_alloc(const Py_ssize_t *dims, int nd, const char *dt,
                               int fortran) {
@@ -812,8 +786,6 @@ void conv_lgl_bool(uint8_t *dst, const void *ctx) {
   for (uint64_t i = 0; i < s->n; i++) dst[i] = (uint8_t) (s->p[i] != 0);
 }
 
-/* Date days -> i64 days, the NA sentinel shifted (to_dict's
-   datetime64[D] conversion). */
 void conv_days_i64(uint8_t *dst, const void *ctx) {
   const i32_span *s = (const i32_span *) ctx;
   for (uint64_t i = 0; i < s->n; i++) {
@@ -834,8 +806,6 @@ static void conv_int_f64(uint8_t *dst, const void *ctx) {
   }
 }
 
-/* A vector read to a 1-D numpy array of dtype dt (memcpy, or conv when not
-   NULL). */
 PyObject *ixr_vec_conv(const char *dt, const uint8_t *ptr,
                               uint64_t count, size_t elt,
                               void (*conv)(uint8_t *, const void *),
@@ -919,7 +889,7 @@ typedef struct {
 
 /* The masked-arm workhorse: fill a fresh buffer of n elements of elt
    bytes, valid lanes verbatim from values, masked lanes the kind's
-   missing form. NULL on OOM. */
+   missing form. */
 static uint8_t *masked_buf(const uint8_t *values, const uint8_t *valid,
                            uint64_t n, size_t elt, int kind) {
   uint8_t *buf = mizu_py_ix_alloc(n, elt);
@@ -1206,7 +1176,6 @@ static void attr_vals_free(attr_ent *ents, int n) {
 static const attr_ent *attr_find(const attr_ent *ents, int n,
                                  const char *key);
 
-/* Read the attr's dict (the cursor's next item is the DICT begin). */
 static attr_ent *ixr_attr_dict(mizu_ix *cur, int *n_out,
                                const ixr_mode *mode) {
   mizu_ix_item it;
@@ -1399,7 +1368,7 @@ static const attr_ent *attr_find(const attr_ent *ents, int n,
   return NULL;
 }
 
-/* A layout attribute blob (§3.5): a complete 'I' stream whose value is
+/* A layout attribute blob: a complete 'I' stream whose value is
    the attribute dict, read with the finishing check. A non-'I' blob (an
    R_Serialize stream from a peer that sent one despite the mask) declines
    as a corrupt or newer region. */
@@ -1526,7 +1495,7 @@ static PyTypeObject *dimarray_type_soft(void) {
 
 /* The DimArray type, imported lazily at need (the read-side wrap:
    pymizu._dimarray imports numpy — without numpy this fails where any
-   array read already fails today, so the labeled shapes inherit the
+   array read already fails, so the labeled shapes inherit the
    no-numpy decline path unchanged). */
 static PyTypeObject *dimarray_type(void) {
   PyTypeObject *t = dimarray_type_soft();
@@ -1548,7 +1517,7 @@ static PyTypeObject *dimarray_type(void) {
 
 /* Wrap an array as a DimArray and attach the labels: the .view shares
    the data, so the base chain (and with it the REF echo's region
-   identity) is preserved. NULL with an exception set. */
+   identity) is preserved. */
 static PyObject *dimarray_attach(PyObject *arr, PyObject *names,
                                  PyObject *dimnames, PyObject *axis_names,
                                  int table) {
@@ -1582,8 +1551,6 @@ fail:
   return NULL;
 }
 
-/* A names strv as a Python tuple of str | None (AV_STR the length-1
-   form). */
 static PyObject *str_tuple_of(const attr_ent *e) {
   if (e->kind == AV_STR) {
     PyObject *s = PyUnicode_DecodeUTF8((const char *) e->val.ptr,
@@ -1641,8 +1608,6 @@ static int dimnames_tuples(PyObject *obj, PyObject **out_entries,
   return 0;
 }
 
-/* The label stash (pyinterop.h's ix_labels): the validated sequences
-   are owned references, cleared by mizu_py_labels_clear. */
 void mizu_py_labels_clear(ix_labels *lb) {
   Py_CLEAR(lb->names);
   Py_CLEAR(lb->dimnames);
@@ -1655,8 +1620,6 @@ static int labels_str_ok(PyObject *o) {
     (PyUnicode_CheckExact(o) && PyUnicode_AsUTF8AndSize(o, NULL) != NULL);
 }
 
-/* A labels sequence (a list or tuple of str | None elements) of the
-   wanted length, or the decline. */
 static int labels_seq_ok(PyObject *s, Py_ssize_t n, const char *what) {
   char reason[128];
   if ((!PyList_Check(s) && !PyTuple_Check(s)) || PySequence_Size(s) != n) {
@@ -1679,12 +1642,6 @@ static int labels_seq_ok(PyObject *s, Py_ssize_t n, const char *what) {
   return 1;
 }
 
-/* Read and validate the stash off a DimArray: 0 the object carries no
-   labels, 1 a validated stash, -1 with DeclinedError set (names and
-   dimnames mutually exclusive, axis_names requiring dimnames, the
-   lengths against (nd, shape), r_class "table" or absent). The three
-   sequence slots are owned references — the caller clears them
-   (labels_clear). */
 int mizu_py_labels_of(PyObject *obj, int nd, const int64_t *shape,
                      ix_labels *out) {
   memset(out, 0, sizeof(*out));
@@ -1789,8 +1746,6 @@ int mizu_py_dimarray_check(PyObject *obj) {
   return t != NULL && PyObject_TypeCheck(obj, t);
 }
 
-/* The fast gate for the stage order (skipping the raw tiers): a
-   DimArray carrying any label. */
 int mizu_py_dimarray_labeled(PyObject *obj) {
   PyTypeObject *t = dimarray_type_soft();
   if (t == NULL || !PyObject_TypeCheck(obj, t)) return 0;
@@ -1830,8 +1785,6 @@ static int labels_eq_strseq(PyObject *seq, PyObject *list) {
   return 1;
 }
 
-/* The {names} value against a user sequence: AV_STR the length-1 form,
-   AV_STRLIST otherwise. */
 static int labels_eq_names(PyObject *seq, const attr_ent *nm) {
   if (nm->kind == AV_STR) {
     if (!PyList_Check(seq) && !PyTuple_Check(seq)) return 0;
@@ -1851,8 +1804,6 @@ static int labels_eq_names(PyObject *seq, const attr_ent *nm) {
   return labels_eq_strseq(seq, nm->val.obj);
 }
 
-/* The dimnames value against a user's (dimnames, axis_names): the list
-   form (nil entries) or the carrier's (entries, axis_names) tuple. */
 static int labels_eq_dnval(PyObject *dn_user, PyObject *ax_user,
                            PyObject *blob_dn) {
   PyObject *entries = blob_dn, *axis = NULL;
@@ -1877,12 +1828,6 @@ static int labels_eq_dnval(PyObject *dn_user, PyObject *ax_user,
   return ax_user != NULL && labels_eq_strseq(ax_user, axis);
 }
 
-/* The REF gates' label compare (pyinterop.h): the region blob's labels
-   against the candidate's stash — a by-reference send requires them
-   equal, else the candidate crosses by value (a relabeled or
-   label-stripped array never resurrects the region's labels; a plain
-   array over a labeled region copies: honest loss). 1 equal, 0 differ
-   or malformed (the by-value paths re-validate and decline there). */
 int mizu_py_labels_match(const uint8_t *blob, size_t blob_size,
                          PyObject *obj, int nd, const int64_t *shape) {
   int nent = 0;
@@ -1927,7 +1872,6 @@ static int u64_marked(const attr_ent *ents, int nent) {
   return u != NULL && u->kind == AV_INT && u->val.v == 1;
 }
 
-/* The no-home error, naming the attribute names and the class. */
 static void ixr_no_home(const attr_ent *ents, int n, const char *what) {
   char msg[512];
   size_t off = 0;
@@ -1958,7 +1902,6 @@ static void ixr_no_home(const attr_ent *ents, int n, const char *what) {
   PyErr_SetString(MizuError, msg);
 }
 
-/* A factor's levels (AV_STR the length-1 form) into C storage. */
 static int levels_read(const attr_ent *e, int32_t **off_out,
                        uint8_t **bytes_out, int64_t *nlev_out,
                        int64_t *blen_out) {
@@ -2032,7 +1975,6 @@ static int codes_read(const int32_t *src, uint64_t n, int64_t nlev,
   return 0;
 }
 
-/* The standalone factor: a list of str | None. */
 static PyObject *factor_to_list(const int32_t *codes, uint64_t n,
                                 const int32_t *lev_off,
                                 const uint8_t *lev_bytes) {
@@ -2417,7 +2359,6 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
                     "attributed value of this form");
     return NULL;
   }
-  /* normalize the value to (vptr, vn, vtype) */
   double one_r;
   int64_t one_i;
   const uint8_t *vptr = vit.ptr;
@@ -2642,8 +2583,6 @@ static int fcol_difftime_fill(const double *src, uint64_t vn,
   return fcol_scaled_fill(src, vn, unit_secs, FCOL_TD, "difftime", c);
 }
 
-/* One frame column: the cursor at the column's first item; fills the
-   fcol. */
 static int ixr_column(mizu_ix *cur, fcol *c) {
   mizu_ix_item it;
   if (mizu_ix_next(cur, &it) != MIZU_OK) {
@@ -2889,8 +2828,6 @@ static int ixr_column(mizu_ix *cur, fcol *c) {
   }
 }
 
-/* names into the block's packed store: unique, one per column (the
-   AV_STR length-1 form for a single column). */
 static int frame_names_build(frame_cols *fc, const attr_ent *nm) {
   const int ncols = fc->ncols;
   Py_ssize_t nn = nm->kind == AV_STR ? 1 :
@@ -3001,8 +2938,8 @@ static int class_ends_dataframe(const attr_ent *e) {
 
 /* The extended frame's stash: -1 with the no-home error (an extra key
    colliding with the reserved set — it would shadow a canonical pair,
-   and tsp R validates at apply); 0 the plain frame (no stash — its
-   bytes stay today's); 1 with *out the (class_tuple, extras) tuple,
+   and tsp R validates at apply); 0 the plain frame (no stash);
+   1 with *out the (class_tuple, extras) tuple,
    extras a list of (key, raw span) in dict order, never decoded. */
 static int frame_stash_build(const attr_ent *ents, int nent,
                              const attr_ent *cls, PyObject **out) {
@@ -3103,9 +3040,6 @@ static PyObject *ixr_frame(mizu_ix *cur, uint64_t ncols64,
     attr_vals_free(ents, nent);
     goto fail;
   }
-  /* the extended frame's stash: the class vector (decoded, for
-     introspection) and every extra's raw span — never decoded; a
-     pristine echo splices them, a rebuild drops them */
   PyObject *r_attrs = NULL;
   if (frame_stash_build(ents, nent, cls, &r_attrs) < 0) {
     attr_vals_free(ents, nent);
@@ -3147,7 +3081,7 @@ fail:
   return NULL;
 }
 
-// The MIZL tree wrap (§3.5) ----------------------------------------------------------
+// The MIZL tree wrap -----------------------------------------------------------------
 
 /* A leaf's validity pair into the column: a section offset borrows the
    region's bitmap, {0, -1} marks known-NA-free, {0, 0} leaves the lazy
@@ -3189,7 +3123,7 @@ static int ref_path_step(const char **p, int64_t *idx) {
 
 /* The path half of a remote leaf's resolve: each intermediate a bare VEC
    leaf, the terminal entry handed out with its tree — describing rather
-   than wrapping (pymizu_tree_walk_path_depth wraps). 0 ok, -1 corrupt. */
+   than wrapping (pymizu_tree_walk_path_depth wraps). */
 int pymizu_tree_ref_path(const uint8_t *base, size_t size, const char *path,
                          const uint8_t **out_base, size_t *out_size,
                          int64_t *out_idx, mizu_mizl_entry *ent) {
@@ -3346,7 +3280,6 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
       (mizu_type_elt_size(rtag) != 0 || rtag == PYMIZU_MIZL_TAG_REF);
   }
 
-  /* the entry's claims, validated against the resolved leaf */
   if (ref.length != e->length || ref.attrs_size != e->attrs_size ||
       (e->valid[0] == 0 && e->valid[1] == -1 && !na_free)) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region (a remote "
@@ -3383,7 +3316,7 @@ release:
   return -1;
 }
 
-/* A frame column off an MIZL directory entry: the §1.0 column set only —
+/* A frame column off an MIZL directory entry: the frame column set only —
    attribute-free atomics (tag 32 the int64 form) borrow the leaf's bytes,
    a factor blob makes a dictionary column (owned levels, borrowed 1-based
    codes), Date/POSIXct blobs convert (owned), a string leaf borrows its
@@ -4289,8 +4222,6 @@ static void ixe_fcol(ixw *w, const fcol *c) {
   }
 }
 
-/* The frame shape: attr(list cols, {names, class: "data.frame",
-   row.names}). Names and row.names follow the length-1 scalar rule. */
 /* A class vector verbatim (the stashed form): the tuple's strings as
    the strv, the 0x04 scalar at length 1 (ixe_class's shape). */
 static void ixe_class_tuple(ixw *w, PyObject *kt) {
@@ -4331,6 +4262,8 @@ static void ixe_span(ixw *w, const void *src, size_t n) {
   ixe_body_done(w, n);
 }
 
+/* The frame shape: attr(list cols, {names, class: "data.frame",
+   row.names}). Names and row.names follow the length-1 scalar rule. */
 static void ixe_frame(ixw *w, const frame_cols *fc, PyObject *row_names,
                       PyObject *r_attrs) {
   /* attr + the column list + a column's own attr shape (2 at worst:
@@ -4405,8 +4338,6 @@ static void ixe_frame(ixw *w, const frame_cols *fc, PyObject *row_names,
   }
   if (w->decline) return;
   if (r_attrs != NULL) {
-    /* the extras: (key, raw span) pairs in stored order, spliced
-       verbatim — never decoded */
     PyObject *ex = PyTuple_GET_ITEM(r_attrs, 1);
     for (int i = 0; i < nex && !w->decline; i++) {
       PyObject *t = PyList_GET_ITEM(ex, i);
@@ -4548,11 +4479,8 @@ static void ixe_transpose2(uint8_t *dst, const uint8_t *src, uint64_t m,
   }
 }
 
-/* The F-order gather (pyinterop.h's, shared with layout.c's leaves): the
-   contiguous convert when the F-order verdict holds — axes of length
-   <= 1 exempt their stride (numpy's own rule; the elements are laid out
-   F-contiguously regardless of the exempt stride) — the tiled transpose
-   for 2-D, the generic div/mod walk past it. */
+/* Axes of length <= 1 exempt their stride (numpy's own rule; the elements
+   are laid out F-contiguously regardless of the exempt stride). */
 void mizu_py_nd_gather(uint8_t *dst, const uint8_t *src, int nd,
                        const int64_t *shape, const int64_t *strides,
                        const cvt_row *row, cvt_warn *warn) {
@@ -4662,10 +4590,8 @@ static void ixe_labels_strv(ixw *w, PyObject *seq, Py_ssize_t n) {
 static void ixe_dimnames(ixw *w, PyObject *dimnames, PyObject *axis_names,
                          int nd);
 
-/* The dst-forms (pyinterop.h): the 'I' writer's own emitters over a
-   local ixw, so the wire forms cannot drift — NULL dst sizes, a real
-   dst writes behind the size pass's total (the blob buffer discipline,
-   mizu_py_blob_frame's pattern). */
+/* The 'I' writer's own emitters over a local ixw, so the wire forms
+   cannot drift. */
 size_t mizu_py_ix_labels_strv(uint8_t *dst, PyObject *seq, Py_ssize_t n) {
   ixw w;
   memset(&w, 0, sizeof(w));
@@ -4716,7 +4642,6 @@ static void ixe_dimnames(ixw *w, PyObject *dimnames, PyObject *axis_names,
   }
 }
 
-/* The 1-D body emitter (defined with the numpy leaves below). */
 static void ixe_cvt_body(ixw *w, const uint8_t *src, uint64_t n,
                          const cvt_row *row, int64_t stride);
 
@@ -4764,7 +4689,6 @@ static void ixe_dim_labeled(ixw *w, const uint8_t *src, int nd,
   }
 }
 
-/* The temporal dtype units are pyinterop.h's (shared with layout.c). */
 static int temporal_unit(const char *s, size_t n) {
   if (n == 1) {
     switch (s[0]) {
@@ -4786,9 +4710,6 @@ static int temporal_unit(const char *s, size_t n) {
   return TU_NONE;
 }
 
-/* The temporal dtype probe off .dtype.str, ahead of any buffer
-   acquisition: the unit parsed between the brackets, the kind out.
-   mizu_py_np_temporal's 1 datetime64 / 2 timedelta64, 0 not temporal. */
 int mizu_py_np_temporal_unit(PyObject *obj, int *unit, int *delta) {
   if (mizu_py_np_kind(obj) == 0) return 0;
   int out = 0;
@@ -4862,7 +4783,6 @@ static void ixw_numpy_temporal(ixw *w, PyObject *obj, int unit, int delta) {
                 "has no portable home");
     return;
   }
-  /* the int64 counts: the timedelta arm's view-and-export */
   PyObject *view;
   Py_buffer bv;
   const int trc = mizu_py_temporal_counts(obj, &view, &bv);
@@ -4894,7 +4814,6 @@ int mizu_py_np_temporal(PyObject *obj) {
   return mizu_py_np_temporal_unit(obj, NULL, NULL);
 }
 
-/* The buffer-protocol leaf (and numpy scalar) walk. */
 static void ixw_buffer(ixw *w, PyObject *obj) {
   if (mizu_py_buffer_subclass_reject(obj)) {
     ixw_decline_type(w, obj, "a buffer subclass (e.g. MaskedArray, "
@@ -5101,7 +5020,7 @@ static void ixw_stdlib_timedelta(ixw *w, PyObject *obj) {
 /* The plan's SHM_VEC candidate: the frame_buf_write body (one MIZH
    layout write into the stream's single spill checkout, the
    producer-loan retain), then the ref leaf with the fresh region's name
-   (F1's D1: the one tag serves both by-reference cases). The size pass
+   (the one tag serves both by-reference cases). The size pass
    counts the conservative reservation — the fresh region's name length
    is known only at the checkout. A checkout failure (a churn race)
    abandons: nothing is retained yet, the caller re-runs with no_zc = 1. */
@@ -5144,13 +5063,12 @@ static void ixw_zc_leaf(ixw *w, PyObject *obj) {
 
 static void ixw_value(ixw *w, PyObject *obj);
 
-/* The F1 ref gate (inline in ixw_node ahead of the dispatch): a
+/* The ref gate (inline in ixw_node ahead of the dispatch): a
    re-sendable view emits the 0x13 leaf (the region identifier, zero
    value bytes) — REFHELD OR'd into the region's flags (the holder set
    widens beyond the direct peer), the emission recorded for the caller's
-   spec pin (D4: the loan rides the claim-side release). A
-   caps-insufficient view falls through to the value write, the §4.2
-   filter behavior. */
+   spec pin (the loan rides the claim-side release). A
+   caps-insufficient view falls through to the value write. */
 static void ixw_node(ixw *w, PyObject *obj) {
   if (w->decline) return;
   if (w->depth > MIZU_IX_DEPTH_MAX) {
@@ -5192,11 +5110,11 @@ static void ixw_node(ixw *w, PyObject *obj) {
       IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), shm->name,
                                  (uint32_t) shm->name_len));
       w->ref_emitted = 1;
-      Py_DECREF(save);         /* the spec's pin covers the loan (D4) */
+      Py_DECREF(save);         /* the spec's pin covers the loan */
       return;
     }
     Py_XDECREF(save);
-    /* the W2 fold: the plan's candidate record lives in the walk itself
+    /* the plan's candidate record lives in the walk itself
        (the pre-scan's predicates are the gate's own, a re-sendable view
        never a candidate — the branch above returned). A layout-eligible
        buffer records and walks by value for its subtree size, nested
@@ -5369,11 +5287,6 @@ static void ixw_value(ixw *w, PyObject *obj) {
 
 // The Arrow front-end -----------------------------------------------------------------
 
-/* The pulled-batch state (ixs_hold / mizu_arrow_col / ixs) and the per-batch
-   Arrow helpers (mizu_arrow_valid, mizu_arrow_str_at) are the ext tier's
-   dual-form inlines — shared
-   with shmframe.c's MIZL writer. */
-
 static void ixs_hold_free(ixs_hold *h) {
   for (size_t i = 0; i < h->nb; i++)
     if (h->arrs[i].release != NULL) h->arrs[i].release(&h->arrs[i]);
@@ -5393,7 +5306,6 @@ static void ixs_free(ixs *x) {
   memset(x, 0, sizeof(*x));
 }
 
-/* A decline from the front-end: DeclinedError with the cause named. */
 static void ixs_decline(const char *what) {
   PyObject *msg =
     PyUnicode_FromFormat("pymizu: value is not portable to the peer (%s)",
@@ -5548,7 +5460,7 @@ static char **ixs_names_collect(ixs *x) {
 
 /* The provenance pass over an open frame: the whole-frame REF of an
    unmodified round trip (*ref set: staged, nothing more to write), else
-   the per-column REF (F2) — every matched column registered with the core
+   the per-column REF — every matched column registered with the core
    as a remote leaf; a peer short of the remote-leaf bit gets full layout
    leaves for every column, never a partial-remote tree. The names array
    serves the blob and the matches: collected here when the blob path has
@@ -5619,7 +5531,7 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     mizu_arrow_root_blob(ar, blob, bn);
   }
   {
-    /* the MIZL tier (3.6/3.8): past the zero-copy gate and no churn, the
+    /* the MIZL tier: past the zero-copy gate and no churn, the
        provenance REF of an unmodified round trip first, else the core
        writer's layout stage. The open was lazy so that the provenance
        pass comes first wherever the O(1) size floor already proves the
@@ -5911,12 +5823,12 @@ int pymizu_frame_stage_foreign(PyObject *obj, mizu_slot_hdr *hdr,
   return rc;
 }
 
-/* The same-language MIZL branch (Phase 3.6): a Frame past the zero-copy
+/* The same-language MIZL branch: a Frame past the zero-copy
    floor stages as one MIZL region on same-language handles — the true
    mirror of R's MIZL, container-exact (it reads back as a region-backed
    Frame), while pandas, polars and pyarrow frames keep pickle. Below the
    floor or on any decline (a complex column; the churn check is the core
-   stage's now) it falls back to pickle: -1 with the error cleared. The
+   stage's) it falls back to pickle: -1 with the error cleared. The
    same-language rules ride the overrides: the tzone verbatim off the
    format, the caller's row_names as the root blob. */
 static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
@@ -5932,8 +5844,7 @@ static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
   x->cols = x->ncols <= IXS_COLS_STASH ? x->cols_stash :
     calloc((size_t) x->ncols, sizeof(mizu_arrow_col));
   if (x->cols == NULL) goto out;
-  /* the real peer caps word: the core stage's conjunction needs it (the
-     same-language paths used to carry 0 — the drift dies here) */
+  /* the real peer caps word: the core stage's conjunction needs it */
   ar = ixs_arrow_open(x, peer_caps, &keep, 0);
   if (ar == NULL) goto out;
   for (int i = 0; i < x->ncols; i++)
@@ -5958,8 +5869,7 @@ static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
                        x->r_attrs, peer_caps);
     mizu_arrow_root_blob(ar, blob, bn);
   }
-  /* the zero-copy gate on the memoized frame span (was: the 'I' sizing's
-     per-element walk, discarded whenever the region won) */
+  /* the zero-copy gate on the memoized frame span */
   const size_t zc_gate = mizu_py_zc_gate(inline_max);
   if (mizu_arrow_size(ar) <= zc_gate) goto out;
   {
@@ -5981,9 +5891,7 @@ out:
   return rc;
 }
 
-/* stage_impl's exact-Frame branch (pyinterop.h). 0 staged, -1 fall back
-   to pickle. The core open stays per-send — the caps word varies with the
-   peer. */
+/* The core open stays per-send — the caps word varies with the peer. */
 int pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
                             uint8_t *payload, uint32_t inline_max,
                             mizu_handle *h, uint32_t peer_caps) {
@@ -6023,11 +5931,6 @@ static void fc_err_reraise(const char *name) {
   Py_XDECREF(tb);
 }
 
-/* The adoption verdict for one column of a single offset-0 batch: the fcol
-   layout IS the Arrow layout for these types, nulls included (the validity
-   bitmap adopts with the values — every fcol reader consults it before the
-   values). 1 adopt, 0 copy (producer geometry is trusted: the core's open
-   vetted it). */
 /* The uint64 format's verbatim classify: a 'L' column builds/adopts
    FCOL_U64 off the format — the Frame exposes uint64 exactly, so the
    caps-0 open's conversion verdict (its eager float64 build, with the
@@ -6038,7 +5941,7 @@ static int u64_arrow_format(const char *f) {
 
 /* The dictionary index form off the format char (the core classify's
    mapping; the from_arrow path derives its own — the core's per-column
-   writers own the staging uses now). */
+   writers own the staging uses). */
 static void fcol_dict_idx_form(const char *f, int *w, int *sig) {
   *sig = 0;
   switch (f[0]) {
@@ -6053,6 +5956,11 @@ static void fcol_dict_idx_form(const char *f, int *w, int *sig) {
   }
 }
 
+/* The adoption verdict for one column of a single offset-0 batch: the fcol
+   layout IS the Arrow layout for these types, nulls included (the validity
+   bitmap adopts with the values — every fcol reader consults it before the
+   values). 1 adopt, 0 copy (producer geometry is trusted: the core's open
+   vetted it). */
 static int fc_adopt_gate(ixs *x, int col) {
   const mizu_arrow_col *pc = &x->cols[col];
   const ArrowArray *a = x->hold.arrs[0].children[col];
@@ -6093,8 +6001,6 @@ static int fc_adopt_gate(ixs *x, int col) {
   Py_UNREACHABLE();   /* the core classify's closed kinds */
 }
 
-/* One column's batches through the core's convert, concatenated into the
-   owned buffer. */
 static void fcol_cvt_batches(ixs *x, int col, uint8_t *buf,
                              const cvt_row *row, cvt_warn *warn) {
   size_t off = 0;
@@ -6340,7 +6246,6 @@ fail:
   return -1;
 }
 
-/* The date copy: i32 days verbatim, NA32 at masked lanes. */
 static int fcol_build_date(ixs *x, int col, fcol *c) {
   return fcol_build_cvt(x, col, c, &FCOL_ROW_I32, FCOL_DATE, NULL);
 }
@@ -6618,21 +6523,12 @@ done:
 
 // Entry points ---------------------------------------------------------------------
 
-/* The err tag (0x11) framer: bounded by truncation — type past 128 bytes,
-   message past half the inline budget (the task flatten's share), detail
-   past what remains, each cut at a UTF-8 boundary — so the frame fits the
-   slot by construction and the caller stamps INLINE with the keeperless
-   claim: the writer cannot fail. The budget algorithm is the core's
-   mizu_ix_write_err (the byte-shape helper registry); the span
-   resolution stays with _pymizu.c's callers. Serves the peer shim's
-   _send_error and Phase 4's ERR publish. */
-
 static void ixw_stream(ixw *w, PyObject *obj) {
   IXW_PUT(w, mizu_ix_put_header(IXW_DST(w)));
   ixw_node(w, obj);
 }
 
-// Task streams (Phase 4) -------------------------------------------------------
+// Task streams -----------------------------------------------------------------
 
 static void ixw_raise(ixw *w);
 
@@ -6652,9 +6548,6 @@ typedef struct {
 
 static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang);
 
-/* The two-pass task walk off the spec's components: the header fields,
-   then the code string, the positional list and the named dict —
-   elements through the generic writer, never an intermediate object. */
 /* The task fields' emission, shared by the task writer and the map
    descriptor writer: the code string, the positional list and the named
    dict, elements through the generic writer. A decline (a non-portable
@@ -6745,10 +6638,10 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     goto out;
   }
   {
-    /* the W2 fold: one record walk — the optimistic write into payload
+    /* one record walk — the optimistic write into payload
        flips to count-only at the first SHM_VEC candidate, so a
        candidate-free inline spec completes in a single walk. Selection
-       is arithmetic over the recorded subtree sizes (F1's D3, the first
+       is arithmetic over the recorded subtree sizes (the first
        candidate whose remainder fits), never a size pass per candidate */
     ixp_plan plan;
     plan.ncand = 0;
@@ -6780,7 +6673,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
       }
     }
     if ((has_ref || zc_node != NULL) && !(w.caps & MIZU_CAP_TASKREF)) {
-      /* D2: fail locally rather than remotely — a remote failure loses
+      /* fail locally rather than remotely — a remote failure loses
          the work to a task error stream */
       ixw dw;
       memcpy(&dw, &w, sizeof(dw));
@@ -6817,7 +6710,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
         hdr->len = (uint32_t) w2.total;
         hdr->aux = 0;      /* no keeperless claim: inert on task entries */
         if (w2.ref_emitted) {
-          /* D4: the submit-side handoff pins the spec (every view the
+          /* the submit-side handoff pins the spec (every view the
              argument trees carry) until the claim-side release */
           Py_INCREF(spec);
           mizu_stage_pin(h, (void *) spec);
@@ -6884,7 +6777,6 @@ out:
   return rc;
 }
 
-/* The _write_task test hook's half: the task writer as bytes. */
 PyObject *pymizu_ix_write_task_stream(PyObject *code, long kind,
                                       PyObject *args, PyObject *kwargs,
                                       uint32_t target, uint64_t ident) {
@@ -6908,7 +6800,7 @@ PyObject *pymizu_ix_write_task_stream(PyObject *code, long kind,
   return ixw_bytes(&w, &job, target);
 }
 
-// The task stream decode (Phase 4) ---------------------------------------------
+// The task stream decode -------------------------------------------------------
 
 static PyObject *ixt_stop_tls(void) {
   ixr_cursor_err();
@@ -7010,12 +6902,8 @@ static PyObject *exec_source_fn(void) {
   return fn;
 }
 
-/* The exec-hook decode and run: the call is built straight off the cursor
-   — name kind: an argument array plus a kwnames tuple for
-   PyObject_Vectorcall; source kind: the arguments bound in a fresh
-   namespace over __builtins__ (positional as "_1", "_2", ...), then the
-   ast split (exec the prefix, eval the trailing expression). The stream
-   is fully validated before anything executes. */
+/* The stream is fully validated before the task runs; a kind-0 name
+   resolves (an import included) ahead of the argument fields. */
 PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
                              uint64_t *ident_out, mizu_read_ctx *ctx) {
   const ixr_mode mode = { 1, ctx };
@@ -7193,7 +7081,7 @@ fail:
   return NULL;
 }
 
-// Map descriptors and runner tasks (Phase 5) --------------------------------------
+// Map descriptors and runner tasks ------------------------------------------------
 
 /* The map descriptor's 'I' form, two-pass: one complete stream,
    list[task, x | nil] — the f spec nested as a kind 0/1 task tag (target
@@ -7203,7 +7091,7 @@ fail:
 static void ixw_map_desc(ixw *w, const char *code, Py_ssize_t code_n,
                          int kind, PyObject *args, PyObject *kwargs,
                          PyObject *x, uint32_t target, uint64_t ident) {
-  /* refs on (F1's D6): a view constant or a view x crosses as a ref —
+  /* refs on: a view constant or a view x crosses as a ref —
      the worker's map context owns the resolved view between morsels */
   w->refs = 1;
   IXW_PUT(w, mizu_ix_put_header(IXW_DST(w)));
@@ -7279,13 +7167,10 @@ static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang) {
   return out;
 }
 
-/* The descriptor write as bytes: code/kind/args/kwargs the spec's
-   components, x the list-x or None (the raw section's case), target the
-   pool word's language byte. */
 PyObject *pymizu_ix_write_map_desc(PyObject *code, long kind,
                                    PyObject *args, PyObject *kwargs,
                                    PyObject *x, uint32_t target) {
-  /* x is the element list, a re-sendable view (one ref leaf, F1's D6),
+  /* x is the element list, a re-sendable view (one ref leaf),
      or None */
   mizu_shm *x_shm = NULL;
   PyObject *x_view = NULL;
@@ -7319,8 +7204,7 @@ PyObject *pymizu_ix_write_map_desc(PyObject *code, long kind,
    header, the region name, the packed ordinal+generation i64 (ordinal the
    high 32 bits, the morsel generation the low 32 — DESIGN.md's task kind
    registry), and the seed as nil or the (seed, offset) i64v[2]. Bounded
-   by the region name's MIZU_NAME_MAX — always inline. 0 staged, 1
-   error. */
+   by the region name's MIZU_NAME_MAX — always inline. */
 static size_t ixw_runner(uint8_t *dst, const char *name,
                          Py_ssize_t name_n, int64_t gen_field,
                          PyObject *seed, uint32_t target, uint64_t ident) {
@@ -7395,9 +7279,8 @@ int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
   return rc;
 }
 
-/* The runner writer as bytes (the test hook's half). The seed shape check
-   mirrors pymizu_ix_stage_runner's: ixw_runner reads the pair without
-   checks, so every caller validates. */
+/* The seed shape check mirrors pymizu_ix_stage_runner's: ixw_runner reads
+   the pair without checks, so every caller validates. */
 PyObject *pymizu_ix_write_runner_stream(PyObject *name, int64_t gen_field,
                                         PyObject *seed, uint32_t target,
                                         uint64_t ident) {
@@ -7427,7 +7310,7 @@ PyObject *pymizu_ix_write_runner_stream(PyObject *name, int64_t gen_field,
    code, positional, kwargs, x|None): the spec's components, for the
    worker's runner context to bind per element. */
 PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
-  /* refs resolve (F1's D6): a view x arrives as a ref — the worker's map
+  /* refs resolve: a view x arrives as a ref — the worker's map
      context owns the resolved view between morsels; one fresh open per
      resolve, no handle cache rides a descriptor */
   const ixr_mode mode = { 1, NULL };
@@ -7645,13 +7528,9 @@ int pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
     PyErr_SetString(MizuError, "pymizu: interop write mismatch");
     return 1;
   }
-  /* the corpus hook: the 'I' stream's reference reader is R */
   return mizu_py_cvt_warn(&w2.warn, MIZU_LANG_R);
 }
 
-/* The 'I' builder. The pool collect-side result reader resolves a 0x13
-   leaf through the handle's view cache; the channel value reader
-   declines it (py_chan_read consumes the failure). */
 PyObject *pymizu_ix_read(const uint8_t *src, size_t n, mizu_read_ctx *ctx) {
   const int pool = ctx != NULL && ctx->handle != NULL &&
     mizu_handle_kind(ctx->handle) == MIZU_HTYPE_POOL;
@@ -7671,7 +7550,6 @@ PyObject *pymizu_ix_read(const uint8_t *src, size_t n, mizu_read_ctx *ctx) {
   return v;
 }
 
-/* The _write_stream test hook: the writer, as bytes. */
 PyObject *pymizu_ix_write_stream(PyObject *obj) {
   ixw w;
   memset(&w, 0, sizeof(w));
@@ -7681,8 +7559,6 @@ PyObject *pymizu_ix_write_stream(PyObject *obj) {
   return ixw_bytes(&w, &job, MIZU_LANG_R);
 }
 
-/* Module init: the shared exceptions, the Frame half (interop_frame.c's
-   register), _IxRef. */
 int mizu_py_interop_register(PyObject *m, PyObject *mizu_error,
                              PyObject *declined_error) {
   MizuError = mizu_error;

@@ -40,7 +40,6 @@ def test_labels_never_propagate():
         )
     # a.T is the regression guard: the transpose view must not inherit
     assert a.T.dimnames is None
-    # the pristine array keeps its labels
     assert a.dimnames[0][1] == "r2" and a.r_class == "table"
 
 
@@ -83,10 +82,10 @@ def test_stash_validation():
     _decline(a, "names")
     b = _dimarray(np.arange(3).astype(np.float64))
     b.names = ("a", "b", "c")
-    b.dimnames = (("a", "b", "c"),)  # both slots
+    b.dimnames = (("a", "b", "c"),)
     _decline(b, "mutually exclusive")
     m = _dimarray(np.arange(6).reshape(2, 3).astype(np.float64))
-    m.axis_names = ("row", "col")  # without dimnames
+    m.axis_names = ("row", "col")
     _decline(m, "requires dimnames")
     m2 = _dimarray(np.arange(6).reshape(2, 3).astype(np.float64))
     m2.dimnames = (("r1", "r2"), ("c1", "c2"))  # short axis entry
@@ -96,14 +95,13 @@ def test_stash_validation():
     m3.r_class = "not-a-class"
     _decline(m3, "r_class")
     m4 = _dimarray(np.arange(6).reshape(2, 3).astype(np.float64))
-    m4.r_class = "table"  # without dimnames
+    m4.r_class = "table"
     _decline(m4, "requires dimnames")
 
 
 def test_labeled_emission_round_trips():
     h, p = foreign_pair(LABELED)
     try:
-        # a named vector, NA in names
         a = _dimarray(np.array([1.5, 2.5, 3.5]))
         a.names = ("x", None, "z")
         h.send(a)
@@ -111,7 +109,6 @@ def test_labeled_emission_round_trips():
         assert isinstance(got, pymizu.DimArray)
         assert got.names == ("x", None, "z")
         assert np.array_equal(np.asarray(got), np.asarray(a))
-        # a matrix with dimnames (unnamed axes)
         m = _dimarray(np.arange(6).reshape(2, 3).astype(np.int32))
         m.dimnames = (("r1", "r2"), ("c1", "c2", "c3"))
         h.send(m)
@@ -141,13 +138,11 @@ def test_labeled_emission_round_trips():
         assert got.dimnames == (("x", "y"),)
         assert got.axis_names == ("",)
         assert got.r_class == "table"
-        # a named integer64
         i64 = _dimarray(np.array([1, 2], dtype=np.int64))
         i64.names = ("a", "b")
         h.send(i64)
         got = p.recv(10)
         assert got.names == ("a", "b") and got.dtype == np.int64
-        # a named 1-D strided view
         s = _dimarray(np.arange(8).astype(np.float64)[::2])
         s.names = ("a", "b", "c", "d")
         h.send(s)
@@ -183,7 +178,6 @@ def test_extent1_labels_round_trip():
         h.send(e)
         got = p.recv(10)
         assert got.dimnames == ((None,),)
-        # a length-1 NA name
         n = _dimarray(np.array([1.0]))
         n.names = (None,)
         h.send(n)
@@ -308,9 +302,7 @@ def _region_named_vec():
 def test_ref_probe_names_compare():
     got, (h, p) = _region_named_vec()
     try:
-        # pristine: the names equal the region blob's — the probe admits
         assert _pymizu._view_check(got)
-        # a relabeled send: the probe rejects (crosses by value instead)
         got.names = got.names[:-1] + ("changed",)
         assert not _pymizu._view_check(got)
         # a label-stripped send rejects too: the region's names never

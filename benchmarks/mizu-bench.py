@@ -314,9 +314,6 @@ with_pool(1, pipe_pool_batch, result_slots=20480)
 
 print("\n== 3. payload round-trip (identity task on a float64 vector) ==")
 
-# slots sized to the payload where the cap allows: 8 KB and 800 KB ride
-# in-slot (RAWVEC, no spill); 8 MB exceeds 2^20 and spills on default
-# slots — a fresh RAWSPILL region per payload each way
 payloads = [
     (1000, 1000, dict(slot_size=16384)),
     (
@@ -784,7 +781,6 @@ except ImportError:
     pass
 
 # codec staging: a nested container tree rides the compact codec whole
-# (before the recursive codec a tree like this one pickled)
 print("\n== codec staging (nested tree sends, channel) ==")
 
 NESTED_TREE = {
@@ -806,7 +802,7 @@ def codec_channel(ch):
 
 with_channel(SINK_PEER, codec_channel)
 
-# 7. task args by reference (F1) ----------------------------------------------
+# 7. task args by reference ---------------------------------------------------
 
 print("\n== 7. task args by reference: 8 MB float64 arg to a pool task ==")
 
@@ -832,8 +828,7 @@ else:
 
     with_pool(2, same_pool)
 
-    # the F1 row: a fresh array stages one SHM_VEC layout write where the
-    # pre-F1 wire paid a full copy each way (~the payload rows' cost)
+    # a fresh array stages one SHM_VEC layout write
     with pymizu.Pool.create(2, launcher=launcher) as rp:
         assert np.isclose(
             rp.submit(pymizu.call("base::mean", x)).collect(timeout=60),
@@ -861,8 +856,7 @@ else:
         warmup(rep_ref, n=2)
         note_us("arg 8 MB", "R pool (REF)", n, rep_ref, "us/task")
 
-    # the W2 fold: the submit plan walks once where the pre-fold loop ran
-    # a size pass per candidate (k+3 walks). The by-value filler keeps the
+    # the submit plan walks once. The by-value filler keeps the
     # whole argument tree on the walk, so the plan's walk count is the
     # measured term (k = 0 is the no-candidate baseline)
     with pymizu.Pool.create(2, launcher=launcher) as rp:
@@ -880,7 +874,7 @@ else:
             warmup(rep_k, n=1)
             note_us(f"plan k = {k:2d}", "R pool", n, rep_k, "us/task")
 
-# 7b. string list staging (F4) ------------------------------------------------
+# 7b. string list staging -----------------------------------------------------
 
 print("\n== 7b. string list staging: 1M list[str] to a foreign peer ==")
 
@@ -917,7 +911,7 @@ def strlist_foreign():
 
 strlist_foreign()
 
-# 7c. f64 matrix staging (F5) -------------------------------------------------
+# 7c. f64 matrix staging ------------------------------------------------------
 
 print("\n== 7c. f64 matrix staging: 8 MB F-order matrix to a foreign peer ==")
 
@@ -961,8 +955,8 @@ mizh_foreign()
 # MIZH row carries R's view wrap at receive and the REF return, the 0x0f
 # row the attr-tag copy parsed and copied again at R's receive. A real R
 # peer always advertises ATTRS, so the 0x0f row sends the C-order twin:
-# the wire shape is the pre-F5 attr-tag copy either way, its per-element
-# gather standing in for the pre-F5 bulk convert (the before row reads
+# the wire shape is the attr-tag copy either way, its per-element
+# gather standing in for the bulk convert (the before row reads
 # slightly slow)
 R_MAT_ECHO_BENCH = r"""
 repeat {
@@ -1003,7 +997,7 @@ else:
     finally:
         ch.close(timeout=10)
 
-# 8. frame relay: the per-column REF (F2) -------------------------------------
+# 8. frame relay: the per-column REF ------------------------------------------
 
 print("\n== 8. frame relay: 10-col 1e6-row frame, R -> polars -> R ==")
 
@@ -1023,8 +1017,7 @@ else:
     nrows = 1000000
     # the return hop, ack'd per relay: unmodified is the whole-frame REF
     # (zero payload bytes, the regression guard); one computed column is
-    # 1 layout leaf + 9 remote leaves where pre-F2 it was 10 columns'
-    # layout write
+    # 1 layout leaf + 9 remote leaves
     R_FRAME_RELAY_BENCH = r"""
 df <- as.data.frame(matrix(runif(10 * 1000000), nrow = 1000000))
 mizu::mizu_send(ch, df)
@@ -1062,8 +1055,7 @@ while (TRUE) {
 
         # the same shape with one column swapped to strings (mixed <=12B
         # and >12B): polars re-views it as string_view — verified
-        # read-only against the export record, the round trip REFs (F3);
-        # before it the string column paid the MIZL write per relay
+        # read-only against the export record, the round trip REFs
         R_FRAME_STR_RELAY_BENCH = r"""
 df <- as.data.frame(matrix(runif(9 * 1000000), nrow = 1000000))
 df$s <- ifelse(seq_len(1000000) %% 3 == 0,
@@ -1399,10 +1391,9 @@ print("\n== 9b. executor (PoolExecutor, 4 workers) ==")
 
 
 def executor_rows():
-    # the 2026-10-20 regression-guard harness (benchmarks/notes.md), now in
-    # the canonical suite: trivial tasks fanned out m at a time, awaited
-    # via wrap_future + gather — per-submit re-checks and per-pass scans
-    # grow with the outstanding count
+    # the regression-guard harness: trivial tasks fanned out m at a time,
+    # awaited via wrap_future + gather — per-submit re-checks and per-pass
+    # scans grow with the outstanding count
     with pymizu.PoolExecutor.create(
         4, max_submitters=2, result_slots=16384, launcher=worker_launcher
     ) as ex:

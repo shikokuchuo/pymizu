@@ -2,9 +2,7 @@
  * the 'I' codec's columnar home (the type object, methods, the
  * __arrow_c_stream__ export, the pickle form) plus the frame_cols
  * lifecycle shared with interop.c's wire side (pyframe.h carries the
- * structs). The Arrow export's release callbacks are pure C, callable
- * from any thread — the export holds its own mapping and zc loan, never
- * a Python reference. */
+ * structs). */
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
@@ -176,8 +174,6 @@ static const char *np_tunit(char unit) {
   return unit == 's' ? "s" : unit == 'm' ? "ms" : unit == 'n' ? "ns" : "us";
 }
 
-/* A column's list form for to_dict: str/dict columns and the no-numpy
-   fallbacks live here. */
 static PyObject *fcol_to_list(const fcol *c) {
   PyObject *out = PyList_New((Py_ssize_t) c->n);
   if (out == NULL) return NULL;
@@ -520,7 +516,6 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
       if ((c->valid == NULL || bitmap_at(c->valid, i)) && v[i] != 0)
         c->bits[i >> 3] |= 1 << (i & 7);
   }
-  /* the region's 1-based factor codes shift to 0-based at export */
   if (c->kind == FCOL_DICT && c->codes1 && c->codes0 == NULL) {
     c->codes0 = malloc((size_t) (n != 0 ? n : 1) * 4);
     if (c->codes0 == NULL) return -1;
@@ -600,7 +595,6 @@ static void frame_arrow_fill(const frame_cols *fc, const int64_t *nulls,
                              ArrowSchema *root_s, ArrowArray *root_a,
                              const void **root_buf, int wide) {
   const int ncols = fc->ncols;
-  /* the root: a struct of ncols children */
   root_s->format = "+s";
   root_s->name = "";
   root_s->flags = 0;
@@ -724,8 +718,7 @@ static void frame_arrow_fill(const frame_cols *fc, const int64_t *nulls,
 /* The exported stream: one struct batch over the column buffers. The
    holder (frame_export) is refcounted between the stream and every
    exported schema/array struct (their release callbacks decref it — pure
-   C, callable from any thread); the frame_stream shell is the capsule's,
-   freed by the capsule destructor. */
+   C, callable from any thread). */
 typedef struct frame_export {
   _Atomic size_t refs;
   frame_cols *fc;
@@ -741,7 +734,7 @@ typedef struct frame_export {
   ArrowSchema root_s;
   ArrowArray root_a;
   const void *root_buf[1];
-  frame_arrow_carve cv;     /* cv.col_s anchors the one carved block */
+  frame_arrow_carve cv;
 } frame_export;
 
 /* The exported capsule holds a bare ArrowArrayStream whose private_data
@@ -884,10 +877,7 @@ The Arrow C Stream Interface export: the frame as one struct batch.\n\
 Consumers take it in one line: pl.from_arrow(f), pa.table(f), or\n\
 pd.DataFrame.from_arrow(f). A complex column raises (no Arrow type).");
 
-/* The NUL-terminated name store, built once at the first export: the
-   packed store is not NUL-terminated and ArrowSchema.name wants C
-   strings. Later exports borrow it; the block's decref frees it. Runs
-   under the GIL (the export entry), so the lazy check needs no lock. */
+/* Runs under the GIL (the export entry), so the lazy check needs no lock. */
 static int frame_cols_cnames(frame_cols *fc) {
   if (fc->cname_ptrs != NULL) return 0;
   const int ncols = fc->ncols;
@@ -921,7 +911,6 @@ PyObject *Frame_arrow_c_stream(MizuFrame *self, PyObject *args,
   (void) req;   /* schema negotiation: the one schema is offered */
   frame_cols *fc = self->fc;
   int ncols = fc->ncols;
-  /* validity bitmaps + bool bit-packing, lazily at this first export */
   int64_t *nulls = calloc((size_t) ncols, sizeof(int64_t));
   if (nulls == NULL) return PyErr_NoMemory();
   for (int i = 0; i < ncols; i++) {
@@ -975,8 +964,6 @@ PyObject *Frame_arrow_c_stream(MizuFrame *self, PyObject *args,
       (const uint8_t *) mizu_shm_addr(oshm);
     mizu_py_debug_span_add(mizu_shm_addr(acq), mizu_shm_size(acq));
   }
-  /* the per-column structs carved from one block (the ixs_arrow_open
-     pattern): col_s the anchor, the release frees it alone */
   uint8_t *blk = calloc(1, frame_arrow_carve_size(ncols));
   if (blk == NULL) {
     free(nulls);
@@ -1001,8 +988,6 @@ PyObject *Frame_arrow_c_stream(MizuFrame *self, PyObject *args,
   st->get_last_error = fx_get_last_error;
   st->release = fx_stream_release;
   st->private_data = ex;
-  /* the export-provenance record (3.8): what this acquisition hands out,
-     so an unmodified round trip of the frame stages as REF */
   if (ex->acq != NULL)
     pymizu_shmframe_pv_register(ex->acq, ncols, fc->cname_ptrs, ex->cv.col_s,
                                 ex->cv.col_a, ex);
@@ -1021,16 +1006,13 @@ PyObject *Frame_arrow_c_stream(MizuFrame *self, PyObject *args,
    provenance record per send. The internal stage borrows the frame's
    mapping (the frame outlives the synchronous stage), and dropping the
    registry round-trip is behavior-preserving: same-language sends never
-   consult it, and the foreign front-end registers at its own export.
-   The Frame is immutable, so the construction builds once and dies with
-   it; the per-send root-blob/tz overrides and the caps word live outside
-   it (the core open is per-send). */
+   consult it, and the foreign front-end registers at its own export. */
 typedef struct frame_stage {
   frame_cols *fc;         /* pins the columns (and the remote holds) */
   ArrowSchema root_s;
   ArrowArray root_a;
   const void *root_buf[1];
-  frame_arrow_carve cv;   /* cv.col_s anchors the one carved block */
+  frame_arrow_carve cv;
 } frame_stage;
 
 static void frame_stage_free(frame_stage *se) {
@@ -1622,7 +1604,6 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
   if (fc == NULL) goto nomem;
   free(fc->cols);
   fc->cols = cols;
-  /* pack the names (unique) */
   size_t name_len = 0;
   for (int i = 0; i < ncols; i++) {
     PyObject *s = PyList_GET_ITEM(names, i);
@@ -1635,7 +1616,6 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
     if (prc != FRAME_PACK_OK) goto fc_malformed;
   }
   fc->name_off[ncols] = (int32_t) name_len;
-  /* row names: None, a str list, or an int list (back to the array) */
   PyObject *rownames = NULL;
   if (rn == Py_None) {
     Py_INCREF(Py_None);
@@ -1703,8 +1683,6 @@ nomem:
   return PyErr_NoMemory();
 }
 
-/* The REF staging helper's Frame half (pyinterop.h): the region loan
-   anchor of a region-backed Frame, NULL for anything else. */
 PyObject *mizu_py_frame_loan(PyObject *obj) {
   if (!PyObject_TypeCheck(obj, &MizuFrameType)) return NULL;
   /* a frame nested in a list tree shares the tree's region: its name is
@@ -1789,10 +1767,6 @@ static PyObject *Frame_from_arrow(PyObject *Py_UNUSED(cls),
   return (PyObject *) self;
 }
 
-/* The test-only introspection surface (the _ShmView.refcount / .flags
-   precedent): per-column adopted / known-free flags, the temporal
-   columns' units, the shared hold's refcount, and the stage cache's
-   presence. */
 static PyObject *frame_debug(PyObject *Py_UNUSED(m), PyObject *arg) {
   if (!PyObject_TypeCheck(arg, &MizuFrameType)) {
     PyErr_SetString(PyExc_TypeError, "pymizu: _frame_debug needs a Frame");
@@ -1904,11 +1878,6 @@ PyTypeObject MizuFrameType = {
   .tp_name = "pymizu.Frame",
   .tp_basicsize = sizeof(MizuFrame),
   .tp_flags = Py_TPFLAGS_DEFAULT,
-  /* R frame metadata rides the _r_attrs stash: it attaches at read and
-     validates at send, but it rides the pristine received Frame only —
-     the Frame immutability invariant: any future mutator must clear it
-     first (a rebuild arrives in R as a plain data.frame, never a
-     mislabeled one). */
   .tp_doc = "A data.frame's Python home: named columns with a row count.\n\n"
             "to_dict() returns the columns as a dict without an Arrow\n"
             "library, and __arrow_c_stream__ exports to polars, pyarrow, or\n"

@@ -18,7 +18,7 @@ from pymizu import _pymizu
 leaf = _pymizu._layout_leaf
 write = _pymizu._write_stream
 
-CAPS_R = 31  # R's mask: MIZS | ATTRS | MIZL | TASKREF | MIZL_REF
+CAPS_R = 31  # MIZS | ATTRS | MIZL | TASKREF | MIZL_REF
 
 
 def foreign_pair(caps=CAPS_R):
@@ -184,7 +184,6 @@ def test_mizl_tree_roundtrip():
 
 
 def test_mizh_bytes_region_tier():
-    # bytes past the floor stage as one MIZH region, values exact
     h, p = foreign_pair()
     try:
         payload = b"x" * 100000
@@ -258,7 +257,6 @@ def test_mizl_tree_vetoes():
 
         with pytest.raises(pymizu.DeclinedError, match="int64"):
             h.send([2**90] + big_ints())
-        # a non-str dict key has no home in either tier
         with pytest.raises(pymizu.DeclinedError, match="non-str dict key"):
             h.send({1: big_ints()})
         # a lone-surrogate str has no home in either tier
@@ -340,7 +338,6 @@ def test_mizl_tree_remote_leaves():
     finally:
         p.destroy()
         h.destroy()
-    # a string view remote leaf
     h, p = foreign_pair()
     try:
         assert h.send(["x", "y"] * 10000) is None
@@ -434,7 +431,6 @@ def test_mizl_tree_depth_cap():
         deep = [deep]
     h, p = foreign_pair()
     try:
-        # past the cap both tiers decline: the send raises DeclinedError
         import pytest
 
         with pytest.raises(pymizu.DeclinedError, match="depth"):

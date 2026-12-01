@@ -1,8 +1,7 @@
 /* pyinterop.h — the 'I' interchange codec's interface to _pymizu.c, and the
- * shared declarations it needs from there (the Arrow C Data Interface
- * structs, the conversion table, and a handful of mizu_py_* wrappers over
- * _pymizu.c's static machinery, following the mizu_py_wire_type_of
- * precedent in pymap.h). */
+ * shared declarations it needs from there (the Arrow export helpers, the
+ * conversion table, and a handful of mizu_py_* wrappers over _pymizu.c's
+ * static machinery). */
 
 #ifndef PYMIZU_INTEROP_H
 #define PYMIZU_INTEROP_H
@@ -176,7 +175,8 @@ int mizu_py_stage_bytes(const uint8_t *src, size_t n, mizu_slot_hdr *hdr,
                         uint8_t *payload, uint32_t inline_max, mizu_handle *h);
 uint8_t *mizu_py_stage_reserve(size_t n, mizu_slot_hdr *hdr,
                                uint8_t *payload, mizu_handle *h);
-PyObject *mizu_py_numpy_module(void);   /* the module, Py_None, or NULL+err */
+/* The module, or NULL with no error set when numpy is absent. */
+PyObject *mizu_py_numpy_module(void);
 PyObject *mizu_py_numpy_empty(void);    /* cached np.empty, a new reference */
 int mizu_py_buffer_subclass_reject(PyObject *obj);
 /* 1 exact ndarray, 2 a numpy scalar, 0 neither. */
@@ -190,8 +190,6 @@ const cvt_row *mizu_py_cvt_for_buffer(const char *f, Py_ssize_t itemsize);
    str, every str UTF-8 encodable. 1 hit (str_bytes takes the UTF-8 byte
    sum), 0 not. */
 int mizu_py_strlist_probe(PyObject *obj, int64_t *str_bytes);
-/* The conversion kernels are the core's mizu_cvt_convert (mizu_ext.h);
-   the Arrow keying its mizu_cvt_for_arrow. */
 /* The conversion warnings, raised after the write half completes (never
    mid-write). The R-semantics sentinel counts (n_intmin, n_int64) report
    only for an R peer — identity int columns are written identically to
@@ -279,9 +277,10 @@ void mizu_py_nd_gather(uint8_t *dst, const uint8_t *src, int nd,
 /* The top-level layout dispatch (stage_impl's foreign order, after the
    Arrow front-ends, before the 'I' writer): a list[str | None] past the
    zc floor as one MIZS region, a buffer (any strides) or temporal array
-   past the zc floor as one MIZH region plus the attrs blob. 0 staged,
-   -1 decline to the 'I' writer (the copy tier is the fallback), 1 a
-   raised MizuError past the checkout. */
+   past the zc floor as one MIZH region plus the attrs blob, any other
+   list, a tuple or a dict past the zc floor as one MIZL tree region.
+   0 staged, -1 decline to the 'I' writer (the copy tier is the
+   fallback), 1 a raised MizuError past the checkout. */
 int pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
                         uint8_t *payload, uint32_t inline_max,
                         mizu_handle *h, uint32_t peer_caps);
@@ -306,14 +305,14 @@ int pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
    MIZU_CAP_LABELED | MIZU_CAP_ORDERED)
 #define MIZU_PY_IDENT MIZU_IDENT(MIZU_LANG_PYTHON, MIZU_PY_CAPS)
 
-/* The MIZL remote-leaf directory tag (F2): the column lives in another
+/* The MIZL remote-leaf directory tag: the column lives in another
    region and crosses by reference — the entry's data span is the view
    layer's identifier string, and length / attrs_size / the validity claim
    describe the referenced column as resolved (DESIGN.md's rules; the
    vendored core's tag-33 checks). */
 #define PYMIZU_MIZL_TAG_REF 33
 
-/* The task stream (0x12) writer (Phase 4): the header fields then the
+/* The task stream (0x12) writer: the header fields then the
    code string, the positional list and the named dict emitted off the
    spec's components, elements through the generic writer; the target is
    the pool word's language byte. 0 staged, 1 error (DeclinedError for a
@@ -323,7 +322,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
                          uint8_t *payload, uint32_t inline_max,
                          mizu_handle *h, uint64_t ident);
 
-/* The exec-hook decode and run of a task stream (Phase 4): validates the
+/* The exec-hook decode and run of a task stream: validates the
    header and the per-kind shape off the cursor — ident_out takes the
    submitter identity ahead of every field read — then executes: name
    kind by importlib resolution and vectorcall straight off the cursor,
@@ -342,7 +341,7 @@ PyObject *pymizu_ix_write_task_stream(PyObject *code, long kind,
                                       uint32_t target, uint64_t ident);
 PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n);
 
-/* The spec map's 'I' forms (Phase 5): the descriptor — one stream,
+/* The spec map's 'I' forms: the descriptor — one stream,
    list[task, x | nil] — written as bytes (a decline raises
    DeclinedError), and read back as (kind, code, positional, kwargs,
    x|None). */
@@ -351,7 +350,7 @@ PyObject *pymizu_ix_write_map_desc(PyObject *code, long kind,
                                    PyObject *x, uint32_t target);
 PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n);
 
-/* The kind-2 (runner) task stream (Phase 5): staged off a _RunnerFrame
+/* The kind-2 (runner) task stream: staged off a _RunnerFrame
    (the Pool.map path, the _CallFrame pattern), written as bytes (the test
    hook), and decoded + run by the worker's exec hook — the binding's own
    runner loop against the named region, the submitter identity stashed
@@ -396,13 +395,13 @@ int pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
                             uint8_t *payload, uint32_t inline_max,
                             mizu_handle *h, uint32_t peer_caps);
 
-/* The REF emit shared by the whole-view re-sends and the 3.8 provenance
+/* The REF emit shared by the whole-view re-sends and the provenance
    match: REFHELD OR'd, the region name the payload. 0 staged, -1 the name
    cannot ride the payload. */
 int mizu_py_ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr, uint8_t *payload,
                      uint32_t inline_max);
 
-/* The F1 'I' ref gate's view probe (the stage_ref rules): the region
+/* The 'I' ref gate's view probe (the stage_ref rules): the region
    behind a re-sendable view — an exact _ShmView / _ShmStrView, or a
    buffer whose .base chain ends in one over the view's exact bytes at
    its wire type. 1 with *out_shm and *out_view (a new reference to pin;
@@ -495,11 +494,6 @@ PyObject *mizu_py_view_resolve_checked_depth(const char *id, size_t id_len,
    decline, or MemoryError). */
 PyObject *pymizu_ix_read(const uint8_t *src, size_t n, mizu_read_ctx *ctx);
 
-/* The err tag (0x11) framer is the core's mizu_ix_write_err (the
-   byte-shape helper registry): the three bare strings and the optional
-   element index, truncated at UTF-8 boundaries to fit inline_max by
-   construction — the writer cannot fail. */
-
 /* The _write_stream test hook: the writer, as bytes (DeclinedError for a
    value outside the portable subset). */
 PyObject *pymizu_ix_write_stream(PyObject *obj);
@@ -518,7 +512,7 @@ int mizu_py_interop_register(PyObject *m, PyObject *mizu_error,
 PyObject *mizu_py_task_error_build(PyObject *tn, PyObject *ms,
                                    PyObject *tbs, PyObject *eidx);
 
-// The MIZL tree wrap (§3.5) --------------------------------------------------------
+// The MIZL tree wrap ---------------------------------------------------------------
 
 /* What interop.c calls in _pymizu.c: the tree-borrow constructors. owner
    is a _ShmOwner; the loan anchor holds the tree's

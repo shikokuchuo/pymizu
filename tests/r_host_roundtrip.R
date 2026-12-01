@@ -36,7 +36,6 @@ big <- as.numeric(seq_len(1000000)) + 0
 mizu_send(ch, big)
 stopifnot(identical(mizu_recv(ch, timeout = 60), big))
 
-# integer and raw
 i <- seq_len(100L) + 0L
 mizu_send(ch, i)
 stopifnot(identical(mizu_recv(ch, timeout = 30), i))

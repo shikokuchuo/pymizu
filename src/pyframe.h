@@ -2,10 +2,7 @@
  * wire side: the frame reader, the MIZL tree wrap, the 'I' writer's
  * ixe_frame, the same-language MIZL branch) and interop_frame.c (the
  * Python-facing side: the type object, methods, the __arrow_c_stream__
- * export, the pickle form). The column block is C-owned (no PyObject
- * inside — the Arrow export's release callbacks are pure C, callable
- * from any thread) and refcounted between the Frame and its exported
- * streams. */
+ * export, the pickle form). */
 
 #ifndef PYMIZU_FRAME_H
 #define PYMIZU_FRAME_H

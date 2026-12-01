@@ -24,7 +24,7 @@ def test_nested_f_order_matrix_crosses():
     assert not a.flags.c_contiguous
     h, p = foreign_pair()
     try:
-        assert h.send({"m": a}) is None  # was DeclinedError
+        assert h.send({"m": a}) is None
         got = p.recv(10)
         assert np.array_equal(got["m"], a)
         # the gather is F-order: the same bytes as the C-order twin
@@ -87,8 +87,8 @@ def test_received_dim_view_echoes_nested():
     try:
         assert h.send({"cov": m, "center": v}) is None
         received = p.recv(10)
-        assert not received["cov"].flags.c_contiguous  # the F-order view
-        assert h.send(received) is None  # was DeclinedError at x['cov']
+        assert not received["cov"].flags.c_contiguous
+        assert h.send(received) is None
         got = p.recv(10)
         assert got["cov"].dimnames == (("r1", "r2"), ("c1", "c2", "c3"))
         assert np.array_equal(np.asarray(got["cov"]), np.asarray(m))
@@ -101,7 +101,7 @@ def test_received_dim_view_echoes_nested():
 
 def test_strided_leaf_tier_parity():
     # the same strided leaf in a small container (the inline writer) and
-    # a big one (the MIZL layout tier — R's caps mask has it engage)
+    # a big one (the MIZL layout tier — the peer's caps mask has it engage)
     # reads back identical values
     leaf = np.arange(12, dtype=np.int32).reshape(3, 4)[:, ::-1]
     h, p = foreign_pair(caps=31)

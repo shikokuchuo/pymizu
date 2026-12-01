@@ -1,8 +1,6 @@
-/* shmframe.c — the export-provenance registry (Phase 3.8).
+/* shmframe.c — the export-provenance registry.
 
-   The MIZL frame writer moved upstream to libmizu's arrow.c (the code
-   moves, the wire bytes are pinned by the cross-language suite); what
-   stays here is the registry recording, per live Arrow export acquisition
+   The registry records, per live Arrow export acquisition
    of a region-backed Frame, the exact ArrowArrays handed out (formats,
    lengths, offsets, buffer pointers, null counts) plus the column names.
    An outgoing frame whose columns all match one acquisition's record —
@@ -15,7 +13,6 @@
 
 #include "pyshmframe.h"
 
-/* The provenance registry's record types. */
 #define PYMIZU_PV_MAX 256
 #define PV_NBUFS 4
 
@@ -43,7 +40,7 @@ mizu_shm *pymizu_shmframe_pv_acq(struct pv_entry const *e) {
   return e->acq;
 }
 
-// The export-provenance registry (Phase 3.8) ----------------------------------
+// The export-provenance registry ----------------------------------------------
 
 /* A borrow is not an unmodified column: polars keeps region buffers while
    changing what the column means (new nulls, a new type, a new name, a
@@ -288,12 +285,8 @@ static int pv_col_match(const pv_col *c, const char *name,
   return 1;
 }
 
-/* The whole-frame match: every column equal to a leaf of the same
-   acquisition — name, format, length, offset, null count; fixed-width
-   columns by buffer identity, a re-viewed string column by the read-only
-   verification — in the same order, none extra or missing. The emit runs
-   under the lock, so a by-value string match (which pins nothing) is safe
-   here. 0 staged (the region's REF, REFHELD OR'd), -1 anything less. */
+/* The emit runs under the lock, so a by-value string match (which pins
+   nothing) is safe here. */
 int pymizu_shmframe_pv_match(ixs *x, char **names, mizu_slot_hdr *hdr,
                              uint8_t *payload, uint32_t inline_max) {
   if (x->hold.nb != 1 || pv_lock == NULL) return -1;
@@ -317,13 +310,12 @@ int pymizu_shmframe_pv_match(ixs *x, char **names, mizu_slot_hdr *hdr,
   return rc;
 }
 
-/* The per-column match (F2): each outgoing column against the same-index
+/* The per-column match: each outgoing column against the same-index
    record of every registered acquisition — the export's child order is
    the MIZL directory order, so a hit references that region's leaf at the
    position + 1 — and columns of one frame may match different
    acquisitions (a frame assembled from two imports, which the whole-frame
-   path cannot REF). Fills hits[] with the matched entries (NULL on a
-   miss) and returns the hit count. The hits stay borrowed after the lock
+   path cannot REF). The hits stay borrowed after the lock
    drops: a column whose buffers alias the acquisition's keeps the export
    alive through the stage. A verified string column can pin nothing (an
    all-inline `vu` column references none of the record's buffers), so a

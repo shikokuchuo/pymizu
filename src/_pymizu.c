@@ -2,20 +2,6 @@
  *
  * The extension compiles the vendored core sources directly, so the module
  * is self-contained: no system libmizu is required or consulted.
- *
- * GIL policy, per handle kind. Submitter handles (channels, pool
- * controllers/submitters — exec is NULL) release the GIL around every verb;
- * the stage/read/check callbacks reacquire it with PyGILState_Ensure, and
- * the park hook stays NULL. Pool submitter bindings set
- * MIZU_BINDING_SPLIT_WAITER: the collect family runs on a second thread
- * (the executor's drain), so the core defers its releases to the
- * submitting thread rather than sharing the free list. Worker (exec-capable) handles hold the GIL
- * through run and collect — nested-collect help reenters exec_fn from
- * inside the core's collect path — and register the around-park hook, which
- * drops the GIL for each bounded sleep so the worker process's other
- * threads run. Staging pins nothing (pickle streams and bare vector bytes
- * are self-contained; out-of-line regions ride the core's retain table), so
- * the drop hook is NULL too.
  */
 
 #define PY_SSIZE_T_CLEAN
@@ -59,8 +45,6 @@ static PyTypeObject MizuShmStrViewType;
 static PyTypeObject MizuShmOwnerType;
 static PyTypeObject MizuTaskFrameType;
 
-/* The REF stage for a received view re-sent whole (defined with the view
-   types below; stage_impl runs first in the file). */
 static int stage_ref(PyObject *obj, const Py_buffer *v, mizu_slot_hdr *hdr,
                      uint8_t *payload, uint32_t inline_max);
 static int stage_ref_str(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
@@ -115,18 +99,18 @@ PyObject *mizu_py_str_arrow_c_stream;
    Unicode one, the kwnames contract's interned-name fast case). */
 static PyObject *mizu_py_str_module;      /* __module__ */
 static PyObject *mizu_py_str_qualname;    /* __qualname__ */
-static PyObject *mizu_py_str_base;        /* base */
-PyObject *mizu_py_str_dtype;              /* dtype */
+static PyObject *mizu_py_str_base;
+PyObject *mizu_py_str_dtype;
 PyObject *mizu_py_str_fortran;            /* F */
-PyObject *mizu_py_str_str;                /* str */
-PyObject *mizu_py_str_view;               /* view */
-PyObject *mizu_py_str_empty;              /* empty */
-static PyObject *mizu_py_str_timeout;     /* timeout */
-static PyObject *mizu_py_str_payload;     /* payload */
-static PyObject *mizu_py_str_payloads;    /* payloads */
-static PyObject *mizu_py_str_tasks;       /* tasks */
-static PyObject *mizu_py_str_slots;       /* slots */
-static PyObject *mizu_py_str_n;           /* n */
+PyObject *mizu_py_str_str;
+PyObject *mizu_py_str_view;
+PyObject *mizu_py_str_empty;
+static PyObject *mizu_py_str_timeout;
+static PyObject *mizu_py_str_payload;
+static PyObject *mizu_py_str_payloads;
+static PyObject *mizu_py_str_tasks;
+static PyObject *mizu_py_str_slots;
+static PyObject *mizu_py_str_n;
 
 /* The hot numpy dtype names as long-lived str objects: np.empty /
    np.frombuffer get them by vectorcall, no per-call str construction.
@@ -266,8 +250,6 @@ static PyObject *caught_new(PyObject *exc) {   /* steals exc */
 /* tp_base is set in PyInit: &PyTuple_Type is not a compile-time constant
    on Windows (dllimport). */
 
-/* The tuple-subclass frame constructors: one allocation over the type,
-   the items INCREF'd in place. */
 static PyObject *frame_tuple_new(PyTypeObject *type, PyObject **items,
                                  Py_ssize_t n) {
   PyObject *f = type->tp_alloc(type, n);
@@ -292,7 +274,7 @@ static PyObject *task_frame_new(PyObject *fn, PyObject *args,
   return frame_tuple_new(&MizuTaskFrameType, items, 3);
 }
 
-/* The spec submit's payload marker (Phase 4): items 0/1 = spec/ident
+/* The spec submit's payload marker: items 0/1 = spec/ident
    (ident None for this build's word — a test-only override otherwise).
    The stage hook recognizes the exact type ahead of the codec, the
    _TaskFrame pattern; a bare spec reaching stage_impl — a value, a
@@ -309,7 +291,7 @@ static PyObject *call_frame_new(PyObject *spec, PyObject *ident) {
   return frame_tuple_new(&MizuCallFrameType, items, 2);
 }
 
-/* The spec map's runner payload marker (Phase 5): items 0/1/2 = region
+/* The spec map's runner payload marker: items 0/1/2 = region
    name / packed ordinal+generation int / seed pair-or-None. The stage
    hook recognizes the exact type ahead of the codec, the _CallFrame
    pattern, and frames the kind-2 task stream off it — a foreign worker
@@ -404,11 +386,6 @@ static int raise_tls(void) {
   PyErr_Format(MizuError, "pymizu: %s", msg);
   return -1;
 }
-
-// Arrow C Data Interface ---------------------------------------------------------
-
-/* The stable C ABI structs live in pyinterop.h (shared with interop.c,
-   which adds the ArrowArrayStream half). */
 
 // Staging ------------------------------------------------------------------------
 
@@ -509,12 +486,10 @@ static int wire_type_of(const Py_buffer *v) {
   return wire_type_of_fmt(v->format, v->itemsize);
 }
 
-/* map.c's raw-x gate rides the same dtype map. */
 int mizu_py_wire_type_of(const Py_buffer *v) {
   return wire_type_of(v);
 }
 
-/* layout.c's identity gate rides the format half (no ndim rule). */
 int mizu_py_wire_type_of_fmt(const char *f, Py_ssize_t itemsize) {
   return wire_type_of_fmt(f, itemsize);
 }
@@ -642,7 +617,6 @@ static int buffer_subclass_reject(PyObject *obj) {
   return 0;
 }
 
-/* interop.c's buffer-leaf gates ride the same probes. */
 int mizu_py_buffer_subclass_reject(PyObject *obj) {
   return buffer_subclass_reject(obj);
 }
@@ -658,16 +632,6 @@ int mizu_py_np_kind(PyObject *obj) {
     return 2;
   return 0;
 }
-
-/* The raw-tier reserve is the core's (mizu_stage_raw): RAWVEC inline within
-   the budget; past it the zero-copy SHM_VEC tier at max(inline budget,
-   MIZU_ZC_FLOOR), with the copy tiers as the cheaper small end and the churn
-   fallback (the channel arena copy has no region machinery to amortize up
-   to MIZU_ZC_FLOOR_RAW and is churn-immune at any size; a pool's raw spill
-   is itself a region, so the view's no-copy receive wins from the floor).
-   The reservation fills the slot/MIZH headers and returns the destination
-   pointer; the write half (a memcpy or a conversion) cannot fail. NULL on
-   reservation failure: the caller falls back to a copy tier, then pickle. */
 
 /* Identity staging: reserve, then one memcpy. Returns 0 staged, -1
    pickle. A flat SHM_VEC reserve leaves the validity words {0, 0}; a
@@ -695,18 +659,16 @@ static int stage_raw(const Py_buffer *v, int type, mizu_slot_hdr *hdr,
    Interface format strings (pyarrow, polars). Identity rows are a plain
    memcpy; the rest convert straight into the reservation — no temp
    buffer (a temp pays a second full memcpy plus a large malloc precisely
-   on the spill tiers, where arrays are largest). Channel handles only —
-   the gate is at the call sites: pools are Python-both-ends by
-   construction and keep the lossless pickle path for non-identity
+   on the spill tiers, where arrays are largest). Foreign readers only —
+   the gate is at the call site (stage_impl's foreign flag: a foreign
+   channel peer, or a pool worker's publish to a foreign submitter):
+   same-language handles keep the lossless pickle path for non-identity
    dtypes. */
 
 /* R's missing-value sentinels are the core's MIZU_NA_* wire constants
    (the R ABI fixes the bit patterns; pymizu cannot include R headers).
    Little-endian throughout (all supported platforms are; the codec
    relies on it). */
-
-/* The CVT_* enum, cvt_row and cvt_warn are pyinterop.h's (shared with
-   interop.c). */
 
 static const cvt_row CVT_ROW_U8 = { MIZU_TYPE_RAW, CVT_COPY, 1, 1 };
 static const cvt_row CVT_ROW_I8 = { MIZU_TYPE_INT, CVT_I8_INT, 1, 4 };
@@ -767,10 +729,7 @@ const cvt_row *mizu_py_cvt_for_buffer(const char *f, Py_ssize_t itemsize) {
 /* The conversion warnings, raised after the write half completes (never
    mid-write: under warnings-as-errors a raise must not leave a claimed
    reservation half-written — the write finishes, the warning raises, and
-   the core rolls the unpublished reservation back). n_range reports to
-   every peer (it fires exactly at the loss); the R-semantics sentinel
-   counts report only for an R peer — the columns are written identically
-   to every peer, so "reads as NA in R" is noise on a Py->Py send. */
+   the core rolls the unpublished reservation back). */
 int mizu_py_cvt_warn(const cvt_warn *warn, uint32_t peer_lang) {
   if (warn->n_range != 0 &&
       PyErr_WarnFormat(PyExc_RuntimeWarning, 1,
@@ -815,7 +774,7 @@ static int stage_convert(const uint8_t *src, size_t nelts,
 
 /* The buffer-protocol front-end: key the table by the (char, itemsize)
    pair. 0 staged, 1 error, -1 not convertible (fall to pickle). The
-   channel-handle gate is the caller's. */
+   foreign-reader gate is the caller's. */
 static int stage_convert_buffer(const Py_buffer *v, mizu_slot_hdr *hdr,
                                 uint8_t *payload, uint32_t inline_max,
                                 mizu_handle *h, uint32_t peer_lang) {
@@ -1023,7 +982,7 @@ static int codec_walk_scalar(PyObject *o, uint8_t **pp, const uint8_t *end,
   case PYMIZU_TAG_INT: {
     long long v = PyLong_AsLongLong(o);
     if (v == -1 && PyErr_Occurred()) {
-      PyErr_Clear();   /* OverflowError: an exotic int rides pickle */
+      PyErr_Clear();
       return -1;
     }
     uint8_t *p = codec_emit(pp, end, sz, 9);
@@ -1050,7 +1009,7 @@ static int codec_walk_scalar(PyObject *o, uint8_t **pp, const uint8_t *end,
     Py_ssize_t n;
     const char *s = PyUnicode_AsUTF8AndSize(o, &n);
     if (s == NULL) {
-      PyErr_Clear();   /* lone surrogates ride pickle */
+      PyErr_Clear();
       return -1;
     }
     if ((uint64_t) n > UINT32_MAX) return -1;   /* the u32 length's range */
@@ -1065,7 +1024,7 @@ static int codec_walk_scalar(PyObject *o, uint8_t **pp, const uint8_t *end,
   }
   case PYMIZU_TAG_BYTES: {
     Py_ssize_t n = PyBytes_GET_SIZE(o);
-    if ((uint64_t) n > UINT32_MAX) return -1;   /* the u32 length's range */
+    if ((uint64_t) n > UINT32_MAX) return -1;
     uint8_t *p = codec_emit(pp, end, sz, 5 + (uint64_t) n);
     if (p != NULL) {
       p[0] = PYMIZU_TAG_BYTES;
@@ -1306,7 +1265,6 @@ static int stage_scalar_fast(PyObject *obj, mizu_slot_hdr *hdr,
       hdr->len = 10;
     }
   } else if (foreign && PyComplex_CheckExact(obj)) {
-    /* foreign-only: a same-language complex keeps its pickle path */
     if (inline_max < 19) return -1;
     uint8_t *p = payload + mizu_ix_put_header(payload);
     p += mizu_ix_put_cplx(p, PyComplex_RealAsDouble(obj),
@@ -1321,23 +1279,6 @@ static int stage_scalar_fast(PyObject *obj, mizu_slot_hdr *hdr,
 }
 
 // Task frames ------------------------------------------------------------------
-
-/* The facade marks pool task payloads as _TaskFrame (a tuple subclass:
-   items 0/1/2 are fn/args/kwargs), and they stage as a PYMIZU_TAG_TASK
-   stream — the structured frame codec that keeps a task off the
-   whole-tuple pickle path. fn crosses by reference (module + qualname,
-   the mirror of pickle's importable-reference semantics, which pymizu
-   already requires of task callables) or as its own protocol-4 pickle;
-   args/kwargs elements are codec scalars, None, one flat container level
-   of those, or buffer leaves — inline bytes, or past the zero-copy floor
-   a SHM_VEC region referenced by name (BUFREF, the leaf-level analogue of
-   R's REF-inside-a-payload). The core's staging seam holds exactly one
-   uncommitted spill checkout (fl->staging), so a frame carries at most
-   one BUFREF leaf, and a frame carrying one must otherwise fit the inline
-   budget (the stream cannot also spill); a second large buffer or an
-   oversized rest falls the whole frame back to pickle, today's behavior.
-   A BUFREF leaf's fn argument arrives as a read-only view — the channel
-   view tier's crossing contract. */
 
 /* The by-reference gate: an exact function or builtin whose qualname is a
    plain attribute path (no '<locals>', no '<lambda>') in a module that is
@@ -1359,7 +1300,7 @@ static int fn_ref_parts(PyObject *fn, PyObject **mod_out, PyObject **qual_out) {
   /* the fetches cannot fail on the exact types: the getsets always supply
      both (the type's own name is __module__'s fallback, and __qualname__
      rejects deletion and non-string assignment) — a failure would be a
-     CPython change, not user input; decline as today */
+     CPython change, not user input; decline */
   int ok = PyUnicode_CheckExact(mod) && PyUnicode_CheckExact(qual);
   if (ok) {
     const char *m = PyUnicode_AsUTF8(mod);
@@ -1481,7 +1422,7 @@ static mizu_shm *frame_named_shm(PyObject *o) {
    floor re-check is authoritative; a decline there abandons to the
    whole-tuple pickle, exactly like frame_buf_write's churn race). Below
    the floor or under churn the leaf rejects: a Frame has no inline leaf
-   form, so the whole task tuple pickles (the pre-FRAMEREF behavior).
+   form, so the whole task tuple pickles.
    0 ok, -1 reject. */
 static int frame_ref_size(PyObject *o, frame_plan *fp) {
   const mizu_shm *named = frame_named_shm(o);
@@ -1494,14 +1435,12 @@ static int frame_ref_size(PyObject *o, frame_plan *fp) {
   if (fp->churn ||
       frame_data_size(((MizuFrame *) o)->fc) < (uint64_t) zc_gate)
     return -1;
-  if (fp->ref) return -1;   /* one staging checkout per frame */
+  if (fp->ref) return -1;
   fp->ref = 1;
   fp->sz += 10 + MIZU_NAME_MAX;   /* tag, aux, name_len, name */
   return 0;
 }
 
-/* A leaf that is not a container: a codec scalar (None included), a Frame,
-   or a buffer. */
 static int frame_flat_size(PyObject *o, frame_plan *fp) {
   if (codec_scalar_size(o, &fp->sz) == 0) return 0;
   if (Py_TYPE(o) == &MizuFrameType) return frame_ref_size(o, fp);
@@ -1537,7 +1476,7 @@ static int frame_leaf_size(PyObject *o, frame_plan *fp) {
 
 /* The size pass: validate everything, decide fn's encoding, count the
    bytes. 0 ok, -1 reject (fall back to pickle, never an error), 1 error
-   (an unpicklable fn — today's whole-tuple pickle failure surfaced at
+   (an unpicklable fn — the whole-tuple pickle failure surfaced at
    submit). */
 static int frame_size(PyObject *frame, frame_plan *fp, uint32_t inline_max,
                       mizu_handle *h) {
@@ -2108,8 +2047,6 @@ static int stage_map_result(PyObject *frame, int form1, mizu_slot_hdr *hdr,
         /* a result stream references nothing of its own */
         hdr->aux = MIZU_AUX_F_KEEPERLESS;
       } else if (wrc == 0 && (size_t) (p - buf) != (size_t) sz) {
-        /* the reservation is stamped with sz up front: a count
-           disagreement leaves stale bytes under it — abandon */
         mizu_stage_rollback(h);
         PyErr_SetString(MizuError, "pymizu: map result write mismatch");
         rc = 1;
@@ -2205,7 +2142,7 @@ static int stage_impl(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
     /* a region-backed string view re-sent whole: its region name (REF,
        zero payload bytes — the string view admits no buffer, so whole is
        the only case); the name-fits gate's fallback is the by-value list.
-       Foreign: only when the peer wraps MIZS (§4.2's filter) */
+       Foreign: only when the peer wraps MIZS */
     if (!foreign || (peer_caps & MIZU_CAP_MIZS)) {
       if (stage_ref_str(obj, hdr, payload, inline_max) == 0) return 0;
     }
@@ -2218,7 +2155,7 @@ static int stage_impl(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
   }
   {
     /* a region-backed Frame re-sent whole: the region name (REF, the
-       3.7 rule extended to the frame home); anything else takes the
+       whole-view rule extended to the frame home); anything else takes the
        by-value paths below. Foreign: the frame layouts need ATTRS|MIZL */
     PyObject *flo = mizu_py_frame_loan(obj);
     if (flo != NULL &&
@@ -2243,8 +2180,8 @@ static int stage_impl(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
   }
   if (PyObject_CheckBuffer(obj) && !buffer_subclass_reject(obj)) {
     Py_buffer v;
-    /* not PyBUF_C_CONTIGUOUS (it implies WRITABLE): a read-only buffer —
-       a zero-copy view echoing back — stages fine; contiguity is verified
+    /* not PyBUF_CONTIG (it implies WRITABLE): a read-only buffer — a
+       zero-copy view echoing back — stages fine; contiguity is verified
        as strides == NULL instead. A labeled array takes the strided
        export too (its F-order whole-region echo REFs) */
     int got = PyObject_GetBuffer(obj, &v, PyBUF_ND | PyBUF_FORMAT);
@@ -2260,7 +2197,7 @@ static int stage_impl(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
       int rc = -1;
       /* a labeled array enters on F-contiguity too: its whole-region
          echo REFs (the label compare inside) instead of paying the
-         layout copy — an unlabeled strided array keeps today's order */
+         layout copy — an unlabeled strided array does not */
       if (v.strides == NULL || (labeled && buf_f_contig(&v))) {
         /* a read-only buffer may be a received view echoing back: whole,
            it crosses as its region name (REF, zero payload bytes);
@@ -2301,7 +2238,7 @@ static int stage_impl(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
        ahead of the frame checks below. On a foreign handle the marker
        unwraps to its plain form for the 'I' writer — a foreign submitter
        (an R host driving Python workers through a spec map) must receive
-       today's objects; leaving the subclass on that path would make the
+       the plain objects; leaving the subclass on that path would make the
        'I' writer decline it and the task recover as an error stream */
     const int form1 = PyTuple_GET_ITEM(obj, 0) == Py_True;
     int owned = 0;
@@ -2425,7 +2362,7 @@ static int stage_impl(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
   }
   /* a Frame past the zc floor stages MIZL on same-language handles too
      (container-exact: it reads back as a region-backed Frame); below the
-     floor or on a decline it pickles (3.6). The caps word: same-language
+     floor or on a decline it pickles. The caps word: same-language
      and 0 (a pool worker, whose ctx carries none) means this build. */
   const uint32_t mizl_caps = peer_caps != 0 ? peer_caps : MIZU_PY_CAPS;
   if (pymizu_frame_stage_mizl(obj, hdr, payload, inline_max, h,
@@ -2457,9 +2394,9 @@ typedef struct {
 /* The binding.ctx container: the view cache first (every existing
    MizuViewCache * use keeps working — same address), then the peer's
    identity word (the language registry byte and the capability mask,
-   Phase 0's identity exchange). peer_lang 0 is "not yet read" and
+   the identity exchange). peer_lang 0 is "not yet read" and
    behaves as same-language; the host reads it when ready_wait returns,
-   the peer at attach. On a pool worker the pair carries the §4.2 foreign
+   the peer at attach. On a pool worker the pair carries the foreign
    result policy — set from the task stream's submitter identity around
    one publish, 0 otherwise — and pool_ident caches the pool word (0
    until a worker joins, re-read while 0).
@@ -2482,14 +2419,11 @@ typedef struct {
                               payload gone read); the _exec_fail seam */
 } MizuHandleCtx;
 
-/* Frame an exception as an 'I' err stream INLINE (defined with the other
-   task-error helpers below, ahead of publish_exc). */
 static int frame_err_exc(PyObject *exc, uint8_t *payload,
                          uint32_t inline_max, mizu_slot_hdr *hdr);
 
-/* The binding's stage_fn, registered on every channel handle. The veneer
-   released the GIL around the verb; reacquire. ctx (the view cache) is
-   read-side only — staging pins nothing. */
+/* The binding's stage_fn, registered on every channel and pool handle.
+   The veneer released the GIL around the verb; reacquire. */
 static int py_stage(void *obj, mizu_slot_hdr *hdr, uint8_t *payload,
                     uint32_t inline_max, mizu_handle *h, void *ctx) {
   PyGILState_STATE gil = PyGILState_Ensure();
@@ -2498,7 +2432,7 @@ static int py_stage(void *obj, mizu_slot_hdr *hdr, uint8_t *payload,
     /* the peer shim's err send (_send_error): frame the exception as an
        'I' err stream INLINE, whatever the peer's language — the pointer
        match (one compare, cleared as it matches) bypasses the value
-       codec choice below. §4.1's spec submit reuses this pattern. */
+       codec choice below. */
     hctx->err_exc = NULL;
     int rc = frame_err_exc(obj, payload, inline_max, hdr);
     PyGILState_Release(gil);
@@ -2665,8 +2599,8 @@ static PyObject *read_raw(const uint8_t *src, uint32_t len, int type,
                        "which numpy int64 cannot represent: they read as "
                        "-2^63 (use .to_arrow() for the NA-honest form)",
                        1) < 0) {
-        /* warnings-as-errors: the ordinary consumed content failure
-           (INTEROP.md §6) — the slot is consumed, never wedged */
+        /* warnings-as-errors: the ordinary consumed content failure —
+           the slot is consumed, never wedged */
         Py_DECREF(arr);
         return NULL;
       }
@@ -2722,15 +2656,11 @@ static MizuShmOwner *owner_new(mizu_shm *shm) {
   return o;
 }
 
-/* Per-handle name -> owner cache (LRU, MIZU_OPEN_CACHE_MAX entries), the
-   analogue of mizu's zc open cache: repeated receives of the same region
-   pay one open/mmap instead of one per view. Only the mapping is cached —
-   names never alias and a region's size is fixed for its lifetime, so the
-   mapping cannot go stale; the MIZH header validation in view_wrap_region
-   still runs per read. Hung off binding.ctx (copied per handle at
-   create/attach) and mirrored on the Python handle object for teardown.
-   No locking: verbs are single-threaded per handle role and the GIL
-   serializes the read callbacks. */
+/* Only the mapping is cached — names never alias and a region's size is
+   fixed for its lifetime, so the mapping cannot go stale; the MIZH header
+   validation in view_wrap_region still runs per read. No locking: verbs
+   are single-threaded per handle role and the GIL serializes the read
+   callbacks. */
 
 
 static MizuShmOwner *view_cache_lookup(MizuViewCache *vc, const char *name) {
@@ -2916,8 +2846,6 @@ static void view_owner_release(MizuShmOwner *owner, PyObject *loan,
   Py_DECREF(owner);
 }
 
-/* The shared refcount/flags getter bodies (the getset functions differ
-   only in the view struct's cast). */
 static PyObject *view_zc_refcount(MizuShmOwner *owner) {
   if (owner == NULL) Py_RETURN_NONE;
   return PyLong_FromUnsignedLong(mizu_zc_refcount(owner->shm));
@@ -3000,18 +2928,10 @@ static int ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr, uint8_t *payload,
   return 0;
 }
 
-/* REF: a received view re-sent whole crosses as its region's name and zero
-   payload bytes. The buffer must be the view's exact bytes (a slice, a
-   reshape or a dtype reinterpretation goes by value) at the view's wire
-   type — an LGL view read as int32 included, so a logical relayed whole
-   returns to R as a logical. There is no COW-materialized case to exclude
-   (R's data2 rule): a view refuses writable buffers, so its bytes are
-   never private. 0 staged, -1 not a whole view (the caller falls
-   through). */
 /* The F-order contiguity verdict (the region's byte layout): an
    explicit walk, never a contiguity flag — length-1 axes exempt their
    stride (numpy's own rule). A C-contiguous buffer (strides NULL, the
-   0-d / 1-D forms) qualifies as ever. */
+   0-d / 1-D forms) qualifies. */
 static int buf_f_contig(const Py_buffer *v) {
   if (v->strides == NULL) return 1;
   int64_t expect = (int64_t) v->itemsize;
@@ -3052,6 +2972,14 @@ static int ref_whole_view_ok(PyObject *obj, MizuShmView *view,
                               obj, v->ndim, shape64);
 }
 
+/* REF: a received view re-sent whole crosses as its region's name and zero
+   payload bytes. The buffer must be the view's exact bytes (a slice, a
+   reshape or a dtype reinterpretation goes by value) at the view's wire
+   type — an LGL view read as int32 included, so a logical relayed whole
+   returns to R as a logical. There is no COW-materialized case to exclude
+   (R's data2 rule): a view refuses writable buffers, so its bytes are
+   never private. 0 staged, -1 not a whole view (the caller falls
+   through). */
 static int stage_ref(PyObject *obj, const Py_buffer *v, mizu_slot_hdr *hdr,
                      uint8_t *payload, uint32_t inline_max) {
   MizuShmView *view = view_behind(obj);
@@ -3064,7 +2992,6 @@ static int stage_ref(PyObject *obj, const Py_buffer *v, mizu_slot_hdr *hdr,
   return rc;
 }
 
-/* shmframe.c's provenance match stages through the same emit (pyinterop.h). */
 int mizu_py_ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr, uint8_t *payload,
                      uint32_t inline_max) {
   return ref_emit(shm, hdr, payload, inline_max);
@@ -3163,9 +3090,6 @@ static PyObject *pymizu_debug_export_spans(PyObject *Py_UNUSED(m),
 
 // Arrow export (the view's __arrow_c_array__) ------------------------------------
 
-/* The loan struct and the release/capsule machinery are shared with the
-   _ShmStrView and _MapOutView exports: pyinterop.h. */
-
 void mizu_py_arrow_schema_release(ArrowSchema *s) {
   s->release = NULL;   /* the format is a string literal; nothing to free */
 }
@@ -3253,7 +3177,7 @@ int mizu_py_arrow_fill(int tag, const uint8_t *data, int64_t n,
   int pack_lgl = 0, want_valid = 0;
   switch (tag) {
   case MIZU_TYPE_LGL:
-    *fmt = "b";   /* every Arrow export of LGL is Arrow bool (3.2) */
+    *fmt = "b";   /* every Arrow export of LGL is Arrow bool */
     pack_lgl = 1;
     want_valid = 1;
     break;
@@ -3727,11 +3651,6 @@ static PyObject *strview_to_list(PyObject *obj, PyObject *Py_UNUSED(dummy)) {
   return out;
 }
 
-/* The CE_NATIVE span check at Arrow export (the sender's MIZS filter
-   admits a native-marked element only when it validates as UTF-8; this
-   is the reader-side defense) single-sources through the core's
-   mizu_ix_utf8_valid (the byte-shape helper registry). */
-
 PyDoc_STRVAR(strview_arrow_c_array_doc,
 "__arrow_c_array__(requested_schema=None) -> (schema capsule, array capsule)\n\n\
 Export the strings through the Arrow C Data Interface as large_utf8:\n\
@@ -3783,8 +3702,6 @@ static PyObject *strview_arrow_c_array(PyObject *obj, PyObject *args,
       return NULL;
     }
   }
-  /* a fresh mapping of the same region (pages shared); the counted add
-     rides the open, exactly as in view_arrow_c_array */
   mizu_shm *shm;
   if (mizu_shm_open_view(&shm, mizu_shm_name(sv->owner->shm)) != MIZU_OK) {
     raise_tls();
@@ -3955,8 +3872,7 @@ corrupt:
 
 /* A borrowed atomic view (an MIZL leaf or a path-REF target): the anchor
    holds the tree's one loan. The user object is the numpy frombuffer
-   wrap, as for a top-level view. valid/nulls are the leaf's own verdict
-   (a borrowed view never reads the region root's words). */
+   wrap, as for a top-level view. */
 PyObject *mizu_py_view_borrow(PyObject *owner_obj, PyObject *loan,
                               uint8_t *data, Py_ssize_t len, int type,
                               const uint8_t *valid, int64_t nulls) {
@@ -4180,7 +4096,7 @@ static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
          mizu_aux_hi(aux) != (uint64_t) used))
       goto corrupt;
     if (attrs != 0) {
-      /* the §3.5 attributed root: the blob's shape decision (factor /
+      /* the attributed root: the blob's shape decision (factor /
          dim / Date / POSIXct, else the no-home error) — a view rides a
          fresh loan anchor whose dealloc subs the open's counted add, a
          copy lets the anchor lapse */
@@ -4269,7 +4185,6 @@ static PyObject *read_shm_vec(const uint8_t *name, uint32_t name_len,
   return r;
 }
 
-/* The F1 'I' ref gate's view probe (pyinterop.h). */
 int mizu_py_view_ref_probe(PyObject *obj, mizu_shm **out_shm,
                            PyObject **out_view, uint32_t *out_caps) {
   if (Py_TYPE(obj) == &MizuShmStrViewType) {
@@ -4390,9 +4305,6 @@ static int leaf_descriptor(MizuShmOwner *owner, const char *path,
   return 0;
 }
 
-/* layout.c's remote-leaf (tag 33) write resolves the referenced column's
-   claims off the live region: the root descriptor — a pymizu view names
-   a whole region, never a path. */
 int mizu_py_root_descriptor(mizu_shm *shm, int64_t *length,
                             int64_t *attrs, int *na_free) {
   leaf_desc d;
@@ -4463,10 +4375,6 @@ static PyObject *resolve_wrap(MizuShmOwner *owner, const char *pp,
   return out;
 }
 
-/* The one resolve behind the REF payload read and the 'I' ref leaf: the
-   /mizu_ identifier of an object already in shm — the region name, then
-   an optional [i,j,...] path into a list tree (1-based hops, the R
-   identifier's form). */
 PyObject *mizu_py_view_resolve(const char *id, size_t id_len,
                                mizu_read_ctx *ctx) {
   char path[128];
@@ -4584,7 +4492,7 @@ static PyObject *numpy_scalar_read(int type, int form, const uint8_t *data) {
   }
   if (v == NULL) return NULL;
   PyObject *np = numpy_module();
-  if (np == NULL) return v;   /* the Python scalar stands in */
+  if (np == NULL) return v;
   PyObject *cls = np_scalar_cls(np, type);
   if (cls == NULL) {
     Py_DECREF(v);
@@ -4923,7 +4831,6 @@ static PyObject *frame_read_task(const uint8_t **p, const uint8_t *end,
    corrupt stream — codec_read's discipline; a reader's own error (the
    no-numpy MizuError, a failed unpickle) propagates. */
 
-/* One Python scalar off a typed leaf's bytes (np 0). */
 static PyObject *mapres_scalar_py(const uint8_t **q, int type) {
   switch (type) {
   case MIZU_TYPE_RAW: {
@@ -4961,7 +4868,7 @@ static PyObject *mapres_scalar_py(const uint8_t **q, int type) {
 }
 
 /* np 0: the batch rebuilt in a C loop straight off the bytes — no numpy
-   needed (today's pickle of Python scalars already reads without it). */
+   needed (the pickle of Python scalars already reads without it). */
 static PyObject *mapres_build_py(const uint8_t *data, int type, int shape,
                                  uint32_t m, uint64_t count) {
   PyObject *out = PyList_New((Py_ssize_t) count);
@@ -4994,7 +4901,7 @@ static PyObject *mapres_build_py(const uint8_t *data, int type, int shape,
 
 /* np 1: one frombuffer array of the wire dtype (the scalar class is the
    dtype positional), then the exact scalars off it — list(arr) for
-   scalars; the shapes pack its runs of m. numpy is required: today the
+   scalars; the shapes pack its runs of m. numpy is required: pickled, the
    same publish fails inside unpickle (ModuleNotFoundError) — parity with
    the better message. */
 static PyObject *mapres_build_np(const uint8_t *data, int type, int shape,
@@ -5234,7 +5141,7 @@ static PyObject *read_stream(const uint8_t *src, size_t n,
   }
 }
 
-/* The copied-read scan gate (3.2): is the frame's writer a foreign
+/* The copied-read scan gate: is the frame's writer a foreign
    language? A channel reads its peer's identity word off the handshake; a
    pool result's writer is the pool's worker word (re-read through the
    mapping — 0 until the first join reads as same-language, matching the
@@ -5318,7 +5225,7 @@ static PyObject *read_frame(const mizu_slot_hdr *hdr, const uint8_t *payload,
   case MIZU_KIND_SHM_RAW: {
     if (len == 0 || len >= MIZU_NAME_MAX) break;
     mizu_shm *shm = mizu_read_region(ctx, payload, len);
-    if (shm == NULL) return NULL;          /* ctx->gone set */
+    if (shm == NULL) return NULL;
     /* aux is the exact stream length: a recycled region is larger than the
        stream it carries, and the slack bytes are a previous payload's */
     size_t n = aux != 0 && aux <= (uint64_t) shm->size ?
@@ -5337,12 +5244,6 @@ static PyObject *read_frame(const mizu_slot_hdr *hdr, const uint8_t *payload,
   return NULL;
 }
 
-/* Build a TaskError from the (type name, message, traceback) fields and
-   the optional element index: the exception's text is "type: message";
-   the fields ride as remote_type / detail / index. Borrowed
-   references throughout. Serves the ERR envelope (below), the err tag's
-   Python home (interop.c's reader, through mizu_py_task_error_build),
-   and Phase 4's dual-format publish. */
 static PyObject *task_error_build(PyObject *tn, PyObject *ms, PyObject *tbs,
                                   PyObject *eidx) {
   PyObject *exc = NULL;
@@ -5357,7 +5258,6 @@ static PyObject *task_error_build(PyObject *tn, PyObject *ms, PyObject *tbs,
   return exc;
 }
 
-/* interop.c's err-tag reader builds its home through the one builder. */
 PyObject *mizu_py_task_error_build(PyObject *tn, PyObject *ms,
                                    PyObject *tbs, PyObject *eidx) {
   return task_error_build(tn, ms, tbs, eidx);
@@ -5431,9 +5331,6 @@ static PyObject *worker_died_of(const mizu_read_ctx *ctx) {
   return exc;
 }
 
-/* The read dispatch: a pool collect's non-OK outcomes build the binding's
-   error object (boxed for the veneer to raise); everything else is a frame
-   read. */
 static PyObject *read_impl(const mizu_slot_hdr *hdr, const uint8_t *payload,
                            size_t limit, mizu_read_ctx *ctx) {
   switch (ctx->outcome) {
@@ -5752,7 +5649,7 @@ static int publish_exc(mizu_result_sink *sink, uint64_t sub_ident) {
     return 1;                    /* allocation failure: the worker goes down */
   }
   uint32_t budget = sink->inline_max;
-  /* the ERR format keys on the task stream's submitter identity (§4.2):
+  /* the ERR format keys on the task stream's submitter identity:
      a foreign submitter gets the neutral err stream every binding reads —
      the private pickle envelope would be unreadable there. Bounded by
      construction, INLINE, cannot fail */
@@ -5846,7 +5743,7 @@ infra:
   return 1;
 }
 
-/* The entry's byte span for the task-magic dispatch (§4.2): INLINE,
+/* The entry's byte span for the task-magic dispatch: INLINE,
    RAWVEC and STR1 in place; a SHM_RAW entry opened first through the
    read ctx's open cache (a spilled task stream's offsets are stream
    offsets, not entry-payload offsets). Private frames are codec streams
@@ -5873,7 +5770,7 @@ static const uint8_t *pool_entry_bytes(const mizu_slot_hdr *hdr,
   case MIZU_KIND_SHM_RAW: {
     if (len == 0 || len >= MIZU_NAME_MAX) return NULL;
     mizu_shm *shm = mizu_read_region(ctx, payload, len);
-    if (shm == NULL) return NULL;          /* ctx->gone set */
+    if (shm == NULL) return NULL;
     *out_len = aux != 0 && aux <= (uint64_t) shm->size ?
       (size_t) aux : (size_t) shm->size;
     return (const uint8_t *) shm->addr;
@@ -5885,7 +5782,7 @@ static const uint8_t *pool_entry_bytes(const mizu_slot_hdr *hdr,
 
 /* The task-stream path: decode and run (pymizu_ix_task_run stashes the
    submitter identity ahead of every field read), then publish under the
-   §4.2 discipline — a foreign submitter's result stages through the
+   foreign result policy — a foreign submitter's result stages through the
    handle's policy fields (the capability mask rides the stash), a
    decline there recovered as the task's error stream. */
 static int py_exec_task(mizu_result_sink *sink, const uint8_t *bytes,
@@ -5915,8 +5812,8 @@ static int py_exec_task(mizu_result_sink *sink, const uint8_t *bytes,
     hctx->peer_caps = 0;
   }
   if (rc < 0 && PyErr_Occurred()) {
-    /* staging the result failed (a value without a portable home): the
-       §4.2 gate — recover as the task's error stream */
+    /* staging the result failed (a value without a portable home):
+       recover as the task's error stream */
     rc = publish_exc(sink, sub_ident) != 0 ? -1 : 0;
   }
   return rc < 0;
@@ -5930,7 +5827,7 @@ static int py_exec_task(mizu_result_sink *sink, const uint8_t *bytes,
    failure (the hard-crash semantics: the worker goes down and the reaper's
    DIED verdict fails the task). Runs with the GIL held: the worker veneer
    never releases it. The dispatch ahead of the private read: a task stream
-   (an 'I' frame with the task tag at stream offset 2) runs the §4.2 path;
+   (an 'I' frame with the task tag at stream offset 2) runs the task-stream path;
    a foreign private frame ('R' or an R_Serialize 'B'/'X'/'A' at a Python
    worker — the registry test the channel read hook runs) fails with the
    neutral err stream; the target-byte check is one byte compare between a
@@ -6051,7 +5948,7 @@ static int py_exec(const mizu_slot_hdr *hdr, const uint8_t *payload,
 typedef struct MizuNotify {
   struct MizuNotify *next; /* the live-record registry (the AtExit fini) */
   PyObject *loop;          /* the captured asyncio loop; NULL in direct mode */
-  PyObject *drain_cb;      /* the Python drain callable */
+  PyObject *drain_cb;
   PyObject *call_soon;     /* cached loop.call_soon_threadsafe (NULL in
                               direct mode or on a lookup failure, which
                               falls back to the by-name call per wake) */
@@ -6060,7 +5957,7 @@ typedef struct MizuNotify {
   _Atomic int scheduled;   /* the coalescing flag: one wake per burst */
   _Atomic int refs;        /* create + armed + scheduled trampolines */
   int is_pool;
-  int watching;            /* the core watch is active */
+  int watching;
   int armed;               /* the core arm and the armed ref are held */
   _Atomic int dead;        /* torn down: a queued trampoline no-ops (also
                               read lock-free by the watch callback) */
@@ -6325,9 +6222,8 @@ static void notify_store(MizuNotify *rec, PyObject *loop, PyObject *cb) {
   }
 }
 
-/* The disarm half shared by both handle kinds: clear the core's arm word,
-   drop the loop/drain refs, release the armed ref. Lenient on a closed
-   handle (the drain's defensive disarm), a no-op when never armed. */
+/* Lenient on a closed handle (the drain's defensive disarm), a no-op when
+   never armed. */
 static void notify_disarm(void *core, MizuNotify *rec, int is_pool) {
   if (rec == NULL || !rec->armed) return;
   rec->armed = 0;
@@ -6420,7 +6316,7 @@ static const char chan_async_msg[] =
   "pymizu: a blocking receive on a side with an armed async consumer is "
   "confined to the consumer's event-loop thread";
 
-/* The pin release (F1's D4): a ref-carrying task stream pins the spec
+/* The pin release: a ref-carrying task stream pins the spec
    object at stage — one INCREF there, this DECREF at the entry's
    claim-side release, so a region can never recycle under an identifier
    in flight. Fires only on the handle-owning thread; submitter handles
@@ -6696,7 +6592,7 @@ publish, False on a full ring or an already-closed channel.");
 
 /* The pinned-payload send bracket shared by _send_error and
    _channel_send_raw: the hctx field set inside the role guard (two pinned
-   sends can no longer interleave set/clear across the GIL drop). Both
+   sends cannot interleave set/clear across the GIL drop). Both
    clears are load-bearing: the stage hook clears on the pointer-match,
    and the clear here is unconditional — the core can return FULL without
    ever staging. as_bool selects the return mapping. */
@@ -6841,7 +6737,7 @@ stays, so the next burst raises it as its first message (consuming it).");
    (MemoryError included: the retry reproduces it, and clearing loses
    nothing). A BaseException-only one — an interrupt out of the unpickle —
    propagates instead, the prefix lost; swallowing a Ctrl-C would be a
-   regression on today. 0 cleared (or none pending), -1 propagating. */
+   regression. 0 cleared (or none pending), -1 propagating. */
 static int batch_decline_clear(void) {
   if (!PyErr_Occurred()) return 0;
   if (PyErr_ExceptionMatches(PyExc_Exception)) {
@@ -6936,7 +6832,6 @@ static PyObject *Channel_recv_batch(MizuChannel *self, PyObject *const *args,
   if (c == NULL) return NULL;
   double ms;
   if (timeout_ms_of(tmo, &ms) < 0) return NULL;
-  /* the armed-consumer check: as recv */
   if (self->notify != NULL && self->notify->armed &&
       self->notify->arm_thread != PyThread_get_thread_ident()) {
     PyErr_SetString(MizuConcurrentUseError, chan_async_msg);
@@ -6971,7 +6866,7 @@ static PyObject *Channel_recv_batch(MizuChannel *self, PyObject *const *args,
     return NULL;
   }
   if (st == MIZU_TIMEOUT && ms < 0)
-    st = MIZU_CLOSED;   /* destroyed mid-wait */
+    st = MIZU_CLOSED;
   if (st == MIZU_OK) {
     /* the batch ended early at a declining read: the policy is
        batch_decline_clear's. This runs before SetSlice, so a genuine
@@ -7422,18 +7317,17 @@ typedef struct {
 typedef struct {
   PyObject_HEAD
   mizu_pool *core;
-  mizu_pool *zombie;   /* a destroy deferred to the last in-flight verb */
+  mizu_pool *zombie;
   long self_pid;
-  unsigned in_flight;  /* core calls with the GIL dropped (GIL-guarded —
-                          a free-threaded build needs a real lock here) */
+  unsigned in_flight;
   unsigned stopping;   /* a stop's core call is in flight (GIL-guarded):
                           the stop gate (pool_stop_gate) holds every other
                           verb off the mapping it releases */
   int role;            /* MIZU_ROLE_* */
   MizuViewCache *vcache;
-  PyObject *trace_fn;  /* the registered trace callable, or NULL */
-  MizuNotify *notify;  /* the notify record, lazily from the first arm */
-  PyObject *aio_state; /* the Python async state (pymizu._aio), owned */
+  PyObject *trace_fn;
+  MizuNotify *notify;
+  PyObject *aio_state;
   MizuAsyncWaiter *waiters;  /* the asyncio singles registry */
   Py_ssize_t n_waiters;
   Py_ssize_t waiters_cap;
@@ -7475,7 +7369,6 @@ static void pool_binding(mizu_binding *b, int worker) {
   b->flags = worker ? 0 : MIZU_BINDING_SPLIT_WAITER;
 }
 
-/* A short GIL-released sleep, the stop gate's wait step. */
 static void pool_gate_yield(void) {
   Py_BEGIN_ALLOW_THREADS
 #ifdef _WIN32
@@ -7531,8 +7424,6 @@ static mizu_pool *pool_get(MizuPool *self) {
   return p;
 }
 
-/* Raise a pool verb's MIZU_ERR. A callback that already set a Python error
-   (the check hook's KeyboardInterrupt, a stage/read failure) wins. */
 static PyObject *pool_raise(mizu_pool *p) {
   if (PyErr_Occurred()) return NULL;
   mizu_errcat cat = mizu_pool_errcat(p);
@@ -7595,10 +7486,6 @@ static int deferred_teardown(MizuNotify **notify_slot,
   return 1;
 }
 
-/* The destroy half of the in-flight fence: the core handle and the
-   binding ctx its callbacks consult release together. Runs only with the
-   count at zero — no core call can be inside, and pool_get fails every
-   later one. */
 static void pool_teardown(MizuPool *self, mizu_pool *p) {
   if (notify_cb_active != NULL && self->notify != NULL &&
       self->notify == notify_cb_active &&
@@ -7610,10 +7497,8 @@ static void pool_teardown(MizuPool *self, mizu_pool *p) {
   self->vcache = NULL;
 }
 
-/* The matching decrement of POOL_ALLOW_THREADS' count: the last verb out
-   runs a deferred Pool_destroy's teardown. */
 static void pool_in_flight_done(MizuPool *self) {
-  assert(self->in_flight > 0);   /* an unbalanced verb leaks the teardown */
+  assert(self->in_flight > 0);
   if (--self->in_flight == 0 && self->zombie != NULL) {
     mizu_pool *z = self->zombie;
     self->zombie = NULL;
@@ -7621,10 +7506,6 @@ static void pool_in_flight_done(MizuPool *self) {
   }
 }
 
-/* Close out a GIL-released core call: read the handle's error record
-   while the in-flight count still pins it, then drop the count (a
-   deferred destroy's teardown may run here). True on MIZU_ERR, with the
-   exception set. */
 static int pool_call_done(MizuPool *self, mizu_pool *p, mizu_status st) {
   if (st == MIZU_ERR) pool_raise(p);
   pool_in_flight_done(self);
@@ -8035,7 +7916,7 @@ static PyObject *Pool_pump_singles(MizuPool *self, PyObject *arg) {
     }
     MizuAsyncWaiter *w = &self->waiters[sel[j]];
     PyObject *fut = w->future;
-    Py_INCREF(fut);          /* outlives the unlink below */
+    Py_INCREF(fut);
     w->task->async_pending = 0;
     waiters_remove(self, sel[j]);
     if (v != NULL) {
@@ -8049,7 +7930,7 @@ static PyObject *Pool_pump_singles(MizuPool *self, PyObject *arg) {
       if (r != NULL) {
         rc = 0;
       } else if (PyErr_ExceptionMatches(PyExc_RuntimeError)) {
-        PyErr_Clear();       /* a closed loop: unnotifyable either way */
+        PyErr_Clear();
         rc = 0;
       } else {
         rc = -1;
@@ -8203,7 +8084,6 @@ static PyObject *Pool_exec_submit(MizuPool *self, PyObject *const *args,
   mizu_task t;
   mizu_status st = MIZU_OK;
   int err = 0;
-  /* Sliced like submit: a Pool_destroy breaks the wait out. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
     POOL_ALLOW_THREADS(self);
@@ -8401,7 +8281,7 @@ static PyObject *pool_submit_impl(MizuPool *self, PyObject *const *args,
   if (err) return NULL;
   if (st == MIZU_OK) return (PyObject *) task_wrap(self, &t);
   if (st == MIZU_FULL && ms < 0) {
-    pool_get(self);   /* destroyed mid-wait: the closed-handle ValueError */
+    pool_get(self);
     return NULL;
   }
   PyErr_SetString(MizuSubmitTimeoutError,   /* st == MIZU_FULL */
@@ -8608,7 +8488,6 @@ static PyObject *Pool_collect_any(MizuPool *self, PyObject *const *args,
     tasks_dispose(&tasks);
     return NULL;
   }
-  /* Sliced like Task_collect: a Pool_destroy breaks the wait out. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
     POOL_ALLOW_THREADS(self);
@@ -8625,7 +8504,7 @@ static PyObject *Pool_collect_any(MizuPool *self, PyObject *const *args,
   if (err) return NULL;
   if (st == MIZU_TIMEOUT) {
     if (ms < 0) {
-      pool_get(self);   /* destroyed mid-wait: the closed-handle ValueError */
+      pool_get(self);
       return NULL;
     }
     Py_INCREF(SentTimeout);
@@ -8732,7 +8611,7 @@ static PyObject *Pool_collect_all(MizuPool *self, PyObject *const *args,
   if (st == MIZU_TIMEOUT) {
     Py_DECREF(out);
     if (ms < 0) {
-      pool_get(self);   /* destroyed mid-wait: the closed-handle ValueError */
+      pool_get(self);
       return NULL;
     }
     Py_INCREF(SentTimeout);
@@ -8801,7 +8680,6 @@ static PyObject *Pool_ready_wait(MizuPool *self, PyObject *const *args,
     PyMem_Free(slots);
     return NULL;
   }
-  /* Sliced like stop: a Pool_destroy breaks the wait out as False. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
     POOL_ALLOW_THREADS(self);
@@ -8914,14 +8792,10 @@ static PyObject *Pool_destroy(MizuPool *self, PyObject *Py_UNUSED(args)) {
   mizu_pool *p = self->core;
   self->core = NULL;
   if (p != NULL && self->self_pid != mizu_self_pid()) {
-    /* a forked child's copy never touches the shared region; its view
-       cache is process-local, so release it here as the dealloc does */
     notify_teardown(&self->notify, 0);
     view_cache_free(self->vcache);
     self->vcache = NULL;
   } else if (p != NULL) {
-    /* a verb mid-call on another thread pins the handle: the last one
-       out runs the teardown (the count is GIL-guarded) */
     if (self->in_flight == 0)
       pool_teardown(self, p);
     else
@@ -9363,9 +9237,6 @@ static int Pool_clear(MizuPool *self) {
 static void Pool_dealloc(MizuPool *self) {
   PyObject_GC_UnTrack(self);
   int own = self->self_pid == mizu_self_pid();
-  /* collected inside this handle's own direct-mode drain (a cyclic GC on
-     the listener thread): hand the blocking half off as the destroy path
-     does — the detached slots turn the rest of this dealloc into no-ops */
   if (own && notify_cb_active != NULL && self->notify != NULL &&
       self->notify == notify_cb_active &&
       deferred_teardown(&self->notify, &self->vcache, self->core, 1))
@@ -9827,7 +9698,7 @@ static PyObject *Task_collect(MizuTask *self, PyObject *const *args,
   if (err) return NULL;
   if (st == MIZU_TIMEOUT) {
     if (ms < 0) {
-      pool_get(pool);   /* destroyed mid-wait: the closed-handle ValueError */
+      pool_get(pool);
       return NULL;
     }
     Py_INCREF(SentTimeout);
@@ -9985,7 +9856,7 @@ static PyObject *Task_collect_async(MizuTask *self,
   self->async_pending = 0;
   (void) mizu_pool_task_notify(p, &t, 1, 0);
   if (st != MIZU_OK) {
-    if (st == MIZU_TIMEOUT)  /* the state read raced a slot transition */
+    if (st == MIZU_TIMEOUT)
       PyErr_SetString(MizuError,
                       "pymizu: internal: terminal task collect timed out");
     else
@@ -10903,7 +10774,6 @@ PyInit__pymizu(void)
   MizuMapResultType.tp_base = &PyTuple_Type;
   if (PyType_Ready(&MizuMapResultType) < 0) return NULL;
 
-  /* loads are always stock; the cloudpickle-first dump resolves lazily */
   PyObject *pickler = PyImport_ImportModule("pickle");
   if (pickler == NULL) return NULL;
   mizu_loads = PyObject_GetAttrString(pickler, "loads");

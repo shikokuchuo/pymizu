@@ -932,7 +932,7 @@ def test_dimarray_lazy_export_without_numpy(tmp_path):
 
 def test_labeled_read_without_numpy_declines(tmp_path):
     # a labeled array arriving without numpy declines the way a plain
-    # dim array does today (the no-numpy read path's own decline)
+    # dim array does (the no-numpy read path's own decline)
     _run_without_numpy(
         tmp_path,
         """

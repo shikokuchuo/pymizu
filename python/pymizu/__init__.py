@@ -520,7 +520,6 @@ class Channel:
         """
         ok = self._h.close(timeout)
         if ok and self._h._aio is not None:
-            # a completed close settles pending recv futures with CLOSED
             _get_aio().settle_channel(self, CLOSED)
         if not ok:
             _warnings.warn(
@@ -785,9 +784,9 @@ class Pool:
 
     _h: _pymizu._Pool
     _destroy_hooks: list  # the PoolExecutor's settle callbacks (lazily)
-    _submit: _Callable[..., _Any]  # the hot C verbs' bound methods,
-    _submit_batch: _Callable[..., _Any]  # cached by _wrap (one allocation
-    _collect_any: _Callable[..., _Any]  # per handle, not one per call)
+    _submit: _Callable[..., _Any]
+    _submit_batch: _Callable[..., _Any]
+    _collect_any: _Callable[..., _Any]
     _collect_all: _Callable[..., _Any]
 
     def __init__(self):
@@ -880,8 +879,6 @@ class Pool:
                 startup_timeout,
             )
         except BaseException:
-            # as at Channel.create: any failure before the pool serves
-            # destroys it, not just a startup timeout
             h.destroy()
             raise
         return cls._wrap(h)

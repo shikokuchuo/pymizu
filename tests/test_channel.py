@@ -66,8 +66,6 @@ def test_echo_roundtrip(echo):
 
 
 def test_send_return_contract(echo):
-    # the documented contract: None on success, an identity-tested sentinel
-    # on a terminal state (a successful send once returned True)
     assert echo.send(1) is None
     assert echo.recv(timeout=5) == 1
     ch = pymizu.Channel.create("pass")
@@ -79,7 +77,6 @@ def test_send_return_contract(echo):
 
 
 def test_codec_roundtrip(echo):
-    # the compact-codec subset: scalars and container trees of them
     payloads = [
         True,
         False,
@@ -114,7 +111,8 @@ def test_codec_roundtrip(echo):
 
 def test_str1_roundtrip(echo):
     # Python str stages as STR1 within the inline budget (UTF-8 payload,
-    # cetype aux) — the mirror of R's length-1 string tier
+    # cetype aux) — the mirror of R's length-1 string tier; "x" * 4096 is
+    # past the budget and rides the codec
     for x in ["", "hello", "héllo ☃", "x" * 4096]:
         assert echo.send(x) is None
         out = echo.recv(timeout=5)
@@ -137,7 +135,6 @@ def test_str_fallbacks(echo):
 
 
 def test_codec_fallback(echo):
-    # outside the subset: rides pickle, still round-trips
     payloads = [
         None,
         2**63,  # past int64
@@ -150,7 +147,6 @@ def test_codec_fallback(echo):
 
 
 def test_codec_nested_roundtrip(echo):
-    # nested container trees cross in the codec, exact type per level
     deep = cur = []
     for _ in range(100):
         cur.append([])
@@ -350,7 +346,7 @@ def test_destroy_defers_to_in_flight_recv():
 def test_destroy_racing_close():
     # destroy landing while close is parked in the rendezvous wait: the
     # deferred teardown and close's success must not destroy the handle
-    # twice (crashed at introduction of the in-flight fence)
+    # twice
     for _ in range(50):
         h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
         p, _ = pymizu._pymizu._channel_attach(h.token)
@@ -363,17 +359,15 @@ def test_destroy_racing_close():
 
 
 def test_destroy_defers_to_in_flight_ready_wait():
-    # a ready_wait parked in another thread pins the core handle past
-    # destroy(); teardown completes when the wait returns
     h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     th, got = parked_thread(lambda: h.ready_wait(0.5))
-    wait_guard_held(lambda: h.recv(0))  # the ready_wait is in flight
+    wait_guard_held(lambda: h.recv(0))
     h.destroy()
     th.join(timeout=5)
     assert got == [False]
     with pytest.raises(ValueError, match="channel handle is closed"):
         h.send(None)
-    h.destroy()  # idempotent
+    h.destroy()
 
 
 def test_destroy_breaks_indefinite_recv():
@@ -382,7 +376,7 @@ def test_destroy_breaks_indefinite_recv():
     h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     p, _ = pymizu._pymizu._channel_attach(h.token)
     th, got = parked_thread(h.recv)
-    wait_guard_held(lambda: h.recv(0))  # the recv is parked
+    wait_guard_held(lambda: h.recv(0))
     h.destroy()
     th.join(timeout=5)
     assert got == [pymizu.CLOSED]
@@ -393,11 +387,11 @@ def test_destroy_breaks_indefinite_recv():
 def test_destroy_breaks_indefinite_ready_wait():
     h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     th, got = parked_thread(lambda: h.ready_wait(None))
-    wait_guard_held(lambda: h.recv(0))  # the ready_wait is parked
+    wait_guard_held(lambda: h.recv(0))
     h.destroy()
     th.join(timeout=5)
     assert got == [False]
-    h.destroy()  # idempotent
+    h.destroy()
 
 
 def test_destroy_breaks_indefinite_close():
@@ -406,7 +400,7 @@ def test_destroy_breaks_indefinite_close():
     h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     p, _ = pymizu._pymizu._channel_attach(h.token)
     th, got = parked_thread(lambda: h.close(None))
-    wait_guard_held(lambda: h.recv(0))  # the close is parked
+    wait_guard_held(lambda: h.recv(0))
     h.destroy()
     th.join(timeout=5)
     assert got == [False]
@@ -420,7 +414,7 @@ def test_destroy_breaks_indefinite_recv_batch():
     h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     p, _ = pymizu._pymizu._channel_attach(h.token)
     th, got = parked_thread(lambda: h.recv_batch(4))
-    wait_guard_held(lambda: h.recv(0))  # the recv_batch is parked
+    wait_guard_held(lambda: h.recv(0))
     h.destroy()
     th.join(timeout=5)
     assert got == [pymizu.CLOSED]
@@ -521,7 +515,7 @@ def test_send_spill_region_failure_raises():
                 h.send(big)
         finally:
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-        assert h.send(big) is None  # still usable
+        assert h.send(big) is None
         assert np.array_equal(np.asarray(p.recv(10)), big)
     finally:
         p.destroy()
@@ -680,7 +674,7 @@ def test_fork_child_dealloc():
             os._exit(0)
         _, status = os.waitpid(pid, 0)
         assert os.waitstatus_to_exitcode(status) == 0
-        assert ch.send(1) is None  # the parent's channel is unaffected
+        assert ch.send(1) is None
         assert ch.recv(timeout=5) == 1
     finally:
         ch.close()
@@ -698,7 +692,7 @@ def test_fork_child_destroy():
             os._exit(0)
         _, status = os.waitpid(pid, 0)
         assert os.waitstatus_to_exitcode(status) == 0
-        assert ch.send(1) is None  # the parent's channel is unaffected
+        assert ch.send(1) is None
         assert ch.recv(timeout=5) == 1
     finally:
         ch.close()
@@ -738,7 +732,7 @@ def test_numpy_rawvec(echo, dtype):
 
 def test_numpy_scalar_and_0d_roundtrip(echo):
     # numpy scalars and 0-d arrays keep type and shape: the codec's
-    # numpy row, not the raw tier's 1-D length-1 read (P-18)
+    # numpy row, not the raw tier's 1-D length-1 read
     cases = [
         np.float64(3.5),
         np.int32(-7),
@@ -868,7 +862,7 @@ def test_shm_vec_small_stays_copy(echo):
     assert echo.send(a) is None
     b = echo.recv(timeout=5)
     assert np.array_equal(b, a)
-    assert _exporter(b) is None  # a plain copy
+    assert _exporter(b) is None
 
 
 REF_VARIANTS_PEER = """
@@ -976,7 +970,6 @@ def test_unrecognized_stream_is_a_foreign_payload():
 
 
 def test_codec_nested_stream_dispatch():
-    # a hand-crafted nested stream decodes: [1, [2]]
     stream = (
         b"P"
         + b"l"
@@ -1245,8 +1238,8 @@ def test_r_interop_named_vector_crosses():
 
 @r_only
 def test_r_interop_list_crosses():
-    # an R list is the interchange stream now ('I' magic): it crosses to a
-    # Python list, no longer a declined "R payload"
+    # an R list is the interchange stream ('I' magic): it crosses to a
+    # Python list
     ch = _r_channel("{ mizu_send(ch, list(1L, 2.5, 'x'))\n" + _R_ECHO + " }")
     try:
         assert ch.recv(timeout=10) == [1, 2.5, "x"]
