@@ -87,7 +87,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-9957c2fee0d0d608fa13ccf548446c53.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-6fdea9aa965e632a480db29e4f39aa82.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -127,7 +127,6 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <style id="gd-wide-layout-vars">:root{--gd-wide-content-scale:1.5;--gd-wide-sidebar-scale:1.2;}</style>
 <script src="../theme-init.js"></script>
 <meta name="gd-scale-to-fit" data-selectors="[&quot;table&quot;]" data-min-scale="0.5">
-<meta name="gd-logo-tooltip" content="<code>v0.1.1</code><br>Released 2026-11-12">
 <style>:root{--gd-nav-prefix-api:"API";--gd-nav-prefix-cli:"CLI";--gd-nav-prefix-mcp:"MCP";}</style>
 <link rel="canonical" href="https://shikokuchuo.net/pymizu/reference/Task.html">
 <meta property="og:url" content="https://shikokuchuo.net/pymizu/reference/Task.html">
@@ -169,14 +168,10 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
     <a class="nav-link active" href="../reference/index.html" aria-current="page"> 
 <span class="menu-text">Reference</span></a>
   </li>  
-  <li class="nav-item">
-    <a class="nav-link" href="../changelog.html"> 
-<span class="menu-text">Changelog</span></a>
-  </li>  
 </ul>
             <ul class="navbar-nav navbar-nav-scroll ms-auto">
   <li class="nav-item compact">
-    <a class="nav-link" href="https://github.com/shikokuchuo/pymizu"> <i class="bi bi-github" role="img">
+    <a class="nav-link" href="https://github.com/shikokuchuo/pymizu"> <i class="bi bi-github" role="img" aria-label="GitHub">
 </i> 
 <span class="menu-text"></span></a>
   </li>  
@@ -490,6 +485,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </header>
 
 
+<div id="pymizu.Task">
+
+</div>
 <div class="doc-subject">
 <p>A task handle from Pool.submit(). It is collected exactly once, and an uncollected handle releases its slot when garbage collected.</p>
 </div>
@@ -510,23 +508,26 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </thead>
 <tbody>
 <tr class="odd">
-<td><a href="#__await__" class="doc-function doc-label doc-label-method">__await__()</a></td>
+<td><a href="#pymizu.Task.__await__" class="doc-function doc-label doc-label-method">__await__()</a></td>
 <td>Return an iterator to be used in await expression.</td>
 </tr>
 <tr class="even">
-<td><a href="#cancel" class="doc-function doc-label doc-label-method">cancel()</a></td>
+<td><a href="#pymizu.Task.cancel" class="doc-function doc-label doc-label-method">cancel()</a></td>
 <td>cancel() -&gt; bool</td>
 </tr>
 <tr class="odd">
-<td><a href="#collect" class="doc-function doc-label doc-label-method">collect()</a></td>
+<td><a href="#pymizu.Task.collect" class="doc-function doc-label doc-label-method">collect()</a></td>
 <td>collect(timeout=None) -&gt; value | sentinel</td>
 </tr>
 <tr class="even">
-<td><a href="#collect_async" class="doc-function doc-label doc-label-method">collect_async()</a></td>
+<td><a href="#pymizu.Task.collect_async" class="doc-function doc-label doc-label-method">collect_async()</a></td>
 <td>collect_async() -&gt; asyncio.Future</td>
 </tr>
 </tbody>
 </table>
+<div id="pymizu.Task.__await__">
+
+</div>
 <section id="await__" class="level3">
 <h3 class="anchored" data-anchor-id="await__"><span class="doc-object-name doc-function doc-label doc-label-method">__await__()</span></h3>
 <div class="doc-subject">
@@ -537,6 +538,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb2"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="fu">__await__</span>()</span></code></pre></div>
+</div>
+<div id="pymizu.Task.cancel">
+
 </div>
 </section>
 <section id="cancel" class="level3">
@@ -553,6 +557,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <div class="doc-text">
 <p>Advisory only, and never interrupts: a queued task is skipped, and a running one completes with its result dropped. Returns True when this call cancelled the task, False in every other case.</p>
 </div>
+<div id="pymizu.Task.collect">
+
+</div>
 </section>
 <section id="collect" class="level3">
 <h3 class="anchored" data-anchor-id="collect"><span class="doc-object-name doc-function doc-label doc-label-method">collect()</span></h3>
@@ -567,6 +574,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-text">
 <p>Wait up to <code>timeout</code> seconds (None indefinitely, 0 polls once) for the task to finish and return its result. A task error re-raises as pymizu.TaskError (carrying remote_type and detail), a cancellation as pymizu.CancelledError, a dead worker as pymizu.WorkerDiedError, and a lost result as pymizu.TaskLostError. Returns pymizu.TIMEOUT on expiry. A task is collected exactly once.</p>
+</div>
+<div id="pymizu.Task.collect_async">
+
 </div>
 </section>
 <section id="collect_async" class="level3">
@@ -1020,6 +1030,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <script src="../copy-page.js"></script>
 <script src="../sidebar-wrap.js"></script>
 <script src="../sidebar-float.js"></script>
+<script src="../sticky-sidebars.js"></script>
 <script src="../sidebar-filter.js"></script>
 <script src="../dark-mode-toggle.js"></script>
 <script src="../back-to-top.js"></script>
@@ -1027,6 +1038,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <script src="../wide-layout.js"></script>
 <script src="../keyboard-nav.js"></script>
 <script src="../copy-code.js"></script>
+<script src="../heading-anchors.js"></script>
 <script src="../details.js"></script>
 <script src="../mermaid-renderer.js"></script>
 <script src="../tooltips.js"></script>

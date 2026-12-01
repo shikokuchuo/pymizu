@@ -4,7 +4,7 @@ Iterate over received payloads until CLOSED or PEER_GONE.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L568-L579)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L567-L578)
 
 ``` python
 __iter__()

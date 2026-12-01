@@ -4,7 +4,7 @@ A reusable map staged in shared memory.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2079-L2411)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2068-L2400)
 
 ``` python
 PreparedMap(
@@ -69,10 +69,10 @@ second
 
 ## Methods
 
-| Name              | Description                       |
-|-------------------|-----------------------------------|
-| [close()](#close) | Release the staged shared memory. |
-| [run()](#run)     | Run the prepared map once.        |
+| Name                                 | Description                       |
+|--------------------------------------|-----------------------------------|
+| [close()](#pymizu.PreparedMap.close) | Release the staged shared memory. |
+| [run()](#pymizu.PreparedMap.run)     | Run the prepared map once.        |
 
 ### close()
 
@@ -80,7 +80,7 @@ Release the staged shared memory.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2392-L2401)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2381-L2390)
 
 ``` python
 close()
@@ -94,7 +94,7 @@ Run the prepared map once.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2268-L2390)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2257-L2379)
 
 ``` python
 run(

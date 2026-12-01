@@ -87,7 +87,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-9957c2fee0d0d608fa13ccf548446c53.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-6fdea9aa965e632a480db29e4f39aa82.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -127,7 +127,6 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <style id="gd-wide-layout-vars">:root{--gd-wide-content-scale:1.5;--gd-wide-sidebar-scale:1.2;}</style>
 <script src="../theme-init.js"></script>
 <meta name="gd-scale-to-fit" data-selectors="[&quot;table&quot;]" data-min-scale="0.5">
-<meta name="gd-logo-tooltip" content="<code>v0.1.1</code><br>Released 2026-11-12">
 <style>:root{--gd-nav-prefix-api:"API";--gd-nav-prefix-cli:"CLI";--gd-nav-prefix-mcp:"MCP";}</style>
 <link rel="canonical" href="https://shikokuchuo.net/pymizu/reference/Frame.html">
 <meta property="og:url" content="https://shikokuchuo.net/pymizu/reference/Frame.html">
@@ -169,14 +168,10 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
     <a class="nav-link active" href="../reference/index.html" aria-current="page"> 
 <span class="menu-text">Reference</span></a>
   </li>  
-  <li class="nav-item">
-    <a class="nav-link" href="../changelog.html"> 
-<span class="menu-text">Changelog</span></a>
-  </li>  
 </ul>
             <ul class="navbar-nav navbar-nav-scroll ms-auto">
   <li class="nav-item compact">
-    <a class="nav-link" href="https://github.com/shikokuchuo/pymizu"> <i class="bi bi-github" role="img">
+    <a class="nav-link" href="https://github.com/shikokuchuo/pymizu"> <i class="bi bi-github" role="img" aria-label="GitHub">
 </i> 
 <span class="menu-text"></span></a>
   </li>  
@@ -490,12 +485,14 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </header>
 
 
+<div id="pymizu.Frame">
+
+</div>
 <div class="doc-subject">
 <p>A data.frame’s Python home: named columns with a row count.</p>
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L42-L54" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-class">
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">Frame</span>()</span></code></pre></div>
@@ -514,23 +511,26 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </thead>
 <tbody>
 <tr class="odd">
-<td><a href="#__arrow_c_stream__" class="doc-function doc-label doc-label-method">__arrow_c_stream__()</a></td>
+<td><a href="#pymizu.Frame.__arrow_c_stream__" class="doc-function doc-label doc-label-method">__arrow_c_stream__()</a></td>
 <td><strong>arrow_c_stream</strong>(requested_schema=None) -&gt; capsule</td>
 </tr>
 <tr class="even">
-<td><a href="#__len__" class="doc-function doc-label doc-label-method">__len__()</a></td>
+<td><a href="#pymizu.Frame.__len__" class="doc-function doc-label doc-label-method">__len__()</a></td>
 <td>Return len(self).</td>
 </tr>
 <tr class="odd">
-<td><a href="#from_arrow" class="doc-function doc-label doc-label-method">from_arrow()</a></td>
+<td><a href="#pymizu.Frame.from_arrow" class="doc-function doc-label doc-label-method">from_arrow()</a></td>
 <td>from_arrow(obj) -&gt; Frame</td>
 </tr>
 <tr class="even">
-<td><a href="#to_dict" class="doc-function doc-label doc-label-method">to_dict()</a></td>
+<td><a href="#pymizu.Frame.to_dict" class="doc-function doc-label doc-label-method">to_dict()</a></td>
 <td>to_dict() -&gt; dict</td>
 </tr>
 </tbody>
 </table>
+<div id="pymizu.Frame.__arrow_c_stream__">
+
+</div>
 <section id="arrow_c_stream__" class="level3">
 <h3 class="anchored" data-anchor-id="arrow_c_stream__"><span class="doc-object-name doc-function doc-label doc-label-method">__arrow_c_stream__()</span></h3>
 <div class="doc-subject">
@@ -538,13 +538,15 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L52" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb2"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="fu">__arrow_c_stream__</span>(<span class="va">requested_schema</span><span class="op">=</span><span class="cn">None</span>)</span></code></pre></div>
 </div>
 <div class="doc-text">
 <p>The Arrow C Stream Interface export: the frame as one struct batch. Consumers take it in one line: pl.from_arrow(f), pa.table(f), or pd.DataFrame.from_arrow(f). A complex column raises (no Arrow type).</p>
+</div>
+<div id="pymizu.Frame.__len__">
+
 </div>
 </section>
 <section id="len__" class="level3">
@@ -554,10 +556,12 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L53" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb3"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">__len__</span>()</span></code></pre></div>
+</div>
+<div id="pymizu.Frame.from_arrow">
+
 </div>
 </section>
 <section id="from_arrow" class="level3">
@@ -567,7 +571,6 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L50-L51" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb4"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="fu">from_arrow</span>(<span class="va">obj</span>)</span></code></pre></div>
@@ -576,38 +579,64 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <p>Construct a frame from an Arrow producer, adopting its buffers wherever a column’s frame layout is the Arrow layout (a single-batch producer on offset-0 boundaries), so construction copies only what it has to, nulls included.</p>
 <p>This is the opt-in zero-copy frame path for Python-to-Python channels: past the zero-copy floor the frame crosses as one shared-memory region and is read in place, where a plain Arrow object pickles (type-exact, but a full copy). The frame reads back with the same values but normalized types: a chunked or sliced producer’s columns concatenate, uints widen, nanosecond timestamps rescale to microseconds, and the received value is a Frame, not the producer’s type.</p>
 </div>
-<div class="doc-text">
-<p>obj Any <a href="../reference/Frame.html#pymizu.Frame.__arrow_c_stream__" class="gdls-link gdls-code">__arrow_c_stream__</a> producer: a pyarrow <code>Table</code> or <code>RecordBatchReader</code>, a polars <code>DataFrame</code>, a duckdb relation. A chunked table adopts after <code>Table.combine_chunks()</code>.</p>
+<section id="parameters" class="level4 doc-parameters">
+<h4 class="doc-parameters anchored" data-anchor-id="parameters">Parameters</h4>
+<div class="doc-definition-items">
+<dl>
+<dt><code><span class="doc-parameter-name">obj</span><span class="doc-parameter-annotation-sep">:</span> <span class="doc-parameter-annotation">Any</span></code></dt>
+<dd>
+Any <a href="../reference/Frame.html#pymizu.Frame.__arrow_c_stream__" class="gdls-link gdls-code">__arrow_c_stream__</a> producer: a pyarrow <code>Table</code> or <code>RecordBatchReader</code>, a polars <code>DataFrame</code>, a duckdb relation. A chunked table adopts after <code>Table.combine_chunks()</code>.
+</dd>
+</dl>
 </div>
-<div class="doc-text">
-<pre><code>The frame. An adopted column keeps the producer's buffers alive
-for the frame's lifetime (numpy-view semantics: a frame from a
-4 GB table pins it).</code></pre>
+</section>
+<section id="returns" class="level4 doc-returns">
+<h4 class="doc-returns anchored" data-anchor-id="returns">Returns</h4>
+<div class="doc-definition-items">
+<dl>
+<dt><code> <span class="doc-parameter-annotation">The frame. An adopted column keeps the producer’s buffers alive</span></code></dt>
+<dd>
+for the frame’s lifetime (numpy-view semantics: a frame from a 4 GB table pins it).
+</dd>
+</dl>
 </div>
-<div class="doc-text">
-<p>MizuError The Arrow type has no portable equivalent (the error names the column), or the producer’s export failed.</p>
+</section>
+<section id="raises" class="level4 doc-raises">
+<h4 class="doc-raises anchored" data-anchor-id="raises">Raises</h4>
+<div class="doc-definition-items">
+<dl>
+<dt><code> <span class="doc-parameter-annotation">MizuError</span></code></dt>
+<dd>
+The Arrow type has no portable equivalent (the error names the column), or the producer’s export failed.
+</dd>
+</dl>
 </div>
-<div class="doc-text">
-<div class="sourceCode" id="cb6"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> <span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
-<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> <span class="im">import</span> pymizu</span>
-<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> <span class="cf">with</span> pymizu.Channel.create(</span>
-<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>...     <span class="st">"""</span></span>
-<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="st">... import pymizu</span></span>
-<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a><span class="st">... while True:</span></span>
-<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a><span class="st">...     x = ch.recv()</span></span>
-<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a><span class="st">...     if x is pymizu.CLOSED:</span></span>
-<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a><span class="st">...         break</span></span>
-<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a><span class="st">...     ch.send(x)</span></span>
-<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a><span class="st">... """</span></span>
-<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a>... ) <span class="im">as</span> ch:</span>
-<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a>...     f <span class="op">=</span> pymizu.Frame.from_arrow(</span>
-<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a>...         pa.table({<span class="st">"x"</span>: pa.array([<span class="fl">1.5</span>, <span class="va">None</span>] <span class="op">*</span> <span class="dv">100000</span>)})</span>
-<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a>...     )</span>
-<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a>...     ch.send(f)</span>
-<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a>...     echoed <span class="op">=</span> pa.table(ch.recv(timeout<span class="op">=</span><span class="dv">5</span>))</span>
-<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> echoed.column(<span class="st">"x"</span>).null_count</span>
-<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a><span class="dv">100000</span></span></code></pre></div>
+</section>
+<section id="examples" class="level4 doc-examples">
+<h4 class="doc-examples anchored" data-anchor-id="examples">Examples</h4>
+<div class="sourceCode" id="cb5"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> <span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> <span class="im">import</span> pymizu</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> <span class="cf">with</span> pymizu.Channel.create(</span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>...     <span class="st">"""</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a><span class="st">... import pymizu</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a><span class="st">... while True:</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a><span class="st">...     x = ch.recv()</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a><span class="st">...     if x is pymizu.CLOSED:</span></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a><span class="st">...         break</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a><span class="st">...     ch.send(x)</span></span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a><span class="st">... """</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>... ) <span class="im">as</span> ch:</span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>...     f <span class="op">=</span> pymizu.Frame.from_arrow(</span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a>...         pa.table({<span class="st">"x"</span>: pa.array([<span class="fl">1.5</span>, <span class="va">None</span>] <span class="op">*</span> <span class="dv">100000</span>)})</span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a>...     )</span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a>...     ch.send(f)</span>
+<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a>...     echoed <span class="op">=</span> pa.table(ch.recv(timeout<span class="op">=</span><span class="dv">5</span>))</span>
+<span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> echoed.column(<span class="st">"x"</span>).null_count</span>
+<span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a><span class="dv">100000</span></span></code></pre></div>
+<div id="pymizu.Frame.to_dict">
+
 </div>
+</section>
 </section>
 <section id="to_dict" class="level3">
 <h3 class="anchored" data-anchor-id="to_dict"><span class="doc-object-name doc-function doc-label doc-label-method">to_dict()</span></h3>
@@ -616,10 +645,9 @@ for the frame's lifetime (numpy-view semantics: a frame from a
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L49" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
-<div class="sourceCode" id="cb7"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="fu">to_dict</span>()</span></code></pre></div>
+<div class="sourceCode" id="cb6"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">to_dict</span>()</span></code></pre></div>
 </div>
 <div class="doc-text">
 <p>The frame as a dict of columns: numpy arrays for numeric columns (or memoryviews without numpy), datetime64 for Date / POSIXct, and list[str | None] for string and factor columns. Complex columns carry complex128 here (the Arrow export has no complex type).</p>
@@ -1061,6 +1089,7 @@ for the frame's lifetime (numpy-view semantics: a frame from a
 <script src="../copy-page.js"></script>
 <script src="../sidebar-wrap.js"></script>
 <script src="../sidebar-float.js"></script>
+<script src="../sticky-sidebars.js"></script>
 <script src="../sidebar-filter.js"></script>
 <script src="../dark-mode-toggle.js"></script>
 <script src="../back-to-top.js"></script>
@@ -1068,6 +1097,7 @@ for the frame's lifetime (numpy-view semantics: a frame from a
 <script src="../wide-layout.js"></script>
 <script src="../keyboard-nav.js"></script>
 <script src="../copy-code.js"></script>
+<script src="../heading-anchors.js"></script>
 <script src="../details.js"></script>
 <script src="../mermaid-renderer.js"></script>
 <script src="../tooltips.js"></script>

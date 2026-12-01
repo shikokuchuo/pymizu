@@ -12,10 +12,10 @@ Task()
 
 | Name | Description |
 |----|----|
-| [\_\_await\_\_()](#__await__) | Return an iterator to be used in await expression. |
-| [cancel()](#cancel) | cancel() -\> bool |
-| [collect()](#collect) | collect(timeout=None) -\> value \| sentinel |
-| [collect_async()](#collect_async) | collect_async() -\> asyncio.Future |
+| [\_\_await\_\_()](#pymizu.Task.__await__) | Return an iterator to be used in await expression. |
+| [cancel()](#pymizu.Task.cancel) | cancel() -\> bool |
+| [collect()](#pymizu.Task.collect) | collect(timeout=None) -\> value \| sentinel |
+| [collect_async()](#pymizu.Task.collect_async) | collect_async() -\> asyncio.Future |
 
 ### \_\_await\_\_()
 

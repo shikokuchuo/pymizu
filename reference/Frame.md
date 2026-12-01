@@ -4,8 +4,6 @@ A data.frame's Python home: named columns with a row count.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L42-L54)
-
 ``` python
 Frame()
 ```
@@ -16,18 +14,16 @@ to_dict() returns the columns as a dict without an Arrow library, and **arrow_c_
 
 | Name | Description |
 |----|----|
-| [\_\_arrow_c_stream\_\_()](#__arrow_c_stream__) | **arrow_c_stream**(requested_schema=None) -\> capsule |
-| [\_\_len\_\_()](#__len__) | Return len(self). |
-| [from_arrow()](#from_arrow) | from_arrow(obj) -\> Frame |
-| [to_dict()](#to_dict) | to_dict() -\> dict |
+| [\_\_arrow_c_stream\_\_()](#pymizu.Frame.__arrow_c_stream__) | **arrow_c_stream**(requested_schema=None) -\> capsule |
+| [\_\_len\_\_()](#pymizu.Frame.__len__) | Return len(self). |
+| [from_arrow()](#pymizu.Frame.from_arrow) | from_arrow(obj) -\> Frame |
+| [to_dict()](#pymizu.Frame.to_dict) | to_dict() -\> dict |
 
 ### \_\_arrow_c_stream\_\_()
 
 **arrow_c_stream**(requested_schema=None) -\> capsule
 
 Usage
-
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L52)
 
 ``` python
 __arrow_c_stream__(requested_schema=None)
@@ -41,8 +37,6 @@ Return len(self).
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L53)
-
 ``` python
 __len__()
 ```
@@ -53,8 +47,6 @@ from_arrow(obj) -\> Frame
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L50-L51)
-
 ``` python
 from_arrow(obj)
 ```
@@ -63,13 +55,22 @@ Construct a frame from an Arrow producer, adopting its buffers wherever a column
 
 This is the opt-in zero-copy frame path for Python-to-Python channels: past the zero-copy floor the frame crosses as one shared-memory region and is read in place, where a plain Arrow object pickles (type-exact, but a full copy). The frame reads back with the same values but normalized types: a chunked or sliced producer's columns concatenate, uints widen, nanosecond timestamps rescale to microseconds, and the received value is a Frame, not the producer's type.
 
-obj Any [\_\_arrow_c_stream\_\_](../reference/Frame.md#pymizu.Frame.__arrow_c_stream__) producer: a pyarrow `Table` or `RecordBatchReader`, a polars `DataFrame`, a duckdb relation. A chunked table adopts after `Table.combine_chunks()`.
+#### Parameters
 
-    The frame. An adopted column keeps the producer's buffers alive
-    for the frame's lifetime (numpy-view semantics: a frame from a
-    4 GB table pins it).
+`obj: Any`  
+Any [\_\_arrow_c_stream\_\_](../reference/Frame.md#pymizu.Frame.__arrow_c_stream__) producer: a pyarrow `Table` or `RecordBatchReader`, a polars `DataFrame`, a duckdb relation. A chunked table adopts after `Table.combine_chunks()`.
 
-MizuError The Arrow type has no portable equivalent (the error names the column), or the producer's export failed.
+#### Returns
+
+`The frame. An adopted column keeps the producer's buffers alive`  
+for the frame's lifetime (numpy-view semantics: a frame from a 4 GB table pins it).
+
+#### Raises
+
+`MizuError`  
+The Arrow type has no portable equivalent (the error names the column), or the producer's export failed.
+
+#### Examples
 
 ``` python
 >>> import pyarrow as pa
@@ -98,8 +99,6 @@ MizuError The Arrow type has no portable equivalent (the error names the column)
 to_dict() -\> dict
 
 Usage
-
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L49)
 
 ``` python
 to_dict()

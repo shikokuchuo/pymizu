@@ -12,6 +12,8 @@ Channel()
 
 A shared-memory channel handle (process-private).
 
+::: {.doc-text}
+
 Create the host side with [`Channel.create()`](`pymizu.Channel.create`),
 which spawns the peer. The peer side attaches with ``Channel._attach()``,
 as ``python -m pymizu.child`` does. Handles do not survive ``fork()``.
@@ -26,6 +28,338 @@ too, from any thread but the consumer's event loop, whose own receives can
 never race it. Two-way traffic from two threads needs two channels.
 Teardown is the exception: [`destroy()`](`pymizu.Channel.destroy`) is safe
 from any thread.
+:::
+
+__aiter__(self) -> _Any
+
+Yield received values until `CLOSED` or `PEER_GONE`.
+
+::: {.doc-text}
+
+Each value is awaited through
+[`recv_async()`](`pymizu.Channel.recv_async`). No waiter stays armed
+between iterations. The next iteration drains any values that arrived
+in the meantime.
+
+A [`ForeignPayloadError`](`pymizu.ForeignPayloadError`) ends the
+``async for`` statement. A try/except inside the loop body cannot catch
+it. To skip the payload, wrap the whole loop and re-enter on the same
+channel. The channel remains usable, and the new iterator receives the
+next message.
+:::
+
+__iter__(self) -> _Iterator[_Any]
+
+Iterate over received payloads until CLOSED or PEER_GONE.
+
+::: {.doc-text}
+
+Blocks indefinitely between payloads (``recv()`` with no
+timeout); use [`Channel.recv()`](`pymizu.Channel.recv`) directly
+when a bound is needed.
+:::
+
+alive(self) -> bool
+
+True while the peer process is alive.
+
+close(self, timeout: float = 5.0) -> bool
+
+Close the channel in an orderly way.
+
+::: {.doc-text}
+
+Tells the peer to close and waits up to ``timeout`` seconds for it to
+finish. Returns True on a clean close, or False (with a warning) on
+timeout, in which case the resources are released when the handle is
+garbage collected.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   A verb is in flight on this side from a second thread: the
+    side is confined to one thread (the class docstring).
+:::
+
+create(cls, peer: str, *, capacity: int = 16384, slot_size: int = 256, arena_size: int = 4 * 1024 * 1024, spin: bool = False, startup_timeout: float = 30.0, launcher: _Callable[[str], _Any] | None = None) -> _Self
+
+Create a channel and spawn its peer.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[peer]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str]{.doc-parameter-annotation}</code>
+
+:   A Python source string, evaluated in the peer process with
+    ``ch`` bound to the peer-side handle.
+
+<code>[capacity]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[16384]{.dv}]{.doc-parameter-default}</code>
+
+:   Ring capacity in slots; a power of two.
+
+<code>[slot_size]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[256]{.dv}]{.doc-parameter-default}</code>
+
+:   Bytes per ring slot; a power of two. A payload of up to
+    ``slot_size - 16`` bytes fits in a slot.
+
+<code>[arena_size]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [4 * 1024 * 1024]{.doc-parameter-default}</code>
+
+:   Bytes of shared staging area for larger payloads.
+
+<code>[spin]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[False]{.va}]{.doc-parameter-default}</code>
+
+:   Busy-wait rather than sleep while waiting.
+
+<code>[startup_timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[30.0]{.fl}]{.doc-parameter-default}</code>
+
+:   Seconds to wait for the peer to attach.
+
+<code>[launcher]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[[str], \_Any] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   A ``callable(token)`` arranging for a Python process to run
+    ``python -m pymizu.child <token>``; the default is
+    [`launcher()`](`pymizu.launcher`) (spawns `sys.executable`
+    directly). [`r_launcher()`](`pymizu.r_launcher`) returns
+    one spawning an R peer (the R package ``mizu``).
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The host-side channel handle.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Examples {.doc-examples}
+
+```python
+>>> import pymizu
+>>> with pymizu.Channel.create(
+...     """
+... import pymizu
+... while True:
+...     x = ch.recv()
+...     if x is pymizu.CLOSED:
+...         break
+...     ch.send(x)
+... """
+... ) as ch:
+...     ch.send([1, "a", None])
+...     received = ch.recv(timeout=5)
+>>> received
+[1, 'a', None]
+```
+
+destroy(self) -> None
+
+Tear down the handle immediately, without the close handshake.
+
+::: {.doc-text}
+
+The peer sees the channel as closed (PEER_GONE if it died hard).
+This is the one verb that is safe from any thread. A verb still
+running on another thread keeps the handle alive, and teardown
+completes when the last one returns; an indefinite wait (recv,
+recv_batch, ready_wait, close) wakes promptly so that this can
+happen. Pending recv futures settle with PEER_GONE. Every other
+verb stays confined to one thread (see the class docstring).
+:::
+
+info(self) -> dict
+
+A read-only snapshot of the channel's state (dict).
+
+recv(self, timeout: float | None = None) -> _Any
+
+Receive one value.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait; None waits indefinitely.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The value, or the `TIMEOUT` / `CLOSED` / `PEER_GONE`]{.doc-parameter-annotation}</code>
+
+:   sentinel.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   Another verb is in flight on this side from a second
+    thread, or a [`recv_async()`](`pymizu.Channel.recv_async`)
+    consumer is armed and this is not its event-loop thread:
+    a side is confined to one thread and one consumer form at
+    a time.
+:::
+
+recv_async(self) -> _Any
+
+Return an `asyncio.Future` that resolves with the next value.
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    An `asyncio.Future` resolving with the same object a blocking]{.doc-parameter-annotation}</code>
+
+:   [`recv()`](`pymizu.Channel.recv`) would return, including zero-copy
+    views. The receive runs on the event-loop thread. Terminal states
+    stay values: the Future resolves with the `CLOSED` / `PEER_GONE`
+    sentinel.
+:::
+
+## Details {.doc-details}
+
+Outstanding calls on one channel resolve in call order, one message
+each. Values already in the ring resolve immediately. Values not yet
+sent wait for the wake-up. Cancelling the Future detaches the waiter,
+and the next message goes to the next waiter. There is no `timeout`
+argument. Use `asyncio.timeout` or `asyncio.wait_for` instead. A
+channel created with ``spin=True`` raises instead of arming. While
+waiters are pending, a blocking [`recv()`](`pymizu.Channel.recv`) on
+the same side raises
+[`ConcurrentUseError`](`pymizu.ConcurrentUseError`).
+
+A language-private message rejects only the waiter that receives it,
+with [`ForeignPayloadError`](`pymizu.ForeignPayloadError`). The
+message is consumed. Later waiters are unaffected.
+
+recv_batch(self, n: int = 256, timeout: float | None = None) -> list[_Any] | Sentinel
+
+Receive up to ``n`` values in one call.
+
+::: {.doc-text}
+
+Returns a list (possibly short or empty), or a terminal sentinel.
+:::
+
+recv_batch_async(self, n: int = 256) -> _Any
+
+Return an `asyncio.Future` for a list of received values.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[n]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[256]{.dv}]{.doc-parameter-default}</code>
+
+:   The maximum batch size.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    An `asyncio.Future` resolving with a list of up to ``n`` values in]{.doc-parameter-annotation}</code>
+
+:   arrival order. The list can be short: the Future resolves as soon
+    as one value is available and does not wait for a full batch.
+    Terminal states stay values: the Future resolves with the `CLOSED`
+    / `PEER_GONE` sentinel. An ``n`` past the drain quantum (2048)
+    resolves with at most one quantum per pass.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ValueError]{.doc-parameter-annotation}</code>
+
+:   ``n`` is less than 1.
+
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   A blocking receive on this side from another thread races
+    the armed async consumer: a side is confined to one thread
+    and one consumer form at a time.
+:::
+
+## Details {.doc-details}
+
+Single and batch waiters on one channel resolve in call order. A batch
+waiter takes up to its ``n`` values from the available burst. It takes
+at least one value when reached, so a batch reached late in a busy pass
+can resolve short.
+
+Cancellation, timeouts, ``spin=True``, and consumer exclusion follow
+[`recv_async()`](`pymizu.Channel.recv_async`).
+
+A declined foreign payload ahead of a batch resolves it short with the
+preceding values. The waiter that reaches the declined message rejects
+with [`ForeignPayloadError`](`pymizu.ForeignPayloadError`). Later
+waiters are unaffected.
+
+## Examples {.doc-examples}
+
+```{python}
+import pymizu
+
+with pymizu.Channel.create('''
+import pymizu
+while True:
+    x = ch.recv()
+    if x is pymizu.CLOSED:
+        break
+    ch.send(x)
+''') as ch:
+    ch.send_batch([1, 2, 3])
+    batch = await ch.recv_batch_async()
+batch
+```
+
+send(self, x: _Any) -> Sentinel | None
+
+Send one value.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[x]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation}</code>
+
+:   The value to send. ``None`` is a valid value; bytes and
+    numpy arrays cross without serialization, everything else
+    is pickled (protocol 4).
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    None, or the `FULL` / `CLOSED` / `PEER_GONE` sentinel]{.doc-parameter-annotation}</code>
+
+:   (identity-tested).
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   Another verb is in flight on this side from a second
+    thread: a side is confined to one thread at a time.
+:::
+
+send_batch(self, xs: _Iterable[_Any]) -> int
+
+Send several values in one call.
+
+::: {.doc-text}
+
+Returns the number accepted, which is fewer than ``len(xs)`` when
+the ring fills or a terminal state is reached.
+:::
+
+token: str
+
+The join token for the peer's attach.
 
 
 ## Task pools
@@ -36,6 +370,8 @@ A set of worker processes that divide submitted tasks among themselves.
 Pool()
 
 A shared-memory work-stealing task pool handle (process-private).
+
+::: {.doc-text}
 
 Create the controller side with [`Pool.create()`](`pymizu.Pool.create`),
 which spawns the workers (``python -m pymizu.worker``). Other processes
@@ -61,14 +397,770 @@ producer, with its own submission queue), or use
 [`PoolExecutor`](`pymizu.PoolExecutor`), whose submits are thread-safe.
 Teardown is the exception: [`destroy()`](`pymizu.Pool.destroy`) is safe
 from any thread.
+:::
 
-_Task()
+attach(cls, token: str) -> _Self
+
+Attach to a live pool as a submitter, by its join token.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[token]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str]{.doc-parameter-annotation}</code>
+
+:   The join token, ``pool.token`` on the creator.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The submitter-side pool handle.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Details {.doc-details}
+
+Each attached handle is its own producer with its own
+submission queue: attaching one handle per thread (or per
+process) is how several submitters drive one pool at once.
+
+collect_all(self, tasks: _Iterable[Task], timeout: float | None = None) -> list[_Any] | Sentinel
+
+Wait until every task is terminal.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[tasks]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[Task]]{.doc-parameter-annotation}</code>
+
+:   The [`Task`](`pymizu.Task`) handles to wait on.
+
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait; None waits indefinitely.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    All values in input order. On the first failure by position, raises]{.doc-parameter-annotation}</code>
+
+:   with an ``index`` attribute (0-based). Only the reported handle is
+    consumed, and every other handle, including the results ahead of
+    it, stays collectible. A result that fails to read raises with
+    ``index`` and a ``values`` attribute carrying the consumed prefix.
+    The `TIMEOUT` sentinel consumes nothing.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   Another wait-half verb (a blocking collect, `stop()`) is
+    in flight on this handle from a second thread: the
+    waiting half is confined to one thread (the class
+    docstring).
+:::
+
+collect_all_async(self, tasks: _Iterable[Task]) -> _Any
+
+Return an `asyncio.Future` that resolves when every task finishes.
+
+::: {.doc-text}
+
+The async form of [`collect_all()`](`pymizu.Pool.collect_all`).
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[tasks]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[Task]]{.doc-parameter-annotation}</code>
+
+:   The [`Task`](`pymizu.Task`) handles to wait on.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    An `asyncio.Future` resolving with all values in input order. The]{.doc-parameter-annotation}</code>
+
+:   first failure by position rejects with the exception
+    `collect_all()` raises, including its ``index`` attribute. Only
+    that handle is consumed, and the rest stay collectible. Cancelling
+    the Future detaches every task without cancelling it.
+:::
+
+collect_any(self, tasks: _Iterable[Task], timeout: float | None = None) -> tuple[int, _Any] | Sentinel
+
+Wait on several tasks.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[tasks]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[Task]]{.doc-parameter-annotation}</code>
+
+:   The [`Task`](`pymizu.Task`) handles to wait on.
+
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait; None waits indefinitely.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    ``(index, value)`` of the first task to finish, or the]{.doc-parameter-annotation}</code>
+
+:   `TIMEOUT` sentinel. A failure raises with an ``index``
+    attribute (0-based).
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   Another wait-half verb (a blocking collect, `stop()`) is
+    in flight on this handle from a second thread: the
+    waiting half is confined to one thread (the class
+    docstring).
+:::
+
+collect_any_async(self, tasks: _Iterable[Task]) -> _Any
+
+Return an `asyncio.Future` for the first finished task.
+
+::: {.doc-text}
+
+The async form of [`collect_any()`](`pymizu.Pool.collect_any`).
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[tasks]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[Task]]{.doc-parameter-annotation}</code>
+
+:   The [`Task`](`pymizu.Task`) handles to wait on.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    An `asyncio.Future` resolving with the first finished task's]{.doc-parameter-annotation}</code>
+
+:   ``(index, value)``, with the tie-breaks of `collect_any()`. A
+    failure rejects with the exception `collect_any()` raises,
+    including its ``index`` attribute. There is no `timeout` argument.
+    Use `asyncio.timeout` or `asyncio.wait_for` instead. Cancelling the
+    Future detaches every task without cancelling it, so each can be
+    collected with a blocking call.
+:::
+
+create(cls, n_workers: int = 1, *, max_workers: int | None = None, max_submitters: int = 8, injection_cap: int = 1024, per_worker_cap: int = 1024, result_slots: int = 4096, slot_size: int = 512, startup_timeout: float = 30.0, launcher: _Callable[[str, int], _Any] | None = None) -> _Self
+
+Create a pool and spawn its worker processes.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[n_workers]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[1]{.dv}]{.doc-parameter-default}</code>
+
+:   Number of worker processes to spawn.
+
+<code>[max_workers]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   The worker limit; defaults to ``n_workers``.
+
+<code>[max_submitters]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[8]{.dv}]{.doc-parameter-default}</code>
+
+:   Maximum number of submitter processes.
+
+<code>[injection_cap]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[1024]{.dv}]{.doc-parameter-default}</code>
+
+:   Capacity of each submitter's queue.
+
+<code>[per_worker_cap]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[1024]{.dv}]{.doc-parameter-default}</code>
+
+:   Capacity of each worker's queue.
+
+<code>[result_slots]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[4096]{.dv}]{.doc-parameter-default}</code>
+
+:   Bounds each submitter's outstanding (uncollected) tasks.
+
+<code>[slot_size]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[512]{.dv}]{.doc-parameter-default}</code>
+
+:   Bytes per queue entry and result slot; a larger payload
+    travels in its own shared-memory region.
+
+<code>[startup_timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[30.0]{.fl}]{.doc-parameter-default}</code>
+
+:   Seconds to wait for the workers to attach.
+
+<code>[launcher]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[[str, int], \_Any] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   A ``callable(token, slot)`` arranging for a Python process
+    to run ``python -m pymizu.worker <token> <slot>``; the
+    default is [`launcher()`](`pymizu.launcher`) (spawns
+    `sys.executable` directly).
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The controller-side pool handle.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Examples {.doc-examples}
+
+```python
+>>> import pymizu
+>>> with pymizu.Pool.create(2) as pool:
+...     task = pool.submit(pow, 2, 16)
+...     results = pool.collect_all([task], timeout=10)
+>>> results
+[65536]
+```
+
+destroy(self) -> None
+
+Tear down the pool handle immediately, without waiting.
+
+::: {.doc-text}
+
+No shutdown is signalled to the workers; they exit once they
+detect that the controller is gone. This is the one verb that is
+safe from any thread. A verb still running on another thread
+keeps the handle alive, and teardown completes when the last one
+returns; an indefinite wait (submit, collect, collect_any,
+collect_all, ready_wait) wakes promptly, while stop() waits out
+its own deadline and a worker's idle run() can delay teardown
+until it returns. Pending async consumers fail with the
+closed-handle error. Every other verb stays confined to one
+thread (see the class docstring).
+:::
+
+dump(self) -> dict
+
+A read-only debugging snapshot of the whole pool region (dict).
+
+info(self) -> dict
+
+A read-only snapshot of the pool's state (dict).
+
+::: {.doc-text}
+
+It includes the ``token`` to pass to
+[`Pool.attach()`](`pymizu.Pool.attach`).
+:::
+
+map(self, fn: _Callable[..., _Any], x: _Iterable[_Any], *, args: _Iterable[_Any] = (), kwargs: dict[str, _Any] | None = None, template: _Any = None, n_chunks: int | None = None, seed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None, timeout: float | None = None, stream: bool = False, collect: str | None = None) -> _Any
+
+Map ``fn`` over ``x`` on the pool.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., \_Any]]{.doc-parameter-annotation}</code>
+
+:   The callable to apply, or a [`call`](`pymizu.call`) spec.
+
+<code>[x]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[\_Any]]{.doc-parameter-annotation}</code>
+
+:   The iterable of elements.
+
+<code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[\_Any]]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
+
+:   Constant positional arguments appended to every call.
+
+<code>[kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [dict[str, \_Any] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Constant keyword arguments of every call.
+
+<code>[template]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   An example buffer declaring each result's length and dtype, such
+    as ``numpy.empty(m, dtype=...)``. See Details.
+
+<code>[n_chunks]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Overrides the number of batches the elements are split
+    into.
+
+<code>[seed]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   An int or bytes seeding a deterministic random stream per element,
+    or a ``(seed, offset)`` tuple. See Details.
+
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait for submissions. None waits indefinitely. The
+    handle's ``collect(timeout)`` sets the collection deadline.
+
+<code>[stream]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[False]{.va}]{.doc-parameter-default}</code>
+
+:   Stream slices of ``x`` to workers instead of writing the
+    whole of ``x`` to shared memory first; see Details.
+
+<code>[collect]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   ``"copy"`` (the default) or ``"view"``; governs how a
+    template-backed output area is returned.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A [`Map`](`pymizu.Map`) handle for the run. See]{.doc-parameter-annotation}</code>
+
+:   [`Map.collect()`](`pymizu.Map.collect`) for the result forms and
+    [`Map`](`pymizu.Map`) for async collection and cancellation. If
+    submission times out, `map()` returns the `TIMEOUT` sentinel
+    without a handle.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [TaskError]{.doc-parameter-annotation}</code>
+
+:   A task error re-raises from the collect as TaskError
+    carrying the failing element's 0-based ``index``; the map
+    fails fast (workers stop within about one batch).
+
+<code> [WorkerDiedError]{.doc-parameter-annotation}</code>
+
+:   Worker death carries the lost element ranges as ``lost``
+    (0-based half-open ``(lo, hi)`` pairs, possibly wider than
+    what was lost; mizu's ``mizu_error_worker_died$lost``
+    carries the same set as a two-column matrix of inclusive
+    1-based ranges).
+
+<code> [TypeError]{.doc-parameter-annotation}</code>
+
+:   ``collect="view"`` with a streaming
+    [`call`](`pymizu.call`) spec.
+
+<code> [DeclinedError]{.doc-parameter-annotation}</code>
+
+:   With a spec, a non-portable constant or element at stage
+    time.
+:::
+
+## Details {.doc-details}
+
+One call writes ``fn``, the constant ``args``/``kwargs``, and ``x`` to
+shared memory once (or sends them inside chunk tasks when small), then
+submits one *runner* task per live worker. Runners claim adaptively
+sized element batches off a shared counter. A C-contiguous buffer of a
+supported dtype (float64/int32/int64/complex128/uint8) travels as bare
+bytes, and each worker wraps it once and indexes into it per element.
+
+``seed`` gives every element a deterministic stream of the stdlib
+`random` module. Element ``i`` runs under
+``random.seed(SHA-256(seed_bytes + key.to_bytes(8, "little")))``,
+where ``key = i + offset``. The default ``offset`` is 0. Pass
+``seed=(seed, offset)`` to shift every stream for maps split across
+runs or processes. Chunking, worker count, and steal order do not
+change the streams.
+
+For deterministic numpy draws, call
+[`current_rng()`](`pymizu.current_rng`) inside the task. It returns the
+element's ``numpy.random.Generator``, created on first call from the
+same seed. Its derivation is separate from the stdlib stream. The
+legacy ``np.random.*`` functions draw from the worker's shared global
+RandomState and stay order-dependent. The map does not seed other RNG
+libraries.
+
+A seeded map element must not submit and collect nested tasks. While
+the worker waits, it can run another map's batches and clear this
+element's [`current_rng()`](`pymizu.current_rng`) state. A later call
+rebuilds the generator from the seed and restarts its stream. The
+stdlib streams survive.
+
+``fn`` can be a [`call`](`pymizu.call`) specification instead of a
+callable. Use a spec to map over a foreign pool, such as one spawned
+with [`r_launcher()`](`pymizu.r_launcher`). A spec always uses a
+shared-memory region: the description crosses in a language-neutral
+format that any worker language reads. The element fills the spec's
+first positional slot (name kind) or binds as ``x`` (source kind), and
+the spec's own constant arguments travel with it, so ``args`` and
+``kwargs`` must be empty with a spec. Constants and elements must be
+portable values, and a non-portable one raises
+[`DeclinedError`](`pymizu.DeclinedError`) at the `map()` call.
+``seed=`` crosses as a language-neutral pair and each worker language
+derives its own streams, so a spec map takes int seeds only (on R
+workers, the seed within 32-bit range and the offset at most 2^53;
+with ``stream=True``, the offset plus ``len(x)`` must stay within
+2^53).
+Results are reproducible within a worker language but not identical
+across languages.
+
+``template`` declares that every ``fn`` result is ``m`` values of the
+example buffer's dtype. Results are written in place into a shared ``n
+x m`` output area and never serialized. Each result must be a matching
+buffer or, for ``m == 1``, a plain Python scalar. ``collect="copy"``
+gathers the output area. ``collect="view"`` returns it zero-copy, and
+the shared memory is released when the view is gone. See
+[`Map.collect()`](`pymizu.Map.collect`) for the returned shape.
+
+With ``stream=True``, slices travel as ordinary chunk tasks under a
+sliding submit/collect window of at most ``min(n_chunks, 2 * live
+workers, free result slots)`` outstanding tasks. Shared-memory use is
+bounded by ``window x slice`` instead of ``sizeof(x)``. With the
+default chunk count (``min(len(x), 32 * live workers)``), that is
+roughly ``(2 * workers) / n_chunks`` of the serialized ``x``.
+``n_chunks=`` overrides the chunk count. ``n_chunks=len(x)`` uses one
+element per task. Result order, ``template``, ``collect``, ``seed``
+reproducibility, and errors are the same as for a non-streaming map.
+
+Streaming has three costs. Failure detection coarsens from about one
+adaptive batch to about one chunk, with the bound set by ``n_chunks``.
+Adaptive batch sizing is lost, so raise ``n_chunks`` to reduce skew.
+Slices are serialized like ordinary task payloads instead of using the
+zero-copy path for a raw array.
+
+A streaming map with Python workers shares one description of the map
+with every worker, each read at most once. A [`call`](`pymizu.call`)
+spec as ``fn`` streams too, over workers of any language. Each chunk in
+the window then writes a small shared-memory region of its own: the
+slice plus its task, with one runner task per chunk. The region is
+removed when the chunk completes. Shared-memory use stays bounded by
+the window plus a small per-worker cache. Each chunk writes its results
+separately, so they cannot combine into one view. ``collect="view"``
+raises ``TypeError`` on a streaming spec map, as does preparing one
+with [`map_prepare()`](`pymizu.Pool.map_prepare`).
+
+[`starmap()`](`pymizu.Pool.starmap`) is the unpacking variant, calling
+``fn(*element, *args, **kwargs)`` in the `multiprocessing.Pool.starmap`
+convention.
+
+Threading: a map is a producer on the handle, so it raises
+`ConcurrentUseError` when another map or a submit is in flight from a
+second thread (see the class docstring).
+
+## Examples {.doc-examples}
+
+```python
+>>> import pymizu
+>>> with pymizu.Pool.create(2) as pool:
+...     results = pool.map(abs, range(-5, 5)).collect()
+>>> results
+[5, 4, 3, 2, 1, 0, 1, 2, 3, 4]
+```
+
+map_prepare(self, fn: _Callable[..., _Any], x: _Iterable[_Any], *, args: _Iterable[_Any] = (), kwargs: dict[str, _Any] | None = None, template: _Any = None, n_chunks: int | None = None, stream: bool = False) -> PreparedMap
+
+Stage a map for repeated runs and return a `PreparedMap`.
+
+::: {.doc-text}
+
+This takes the same arguments as [`map()`](`pymizu.Pool.map`) except
+``seed``, ``timeout``, and ``collect``. Those are per-run options of
+[`PreparedMap.run()`](`pymizu.PreparedMap.run`). See
+[`PreparedMap`](`pymizu.PreparedMap`) for reuse and shared-memory
+lifetime.
+:::
+
+retire(self, slot: int) -> None
+
+Ask the worker in ``slot`` to exit cleanly.
+
+::: {.doc-text}
+
+Non-blocking; controller only.
+:::
+
+spawn_workers(self, n: int = 1, *, startup_timeout: float = 30.0, launcher: _Callable[[str, int], _Any] | None = None) -> list[int]
+
+Spawn ``n`` additional workers and wait for them to join.
+
+::: {.doc-text}
+
+Controller only.
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[n]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[1]{.dv}]{.doc-parameter-default}</code>
+
+:   Number of workers to spawn.
+
+<code>[startup_timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[30.0]{.fl}]{.doc-parameter-default}</code>
+
+:   Seconds to wait for the workers to attach.
+
+<code>[launcher]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[[str, int], \_Any] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   As for [`Pool.create()`](`pymizu.Pool.create`); the default
+    is [`launcher()`](`pymizu.launcher`).
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The slot indices spawned into.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+starmap(self, fn: _Callable[..., _Any], x: _Iterable[_Any], *, args: _Iterable[_Any] = (), kwargs: dict[str, _Any] | None = None, template: _Any = None, n_chunks: int | None = None, seed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None, timeout: float | None = None, stream: bool = False, collect: str | None = None) -> _Any
+
+Map ``fn`` over ``x``, unpacking each element as call arguments.
+
+::: {.doc-text}
+
+Calls ``fn(*element, *args, **kwargs)`` and returns the run's
+[`Map`](`pymizu.Map`) handle, as [`map()`](`pymizu.Pool.map`) does.
+This is the `multiprocessing.Pool.starmap` convention. For the
+multi-iterable shape of `concurrent.futures.Executor.map`, zip first:
+``pool.starmap(fn, zip(xs, ys))``. Elements must be iterables (a 2-D
+buffer's rows qualify; a 1-D buffer's scalars do not). A
+[`call`](`pymizu.call`) spec cannot starmap, because element unpacking
+is Python-only. Everything else (seeding, templates, streaming, the
+errors) works as in [`map()`](`pymizu.Pool.map`).
+:::
+
+stats(self) -> dict
+
+Cumulative per-worker and per-submitter counters.
+
+::: {.doc-text}
+
+Counted since each participant joined; a dict with ``workers``
+and ``submitters`` lists.
+:::
+
+stop(self, timeout: float = 5.0) -> bool
+
+Orderly shutdown (controller only).
+
+::: {.doc-text}
+
+Tell the workers to exit, cancel pending tasks, wait up to
+``timeout`` seconds for clean exits, and release the shared
+memory. Safe to call more than once.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    True on clean worker exits within ``timeout``.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   A blocking collect or a submit is in flight on this handle
+    from a second thread: each half is confined to one thread
+    (the class docstring).
+:::
+
+submit(self, fn: _Callable[..., _Any], /, *args: _Any, timeout: float | None = None, **kwargs: _Any) -> Task
+
+Submit ``fn(*args, **kwargs)`` as a task; return a Task handle.
+
+::: {.doc-text}
+
+Blocks only for queue space, up to ``timeout`` seconds
+(None waits indefinitely).
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., \_Any]]{.doc-parameter-annotation}</code>
+
+:   The callable to run, or a [`call`](`pymizu.call`) spec.
+
+<code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
+
+:   Positional arguments for ``fn``.
+
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait for queue space; None waits
+    indefinitely.
+
+<code>[kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [{}]{.doc-parameter-default}</code>
+
+:   Keyword arguments for ``fn``.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A [`Task`](`pymizu.Task`) handle.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [SubmitTimeoutError]{.doc-parameter-annotation}</code>
+
+:   On ``timeout`` expiry.
+
+<code> [SlotsExhaustedError]{.doc-parameter-annotation}</code>
+
+:   When no result slot is free.
+
+<code> [StoppedError]{.doc-parameter-annotation}</code>
+
+:   When the pool is stopped.
+
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   Another submit-family verb is in flight on this handle
+    from a second thread: a pool handle is single-producer
+    (the class docstring).
+:::
+
+## Details {.doc-details}
+
+``timeout`` belongs to the submission, not to ``fn``: a callable taking
+its own ``timeout=`` keyword argument cannot receive it through
+``**kwargs`` here. Bind it first with `functools.partial` as
+``functools.partial(fn, timeout=...)``.
+
+A buffer-protocol argument (for example a numpy array) larger
+than 32 KB crosses as a read-only view over shared pages, not
+a writable copy.
+
+A callable that crosses by reference is resolved per task off the
+worker's imported modules: replacing the function in an
+already-imported module is picked up on the next submission.
+Install cloudpickle to send callables by value.
+
+With a [`call`](`pymizu.call`) spec as ``fn`` (no ``*args`` or
+``**kwargs``, since the spec carries them), the task crosses in a
+language-neutral format. This is how you drive a pool of another
+language's workers, spawned with [`r_launcher()`](`pymizu.r_launcher`).
+On a foreign pool a plain callable raises an error naming `call`.
+
+## Examples {.doc-examples}
+
+See [`Pool.create()`](`pymizu.Pool.create`) for a submit and
+collect example.
+
+submit_batch(self, fns: _Iterable[_Callable[[], _Any]], *, timeout: float | None = None) -> list[Task]
+
+Submit one task per zero-arg callable in ``fns`` in one call.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[fns]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[\_Callable[[], \_Any]]]{.doc-parameter-annotation}</code>
+
+:   Zero-arg callables, one task each. Use `functools.partial`
+    to bind arguments.
+
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait for queue space; None waits
+    indefinitely.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A list of [`Task`](`pymizu.Task`) handles. If the queue stays full]{.doc-parameter-annotation}</code>
+
+:   past ``timeout`` the batch ends short, and the returned handles
+    stay valid and collectible. A mid-batch failure raises with an
+    ``accepted`` attribute holding the handles already submitted, which
+    stay valid and collectible.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   Another submit-family verb is in flight on this handle
+    from a second thread: a pool handle is single-producer
+    (the class docstring).
+:::
+
+token: str
+
+The join token for worker/submitter attach.
+
+trace(self, fn: _Callable[[str, str], None] | None) -> None
+
+Register a hook called as ``fn(event, id)`` at each task event.
+
+::: {.doc-text}
+
+The events this process observes are ``"submit"`` on the
+submitting thread, and ``"start"``, ``"done"``, ``"error"``,
+``"drop"``, and ``"rehome"`` on worker handles. ``id`` is
+``"<submitter slot>:<counter>"``, stable across processes.
+Registration is per-handle and per-process; ``None`` removes the
+hook. An exception in the hook is reported as unraisable, never
+raised into the pool.
+:::
+
+Task()
 
 A task handle from Pool.submit(). It is collected exactly once, and an uncollected handle releases its slot when garbage collected.
 
-Map(pool: 'pymizu.Pool', plan: '_Plan') -> 'None'
+__await__(self) -> Any
+
+Return an iterator to be used in await expression.
+
+cancel(self) -> bool
+
+cancel() -> bool
+
+::: {.doc-text}
+
+Advisory only, and never interrupts: a queued task is skipped, and a
+running one completes with its result dropped. Returns True when this
+call cancelled the task, False in every other case.
+:::
+
+collect(self, timeout: float | None = None) -> Any
+
+collect(timeout=None) -> value | sentinel
+
+::: {.doc-text}
+
+Wait up to `timeout` seconds (None indefinitely, 0 polls once) for the
+task to finish and return its result. A task error re-raises as
+pymizu.TaskError (carrying remote_type and detail), a cancellation as
+pymizu.CancelledError, a dead worker as pymizu.WorkerDiedError, and a
+lost result as pymizu.TaskLostError. Returns pymizu.TIMEOUT on expiry.
+A task is collected exactly once.
+:::
+
+collect_async(self) -> Any
+
+collect_async() -> asyncio.Future
+
+::: {.doc-text}
+
+The event-driven collect: an asyncio.Future that resolves with the
+task's result (or raises the error collect() raises) when the result
+arrives, without blocking or polling. Cancelling the Future detaches the
+waiter, so a later blocking collect() works again, and never cancels the
+task (only cancel() does).
+:::
+
+Map(pool: pymizu.Pool, plan: _Plan)
 
 The handle for one submitted map run.
+
+::: {.doc-text}
 
 Returned by [`Pool.map()`](`pymizu.Pool.map`) and
 [`PreparedMap.run()`](`pymizu.PreparedMap.run`). Each handle collects
@@ -79,41 +1171,121 @@ exactly once. `collect()` blocks for the results. `collect_async()` and
 `cancel()` stops the run. Workers halt within about one batch, and the
 outstanding tasks are cancelled. An uncollected handle cancels its run at
 garbage collection.
+:::
 
-PreparedMap(pool: 'pymizu.Pool', fn: '_Callable[..., _Any]', x: '_Any', *, args: '_Any' = (), kwargs: 'dict | None' = None, n_chunks: 'int | None' = None, template: '_Any' = None, stream: 'bool' = False) -> 'None'
+cancel(self) -> None
+
+Stop the run: workers halt within about one batch.
+
+::: {.doc-text}
+
+Advisory, as [`Task.cancel()`](`pymizu.Task.cancel`): the outstanding
+tasks are cancelled, so a queued task is skipped, and a running batch
+completes with its result dropped. A pending collect, blocking or
+async, ends with [`CancelledError`](`pymizu.CancelledError`). Safe to
+call more than once. A no-op on a collected handle.
+:::
+
+collect(self, timeout: float | None = None) -> _Any
+
+Block for the map's results.
+
+::: {.doc-text}
+
+For a non-prepared map, successful collection with ``collect="copy"``
+releases its shared memory immediately. With ``collect="view"``, the
+returned view takes ownership of the shared memory.
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait for completion; None waits indefinitely. On expiry
+    the outstanding work is cancelled and the `TIMEOUT`
+    [`Sentinel`](`pymizu.Sentinel`) is returned rather than raised.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    Without ``template``, a list of results in input order. With]{.doc-parameter-annotation}</code>
+
+:   ``template``, the gathered output area as a numpy array (a
+    memoryview without numpy) of shape ``(n, m)``, or ``(n,)`` for
+    ``m == 1``. With ``collect="view"``, a zero-copy view of that area.
+    An empty map returns the empty result.
+:::
+
+collect_async(self) -> _Any
+
+Return an `asyncio.Future` for the results from `collect()`.
+
+::: {.doc-text}
+
+Collection does not block or poll. An element error rejects the Future
+with an indexed `TaskError`. Cancelling the Future detaches the waiter
+and leaves the map running. The handle can then be collected with
+`collect()`. Only `cancel()` cancels the map. A streaming map raises
+`MizuError` because its sliding task window advances in the blocking
+collect loop.
+:::
+
+PreparedMap(pool: pymizu.Pool, fn: _Callable[..., _Any], x: _Any, *, args: _Any = (), kwargs: dict | None = None, n_chunks: int | None = None, template: _Any = None, stream: bool = False)
 
 A reusable map staged in shared memory.
+
+::: {.doc-text}
 
 Create with [`Pool.map_prepare()`](`pymizu.Pool.map_prepare`). `run()`
 returns a [`Map`](`pymizu.Map`) handle for one run. Preparation stores the
 map description and shared data. Later runs reuse the staged data and the
 workers' cached setup when possible. Close with `close()` or a `with`
 block to release the shared memory.
+:::
 
-Parameters
-----------
-pool
-    The [`Pool`](`pymizu.Pool`) to run on.
-fn
-    The function to map, or a [`call`](`pymizu.call`) spec, as for
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[pool]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [pymizu.Pool]{.doc-parameter-annotation}</code>
+
+:   The [`Pool`](`pymizu.Pool`) to run on.
+
+<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., \_Any]]{.doc-parameter-annotation}</code>
+
+:   The function to map, or a [`call`](`pymizu.call`) spec, as for
     [`Pool.map()`](`pymizu.Pool.map`).
-x
-    The data to map over.
-args
-    Constant positional arguments appended to every call.
-kwargs
-    Constant keyword arguments for every call.
-n_chunks
-    Overrides the number of batches the elements are split into.
-template
-    An example buffer declaring each result's dtype and length, as for
+
+<code>[x]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation}</code>
+
+:   The data to map over.
+
+<code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
+
+:   Constant positional arguments appended to every call.
+
+<code>[kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [dict | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Constant keyword arguments for every call.
+
+<code>[n_chunks]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Overrides the number of batches the elements are split into.
+
+<code>[template]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   An example buffer declaring each result's dtype and length, as for
     [`Pool.map()`](`pymizu.Pool.map`).
-stream
-    Stream slices of `x` instead of writing it to shared memory whole, as
+
+<code>[stream]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[False]{.va}]{.doc-parameter-default}</code>
+
+:   Stream slices of `x` instead of writing it to shared memory whole, as
     for [`Pool.map()`](`pymizu.Pool.map`).
+:::
 
-Examples
---------
+## Examples {.doc-examples}
+
 Run a prepared map again with replacement data:
 
 ```{python}
@@ -129,25 +1301,102 @@ with pymizu.Pool.create(2) as pool:
 second
 ```
 
-PoolExecutor(pool: 'pymizu.Pool', *, stop_pool: 'bool' = False) -> 'None'
+close(self) -> None
+
+Release the staged shared memory.
+
+::: {.doc-text}
+
+Safe to call more than once; garbage collection releases it
+otherwise.
+:::
+
+run(self, x: _Any = None, *, seed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None, timeout: float | None = None, collect: str | None = None) -> Map | _pymizu.Sentinel
+
+Run the prepared map once.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[x]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Replacement data for this and later runs. If the staged and
+    replacement arrays have the same dtype and length, the run copies
+    the replacement into the existing region. Any other value is
+    staged fresh. With ``stream=True``, the staged data stays on the
+    submitter and any replacement is sliced again. A length change
+    with ``template`` stages fresh shared memory for the output area.
+
+<code>[seed]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   The deterministic per-element seed for this run, as for
+    [`Pool.map()`](`pymizu.Pool.map`). ``None`` runs unseeded. The
+    seed travels with the run's tasks, so changing it does not restage
+    the map.
+
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Seconds to wait for submissions. None waits indefinitely. On
+    expiry, the submitted tasks are cancelled and the run returns the
+    TIMEOUT [`Sentinel`](`pymizu.Sentinel`) without a handle. The
+    handle's `collect(timeout)` sets the collection deadline.
+
+<code>[collect]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   ``"copy"`` (the default) or ``"view"``, which requires
+    ``template``, as for [`Pool.map()`](`pymizu.Pool.map`). The choice
+    is per run.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The run's [`Map`](`pymizu.Map`) handle, or the TIMEOUT]{.doc-parameter-annotation}</code>
+
+:   [`Sentinel`](`pymizu.Sentinel`) if submission times out.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ConcurrentUseError]{.doc-parameter-annotation}</code>
+
+:   A concurrent run or submit from a second thread.
+:::
+
+## Details {.doc-details}
+
+After a successful collection with ``collect="copy"``, the next run
+reuses the staged data. After a view collection, timeout, error, or
+worker death, the next run stages fresh data.
+
+PoolExecutor(pool: pymizu.Pool, *, stop_pool: bool = False)
 
 A `concurrent.futures.Executor` backed by a pymizu pool.
+
+::: {.doc-text}
 
 `submit()` returns a standard `concurrent.futures.Future`. The stdlib
 `wait`, `as_completed`, and `asyncio.wrap_future` helpers accept it.
 `map()` supports `ProcessPoolExecutor`-style chunking. `create()` spawns
 an owned pool.
+:::
 
-Parameters
-----------
-pool
-    The pool to wrap. Its lifetime stays with its owner unless `stop_pool`
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[pool]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [pymizu.Pool]{.doc-parameter-annotation}</code>
+
+:   The pool to wrap. Its lifetime stays with its owner unless `stop_pool`
     is set, in which case `shutdown()` stops it.
-stop_pool
-    When True, `shutdown()` stops the wrapped pool.
 
-Notes
------
+<code>[stop_pool]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[False]{.va}]{.doc-parameter-default}</code>
+
+:   When True, `shutdown()` stops the wrapped pool.
+:::
+
+## Notes {.doc-notes}
+
 `submit()` and the stdlib `map()` are thread-safe. An internal lock
 serializes the single-producer pool handle. Use this adapter when several
 threads submit to one pool.
@@ -172,8 +1421,8 @@ collect a result. A submission from a listener-thread done callback raises
 `map()` honors `chunksize` and `buffersize` like `ProcessPoolExecutor`.
 For bulk maps, [`Pool.map`](`pymizu.Pool.map`) is faster.
 
-Examples
---------
+## Examples {.doc-examples}
+
 Use as a `concurrent.futures.Executor`:
 
 ```{python}
@@ -185,15 +1434,146 @@ with pymizu.PoolExecutor.create(2) as ex:
 results
 ```
 
+create(cls, n_workers: int = 1, **pool_kwargs: _Any) -> _Self
+
+Spawn an owned pool and wrap it.
+
+::: {.doc-text}
+
+Calls [`Pool.create()`](`pymizu.Pool.create`) with `n_workers` and
+`pool_kwargs`; `shutdown()` stops the pool.
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[n_workers]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[1]{.dv}]{.doc-parameter-default}</code>
+
+:   Number of worker processes for the pool.
+
+<code>[pool_kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [{}]{.doc-parameter-default}</code>
+
+:   Forwarded to [`Pool.create()`](`pymizu.Pool.create`).
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A PoolExecutor wrapping the spawned pool.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+map(self, fn: _Callable[..., _Any], *iterables: _Any, timeout: float | None = None, chunksize: int = 1, buffersize: int | None = None) -> _Any
+
+Return an iterator applying `fn` to every zipped input element.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., \_Any]]{.doc-parameter-annotation}</code>
+
+:   The callable to run.
+
+<code>[iterables]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
+
+:   One or more iterables, zipped lazily as for the built-in `map`.
+
+<code>[timeout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [float | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   One overall deadline for generating the result iterator, in
+    seconds; None means no limit.
+
+<code>[chunksize]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[1]{.dv}]{.doc-parameter-default}</code>
+
+:   Elements per submitted task. Values greater than one use chunk
+    tasks; the default submits one task per element.
+
+<code>[buffersize]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Maximum submitted tasks whose results have not been yielded. None
+    collects all inputs eagerly; a positive value bounds pending tasks
+    and consumes the input lazily.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    An iterator of results in input order. An error in a chunk]{.doc-parameter-annotation}</code>
+
+:   discards that chunk's earlier results, matching
+    `ProcessPoolExecutor`.
+:::
+
+shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None
+
+Shut down the executor.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[wait]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[True]{.va}]{.doc-parameter-default}</code>
+
+:   Wait for the outstanding futures.
+
+<code>[cancel_futures]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[False]{.va}]{.doc-parameter-default}</code>
+
+:   Cancel the not-yet-started futures. Stops the pool only
+    when `stop_pool` was set.
+:::
+
+submit(self, fn: _Callable[..., _Any], /, *args: _Any, **kwargs: _Any) -> _Future
+
+Schedule `fn(*args, **kwargs)` on the pool.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., \_Any]]{.doc-parameter-annotation}</code>
+
+:   The callable to run.
+
+<code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
+
+:   Positional arguments for `fn`.
+
+<code>[kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [{}]{.doc-parameter-default}</code>
+
+:   Keyword arguments for `fn`.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A `concurrent.futures.Future` resolving with the result.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [RuntimeError]{.doc-parameter-annotation}</code>
+
+:   After shutdown.
+
+<code> [pymizu.MizuError]{.doc-parameter-annotation}</code>
+
+:   The internal failure that broke the executor (every
+    outstanding future failed with it).
+:::
+
 
 ## Cross-language interop
 
 R peers and workers (the mizu R package), neutral task specifications, and the data.frame's Python home.
 
 
-call(name: 'str | None' = None, /, *args: '_Any', source: 'str | None' = None, **kwargs: '_Any')
+call(name: str | None = None, /, *args: _Any, source: str | None = None, **kwargs: _Any)
 
 A task specification for a pool of another language's workers.
+
+::: {.doc-text}
 
 Describes a call for [`Pool.submit()`](`pymizu.Pool.submit`): a qualified
 name (``"mod.fn"`` for Python workers, ``"pkg::fn"`` for R workers) or a
@@ -201,22 +1581,32 @@ name (``"mod.fn"`` for Python workers, ``"pkg::fn"`` for R workers) or a
 The spec describes a call, not a value. The language is not named at the
 call site, because `Pool.submit` reads the workers' language from the pool
 itself, and a bare unqualified name errors at submit, not here.
+:::
 
-Parameters
-----------
-name
-    A qualified name: ``"mod.fn"`` for Python workers,
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[name]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   A qualified name: ``"mod.fn"`` for Python workers,
     ``"pkg::fn"`` for R workers.
-args
-    Constant positional arguments of the call.
-source
-    A source string in the workers' language. Exactly one of
-    ``name`` or ``source`` must be given.
-kwargs
-    Constant keyword arguments of the call.
 
-Details
--------
+<code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
+
+:   Constant positional arguments of the call.
+
+<code>[source]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   A source string in the workers' language. Exactly one of
+    ``name`` or ``source`` must be given.
+
+<code>[kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [{}]{.doc-parameter-default}</code>
+
+:   Constant keyword arguments of the call.
+:::
+
+## Details {.doc-details}
+
 Unnamed arguments map to the positional list and keyword arguments to the
 named dict, matching R's calling convention. Arguments must be portable
 values (the portable subset documented under
@@ -235,20 +1625,24 @@ already a shared view crosses as its name alone, so no bytes move. On a
 pool whose workers predate this mechanism, such a task fails at submit with
 an error naming the remedy.
 
-Examples
---------
+## Examples {.doc-examples}
+
 A spec task also runs on a normal (Python-worker) pool:
 
+```python
 >>> import pymizu
 >>> with pymizu.Pool.create(2) as pool:
 ...     task = pool.submit(pymizu.call("math.sqrt", 2.0))
 ...     results = pool.collect_all([task], timeout=10)
 >>> results
 [1.4142135623730951]
+```
 
-launcher(*, python: 'str | None' = None, stdout: '_Any' = None, stderr: '_Any' = None) -> '_Callable[..., _subprocess.Popen]'
+launcher(*, python: str | None = None, stdout: _Any = None, stderr: _Any = None) -> _Callable[..., _subprocess.Popen]
 
 Return a launcher spawning Python processes running pymizu.
+
+::: {.doc-text}
 
 [`Channel.create()`](`pymizu.Channel.create`) calls it with `token` alone
 to spawn the peer; [`Pool.create()`](`pymizu.Pool.create`) calls it with
@@ -256,26 +1650,37 @@ to spawn the peer; [`Pool.create()`](`pymizu.Pool.create`) calls it with
 pymizu.child <token>`` or ``python -m pymizu.worker <token> <slot>``. This
 is the default of every ``launcher=`` argument, and the counterpart of the
 R package's ``mizu_launcher()``.
+:::
 
-Parameters
-----------
-python
-    Path to the Python interpreter; the default is
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[python]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Path to the Python interpreter; the default is
     `sys.executable`.
-stdout
-    Forwarded to `subprocess.Popen`; the default inherits the
+
+<code>[stdout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Forwarded to `subprocess.Popen`; the default inherits the
     console, where the peer's error messages land.
-stderr
-    Forwarded to `subprocess.Popen`.
 
-Returns
--------
-    A `callable(token, slot=None)` launcher for
-    [`Channel.create()`](`pymizu.Channel.create`) and
+<code>[stderr]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Forwarded to `subprocess.Popen`.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A `callable(token, slot=None)` launcher for]{.doc-parameter-annotation}</code>
+
+:   [`Channel.create()`](`pymizu.Channel.create`) and
     [`Pool.create()`](`pymizu.Pool.create`).
+:::
 
-Examples
---------
+## Examples {.doc-examples}
+
 ```python
 import pymizu
 
@@ -285,9 +1690,11 @@ with pymizu.Pool.create(
     print(pool.submit(abs, -1).collect())
 ```
 
-r_launcher(*, rscript: 'str | None' = None, stdout: '_Any' = None, stderr: '_Any' = None) -> '_Callable[..., _subprocess.Popen]'
+r_launcher(*, rscript: str | None = None, stdout: _Any = None, stderr: _Any = None) -> _Callable[..., _subprocess.Popen]
 
 Return a launcher spawning R processes running the `mizu` package.
+
+::: {.doc-text}
 
 [`Channel.create()`](`pymizu.Channel.create`) calls it with `token`
 alone to spawn the peer; [`Pool.create()`](`pymizu.Pool.create`)
@@ -298,31 +1705,45 @@ expression (`mizu:::peer_main(<token>)` or
 paths passed along in argv (without them it cannot `library(mizu)` from the
 host's libraries). It is the counterpart of the R package's
 `mizu_py_launcher()`.
+:::
 
-Parameters
-----------
-rscript
-    Path to Rscript; the default searches the PATH.
-stdout
-    Forwarded to `subprocess.Popen`; the default inherits the
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[rscript]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [str | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Path to Rscript; the default searches the PATH.
+
+<code>[stdout]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Forwarded to `subprocess.Popen`; the default inherits the
     console, where the peer's error messages land.
-stderr
-    Forwarded to `subprocess.Popen`.
 
-Returns
--------
-    A `callable(token, slot=None)` launcher for
-    [`Channel.create()`](`pymizu.Channel.create`) and
+<code>[stderr]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Forwarded to `subprocess.Popen`.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A `callable(token, slot=None)` launcher for]{.doc-parameter-annotation}</code>
+
+:   [`Channel.create()`](`pymizu.Channel.create`) and
     [`Pool.create()`](`pymizu.Pool.create`).
+:::
 
-Raises
-------
-MizuError
-    Raised here, before any channel or pool is created, when Rscript is not
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [MizuError]{.doc-parameter-annotation}</code>
+
+:   Raised here, before any channel or pool is created, when Rscript is not
     found or no installed `mizu` with source string support is available.
+:::
 
-Notes
------
+## Notes {.doc-notes}
+
 The first worker to join records the workers' language in the pool, so the
 launcher carries no language attribute. A pool of R workers takes
 [`pymizu.call()`](`pymizu.call`) specifications through
@@ -330,8 +1751,8 @@ launcher carries no language attribute. A pool of R workers takes
 error naming `call`. A launcher that spawns the wrong language fails at
 join, not at the first task.
 
-Examples
---------
+## Examples {.doc-examples}
+
 ```python
 import pymizu
 
@@ -344,6 +1765,8 @@ Frame()
 
 A data.frame's Python home: named columns with a row count.
 
+::: {.doc-text}
+
 to_dict() returns the columns as a dict without an Arrow
 library, and __arrow_c_stream__ exports to polars, pyarrow, or
 pandas. from_arrow() constructs one from an Arrow producer, the
@@ -351,10 +1774,113 @@ opt-in zero-copy path for Python-to-Python channels. R frame
 metadata (classes, extra attributes) survives an unmodified
 round trip, while a rebuilt frame arrives in R as a plain
 data.frame.
+:::
 
-DimArray(shape, dtype=None, buffer=None, offset=0, strides=None, order=None)
+__arrow_c_stream__(self, requested_schema: Any = None) -> Any
+
+__arrow_c_stream__(requested_schema=None) -> capsule
+
+::: {.doc-text}
+
+The Arrow C Stream Interface export: the frame as one struct batch.
+Consumers take it in one line: pl.from_arrow(f), pa.table(f), or
+pd.DataFrame.from_arrow(f). A complex column raises (no Arrow type).
+:::
+
+__len__(self) -> int
+
+Return len(self).
+
+from_arrow(cls, obj: Any) -> Self
+
+from_arrow(obj) -> Frame
+
+::: {.doc-text}
+
+Construct a frame from an Arrow producer, adopting its buffers
+wherever a column's frame layout is the Arrow layout (a single-batch
+producer on offset-0 boundaries), so construction copies only what it
+has to, nulls included.
+
+This is the opt-in zero-copy frame path for Python-to-Python
+channels: past the zero-copy floor the frame crosses as one
+shared-memory region and is read in place, where a plain Arrow
+object pickles (type-exact, but a full copy). The frame reads
+back with the same values but normalized types: a chunked or sliced
+producer's columns concatenate, uints widen, nanosecond timestamps
+rescale to microseconds, and the received value is a Frame, not the
+producer's type.
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[obj]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [Any]{.doc-parameter-annotation}</code>
+
+:   Any ``__arrow_c_stream__`` producer: a pyarrow ``Table`` or
+    ``RecordBatchReader``, a polars ``DataFrame``, a duckdb relation.
+    A chunked table adopts after ``Table.combine_chunks()``.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The frame. An adopted column keeps the producer's buffers alive]{.doc-parameter-annotation}</code>
+
+:   for the frame's lifetime (numpy-view semantics: a frame from a
+    4 GB table pins it).
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [MizuError]{.doc-parameter-annotation}</code>
+
+:   The Arrow type has no portable equivalent (the error names the
+    column), or the producer's export failed.
+:::
+
+## Examples {.doc-examples}
+
+```python
+>>> import pyarrow as pa
+>>> import pymizu
+>>> with pymizu.Channel.create(
+...     """
+... import pymizu
+... while True:
+...     x = ch.recv()
+...     if x is pymizu.CLOSED:
+...         break
+...     ch.send(x)
+... """
+... ) as ch:
+...     f = pymizu.Frame.from_arrow(
+...         pa.table({"x": pa.array([1.5, None] * 100000)})
+...     )
+...     ch.send(f)
+...     echoed = pa.table(ch.recv(timeout=5))
+>>> echoed.column("x").null_count
+100000
+```
+
+to_dict(self) -> dict[str, Any]
+
+to_dict() -> dict
+
+::: {.doc-text}
+
+The frame as a dict of columns: numpy arrays for numeric columns (or
+memoryviews without numpy), datetime64 for Date / POSIXct, and
+list[str | None] for string and factor columns. Complex columns carry
+complex128 here (the Arrow export has no complex type).
+:::
+
+DimArray()
 
 An `ndarray` carrying R labels.
+
+::: {.doc-text}
 
 A received labeled vector or array arrives as a DimArray. An unmodified
 echo restores every label in R (`identical()`). The labels are `names`,
@@ -369,6 +1895,7 @@ and has one entry per axis.
 Numpy operations that build a new array drop all labels. This includes
 transposes, arithmetic, slices, and copies. A new array never inherits
 labels that no longer match its data.
+:::
 
 
 ## Outcomes and errors
@@ -380,77 +1907,91 @@ Sentinel()
 
 A terminal-state sentinel returned by pymizu verbs. Test by identity against pymizu.FULL / TIMEOUT / CLOSED / PEER_GONE.
 
-is_sentinel(object, /)
+__repr__(self) -> str
+
+Return repr(self).
+
+is_sentinel(object, /) -> bool
 
 is_sentinel(x) -> bool
+
+::: {.doc-text}
 
 True only for the exact sentinel singletons this process's verbs
 return, so a look-alike payload never passes. The test is identity, not
 class.
+:::
 
-is_remote_error(x: '_Any') -> 'bool'
+is_remote_error(x: _Any) -> bool
 
 Test whether a received channel value is a remote error.
+
+::: {.doc-text}
 
 An uncaught error in a channel peer crosses as a value, not a raised
 exception. The value is a
 [`TaskError`](`pymizu.TaskError`) carrying the original exception's
 class name as ``remote_type`` and its traceback text as
 ``detail``; raise it to propagate the error.
+:::
 
-Returns
--------
-    True for a received remote error, False otherwise.
+## Returns {.doc-returns}
 
-MizuError
+::: {.doc-definition-items}
+<code> [    True for a received remote error, False otherwise.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+MizuError()
 
 Base class for all pymizu errors.
 
-ShmError
+ShmError()
 
 A shared-memory region operation failed. Also an OSError: the failure is at the OS layer. Carries a 'bytes' attribute: the requested size of a region that was not created, None when a region was not opened.
 
-StartupError
+StartupError()
 
 A channel peer or pool worker failed to attach within the startup timeout.
 
-SubmitTimeoutError
+SubmitTimeoutError()
 
 Pool.submit() timed out waiting for injection-ring space. Also a TimeoutError.
 
-SlotsExhaustedError
+SlotsExhaustedError()
 
 Pool.submit() found no free result slot: too many outstanding (uncollected) tasks.
 
-StoppedError
+StoppedError()
 
 The pool is stopped; no further submission is possible.
 
-CancelledError
+CancelledError()
 
 The task was cancelled before it ran.
 
-TaskError
+TaskError()
 
 The task callable raised. Carries 'remote_type' and 'detail' attributes describing the worker-side exception.
 
-WorkerDiedError
+WorkerDiedError()
 
 The executing worker died mid-task. Carries 'slot' and 'pid' attributes identifying the worker.
 
-TaskLostError
+TaskLostError()
 
 The task's payload region vanished or could not be read before any worker ran it. No worker died.
 
-DeclinedError
+DeclinedError()
 
 A send on a foreign-language channel of a value outside the portable interchange subset. Carries 'path' and 'reason' attributes ('reason' includes the one-line rewrite guidance for the value).
 
-ForeignPayloadError
+ForeignPayloadError()
 
 A received payload in a language-private or unrecognized format: the peer sent a value outside the portable interchange subset. The message is consumed, so the ring is never blocked, and under recv_async() only the Future waiting on that message rejects.
 
-ConcurrentUseError
+ConcurrentUseError()
 
 A verb ran concurrently with another verb in the same handle role: each handle role is confined to one thread at a time (libmizu 'Handle threading').
 
@@ -460,9 +2001,11 @@ A verb ran concurrently with another verb in the same handle role: each handle r
 The process-wide default pool, the current worker's own pool handle, and cleaning up shared memory left by dead processes.
 
 
-default_pool() -> 'Pool | None'
+default_pool() -> Pool | None
 
 The process-wide default pool, or None when none is set.
+
+::: {.doc-text}
 
 Set with [`set_default_pool()`](`pymizu.set_default_pool`); scoped
 use with [`using_pool()`](`pymizu.using_pool`). Package code taking
@@ -481,78 +2024,100 @@ The default is process-global: every thread sees the same pool, and
 [`current_pool()`](`pymizu.current_pool`) remains the thread-local
 mechanism. After a ``fork()``, a child process reads it as unset, because
 handles are process-private.
+:::
 
-set_default_pool(pool: 'Pool | None') -> 'Pool | None'
+set_default_pool(pool: Pool | None) -> Pool | None
 
 Set the process-wide default pool; None clears it.
 
-Returns
--------
-    The previous default (a Pool or None), so callers can save and
-    restore.
+## Returns {.doc-returns}
 
-Details
--------
+::: {.doc-definition-items}
+<code> [    The previous default (a Pool or None), so callers can save and]{.doc-parameter-annotation}</code>
+
+:   restore.
+:::
+
+## Details {.doc-details}
+
 Setting a default keeps the pool alive: it survives even after its
 variable is deleted, until the default is cleared or replaced. See
 [`default_pool()`](`pymizu.default_pool`) for the full semantics.
 
-using_pool(pool: 'Pool | None') -> '_Generator[Pool | None, None, None]'
+using_pool(pool: Pool | None) -> _Generator[Pool | None, None, None]
 
 Use ``pool`` as the default for the with block, then restore.
 
-Parameters
-----------
-pool
-    The pool to make the default; ``None`` scopes a cleared
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[pool]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [Pool | None]{.doc-parameter-annotation}</code>
+
+:   The pool to make the default; ``None`` scopes a cleared
     default.
+:::
 
-Returns
--------
-    A context manager yielding ``pool``. The previous default
-    returns on exit, including on exception.
+## Returns {.doc-returns}
 
-current_pool() -> 'Pool | None'
+::: {.doc-definition-items}
+<code> [    A context manager yielding ``pool``. The previous default]{.doc-parameter-annotation}</code>
+
+:   returns on exit, including on exception.
+:::
+
+current_pool() -> Pool | None
 
 The pool handle of the worker running the task.
 
-Returns
--------
-    The worker's own pool handle inside a task; None outside one.
+## Returns {.doc-returns}
 
-Details
--------
+::: {.doc-definition-items}
+<code> [    The worker's own pool handle inside a task; None outside one.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Details {.doc-details}
+
 A task uses it for nested submission: a nested submit goes onto the
 worker's own queue, with no ring and no wait, and a nested collect runs
 other work instead of sleeping, so nested fan-outs are cheap and cannot
 deadlock the pool. The process-wide default set with
 [`default_pool()`](`pymizu.default_pool`) never overrides this binding.
 
-current_rng() -> '_np.random.Generator | None'
+current_rng() -> _np.random.Generator | None
 
 Return the current element's numpy Generator inside a seeded map.
 
-Returns
--------
-    The element's own ``numpy.random.Generator`` inside a seeded map
-    element. None outside one.
+## Returns {.doc-returns}
 
-Raises
-------
-TypeError
-    When numpy is not installed.
+::: {.doc-definition-items}
+<code> [    The element's own ``numpy.random.Generator`` inside a seeded map]{.doc-parameter-annotation}</code>
 
-Details
--------
+:   element. None outside one.
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [TypeError]{.doc-parameter-annotation}</code>
+
+:   When numpy is not installed.
+:::
+
+## Details {.doc-details}
+
 The first call in an element creates the generator from the map seed.
 Later calls in that element continue the same stream. This derivation is
 separate from the stdlib `random` stream. See
 [`Pool.map()`](`pymizu.Pool.map`) for the seed format, reproducibility
 rules, and nested-task restriction.
 
-prune() -> 'list[str]'
+prune() -> list[str]
 
 Remove orphaned shared memory regions.
+
+::: {.doc-text}
 
 Removes the pymizu shared memory regions that dead processes leave behind.
 This is needed only in exceptional circumstances. Cleanup after a crash is
@@ -571,12 +2136,17 @@ A crashed process cannot clean up after itself, and a new process
 that happens to reuse its PID cannot reap its orphans either (it
 reads its own PID as alive). Run ``prune()`` while the PID is free,
 before reuse.
+:::
 
-Returns
--------
-    The region names removed, or an empty list if none were. On
-    platforms whose shared memory namespace cannot be enumerated
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The region names removed, or an empty list if none were. On]{.doc-parameter-annotation}</code>
+
+:   platforms whose shared memory namespace cannot be enumerated
     (Windows, where orphans cannot exist), always an empty list.
+:::
+
 
 
 ----------------------------------------------------------------------

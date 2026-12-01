@@ -4,7 +4,7 @@ The handle for one submitted map run.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1587-L2076)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1579-L2065)
 
 ``` python
 Map(
@@ -21,9 +21,9 @@ Returned by [`Pool.map()`](../reference/pymizu.Pool.map.md) and [`PreparedMap.ru
 
 | Name | Description |
 |----|----|
-| [cancel()](#cancel) | Stop the run: workers halt within about one batch. |
-| [collect()](#collect) | Block for the map's results. |
-| [collect_async()](#collect_async) | Return an `asyncio.Future` for the results from `collect()`. |
+| [cancel()](#pymizu.Map.cancel) | Stop the run: workers halt within about one batch. |
+| [collect()](#pymizu.Map.collect) | Block for the map's results. |
+| [collect_async()](#pymizu.Map.collect_async) | Return an `asyncio.Future` for the results from `collect()`. |
 
 ### cancel()
 
@@ -31,7 +31,7 @@ Stop the run: workers halt within about one batch.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2040-L2058)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2029-L2047)
 
 ``` python
 cancel()
@@ -45,7 +45,7 @@ Block for the map's results.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1962-L1987)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1951-L1976)
 
 ``` python
 collect(timeout=None)
@@ -69,7 +69,7 @@ Return an `asyncio.Future` for the results from `collect()`.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1989-L2011)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1978-L2000)
 
 ``` python
 collect_async()

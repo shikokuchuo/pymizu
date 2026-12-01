@@ -87,7 +87,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-9957c2fee0d0d608fa13ccf548446c53.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-6fdea9aa965e632a480db29e4f39aa82.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -127,7 +127,6 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <style id="gd-wide-layout-vars">:root{--gd-wide-content-scale:1.5;--gd-wide-sidebar-scale:1.2;}</style>
 <script src="../theme-init.js"></script>
 <meta name="gd-scale-to-fit" data-selectors="[&quot;table&quot;]" data-min-scale="0.5">
-<meta name="gd-logo-tooltip" content="<code>v0.1.1</code><br>Released 2026-11-12">
 <style>:root{--gd-nav-prefix-api:"API";--gd-nav-prefix-cli:"CLI";--gd-nav-prefix-mcp:"MCP";}</style>
 <link rel="canonical" href="https://shikokuchuo.net/pymizu/reference/PoolExecutor.html">
 <meta property="og:url" content="https://shikokuchuo.net/pymizu/reference/PoolExecutor.html">
@@ -169,14 +168,10 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
     <a class="nav-link active" href="../reference/index.html" aria-current="page"> 
 <span class="menu-text">Reference</span></a>
   </li>  
-  <li class="nav-item">
-    <a class="nav-link" href="../changelog.html"> 
-<span class="menu-text">Changelog</span></a>
-  </li>  
 </ul>
             <ul class="navbar-nav navbar-nav-scroll ms-auto">
   <li class="nav-item compact">
-    <a class="nav-link" href="https://github.com/shikokuchuo/pymizu"> <i class="bi bi-github" role="img">
+    <a class="nav-link" href="https://github.com/shikokuchuo/pymizu"> <i class="bi bi-github" role="img" aria-label="GitHub">
 </i> 
 <span class="menu-text"></span></a>
   </li>  
@@ -493,12 +488,15 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </header>
 
 
+<div id="pymizu.PoolExecutor">
+
+</div>
 <div class="doc-subject">
 <p>A <code>concurrent.futures.Executor</code> backed by a pymizu pool.</p>
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L76-L521" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L76-L519" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-class">
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">PoolExecutor</span>(</span>
@@ -536,7 +534,7 @@ When True, <a href="../reference/PoolExecutor.html#pymizu.PoolExecutor.shutdown"
 <section id="examples" class="level2 doc-examples">
 <h2 class="doc-examples anchored" data-anchor-id="examples">Examples</h2>
 <p>Use as a <code>concurrent.futures.Executor</code>:</p>
-<div id="89185060" class="cell" data-execution_count="1">
+<div id="5c23ca21" class="cell" data-execution_count="1">
 <div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.PoolExecutor.create(<span class="dv">2</span>) <span class="im">as</span> ex:</span>
@@ -559,23 +557,26 @@ When True, <a href="../reference/PoolExecutor.html#pymizu.PoolExecutor.shutdown"
 </thead>
 <tbody>
 <tr class="odd">
-<td><a href="#create" class="doc-function doc-label doc-label-method">create()</a></td>
+<td><a href="#pymizu.PoolExecutor.create" class="doc-function doc-label doc-label-method">create()</a></td>
 <td>Spawn an owned pool and wrap it.</td>
 </tr>
 <tr class="even">
-<td><a href="#map" class="doc-function doc-label doc-label-method">map()</a></td>
+<td><a href="#pymizu.PoolExecutor.map" class="doc-function doc-label doc-label-method">map()</a></td>
 <td>Return an iterator applying <code>fn</code> to every zipped input element.</td>
 </tr>
 <tr class="odd">
-<td><a href="#shutdown" class="doc-function doc-label doc-label-method">shutdown()</a></td>
+<td><a href="#pymizu.PoolExecutor.shutdown" class="doc-function doc-label doc-label-method">shutdown()</a></td>
 <td>Shut down the executor.</td>
 </tr>
 <tr class="even">
-<td><a href="#submit" class="doc-function doc-label doc-label-method">submit()</a></td>
+<td><a href="#pymizu.PoolExecutor.submit" class="doc-function doc-label doc-label-method">submit()</a></td>
 <td>Schedule <code>fn(*args, **kwargs)</code> on the pool.</td>
 </tr>
 </tbody>
 </table>
+<div id="pymizu.PoolExecutor.create">
+
+</div>
 <section id="create" class="level3">
 <h3 class="anchored" data-anchor-id="create"><span class="doc-object-name doc-function doc-label doc-label-method">create()</span></h3>
 <div class="doc-subject">
@@ -618,6 +619,9 @@ Forwarded to <a href="../reference/pymizu.Pool.create.html" class="gdls-link"><c
 
 </dd>
 </dl>
+</div>
+<div id="pymizu.PoolExecutor.map">
+
 </div>
 </section>
 </section>
@@ -676,6 +680,9 @@ discards that chunk’s earlier results, matching <code>ProcessPoolExecutor</cod
 </dd>
 </dl>
 </div>
+<div id="pymizu.PoolExecutor.shutdown">
+
+</div>
 </section>
 </section>
 <section id="shutdown" class="level3">
@@ -685,7 +692,7 @@ discards that chunk’s earlier results, matching <code>ProcessPoolExecutor</cod
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L384-L413" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L383-L412" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb6"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">shutdown</span>(</span>
@@ -708,6 +715,9 @@ Cancel the not-yet-started futures. Stops the pool only when <code>stop_pool</co
 </dd>
 </dl>
 </div>
+<div id="pymizu.PoolExecutor.submit">
+
+</div>
 </section>
 </section>
 <section id="submit" class="level3">
@@ -717,7 +727,7 @@ Cancel the not-yet-started futures. Stops the pool only when <code>stop_pool</co
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L284-L373" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L284-L372" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb7"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="fu">submit</span>(</span>
@@ -1209,6 +1219,7 @@ The internal failure that broke the executor (every outstanding future failed wi
 <script src="../copy-page.js"></script>
 <script src="../sidebar-wrap.js"></script>
 <script src="../sidebar-float.js"></script>
+<script src="../sticky-sidebars.js"></script>
 <script src="../sidebar-filter.js"></script>
 <script src="../dark-mode-toggle.js"></script>
 <script src="../back-to-top.js"></script>
@@ -1216,6 +1227,7 @@ The internal failure that broke the executor (every outstanding future failed wi
 <script src="../wide-layout.js"></script>
 <script src="../keyboard-nav.js"></script>
 <script src="../copy-code.js"></script>
+<script src="../heading-anchors.js"></script>
 <script src="../details.js"></script>
 <script src="../mermaid-renderer.js"></script>
 <script src="../tooltips.js"></script>

@@ -4,7 +4,7 @@ A `concurrent.futures.Executor` backed by a pymizu pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L76-L521)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L76-L519)
 
 ``` python
 PoolExecutor(
@@ -55,10 +55,10 @@ results
 
 | Name | Description |
 |----|----|
-| [create()](#create) | Spawn an owned pool and wrap it. |
-| [map()](#map) | Return an iterator applying `fn` to every zipped input element. |
-| [shutdown()](#shutdown) | Shut down the executor. |
-| [submit()](#submit) | Schedule `fn(*args, **kwargs)` on the pool. |
+| [create()](#pymizu.PoolExecutor.create) | Spawn an owned pool and wrap it. |
+| [map()](#pymizu.PoolExecutor.map) | Return an iterator applying `fn` to every zipped input element. |
+| [shutdown()](#pymizu.PoolExecutor.shutdown) | Shut down the executor. |
+| [submit()](#pymizu.PoolExecutor.submit) | Schedule `fn(*args, **kwargs)` on the pool. |
 
 ### create()
 
@@ -135,7 +135,7 @@ Shut down the executor.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L384-L413)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L383-L412)
 
 ``` python
 shutdown(
@@ -159,7 +159,7 @@ Schedule `fn(*args, **kwargs)` on the pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L284-L373)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L284-L372)
 
 ``` python
 submit(
