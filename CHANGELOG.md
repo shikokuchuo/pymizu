@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   completed chunk regions on Python workers.
 - `cancel()` on a collected map handle no longer disrupts a later run
   of the same prepared map.
+- An allocation failure during `PoolExecutor` submission no longer leaves
+  an unowned task running or a stale asynchronous waiter behind.
+- Rejecting a malformed incoming R data frame no longer leaks Python
+  references.
 
 ### Removed
 

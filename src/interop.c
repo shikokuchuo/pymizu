@@ -21,6 +21,9 @@
 #include <structmember.h>
 #include "pyshmframe.h"
 #include "pyframe.h"
+#ifdef MIZU_TEST_HOOKS
+#include "test_hooks.h"
+#endif
 
 static PyObject *MizuError;
 static PyObject *MizuDeclinedError;
@@ -783,13 +786,15 @@ PyObject *ixr_memoryview(const void *src, size_t n) {
 
 void conv_lgl_bool(uint8_t *dst, const void *ctx) {
   const i32_span *s = (const i32_span *) ctx;
-  for (uint64_t i = 0; i < s->n; i++) dst[i] = (uint8_t) (s->p[i] != 0);
+  for (uint64_t i = 0; i < s->n; i++)
+    dst[i] = (uint8_t) (mizu_py_i32_at(s->p, i) != 0);
 }
 
 void conv_days_i64(uint8_t *dst, const void *ctx) {
   const i32_span *s = (const i32_span *) ctx;
   for (uint64_t i = 0; i < s->n; i++) {
-    int64_t v = s->p[i] == MIZU_NA_INT32 ? INT64_MIN : (int64_t) s->p[i];
+    const int32_t x = mizu_py_i32_at(s->p, i);
+    const int64_t v = x == MIZU_NA_INT32 ? INT64_MIN : (int64_t) x;
     memcpy(dst + 8 * i, &v, 8);
   }
 }
@@ -797,10 +802,11 @@ void conv_days_i64(uint8_t *dst, const void *ctx) {
 static void conv_int_f64(uint8_t *dst, const void *ctx) {
   const i32_span *s = (const i32_span *) ctx;
   for (uint64_t i = 0; i < s->n; i++) {
-    if (s->p[i] == MIZU_NA_INT32) {
+    const int32_t x = mizu_py_i32_at(s->p, i);
+    if (x == MIZU_NA_INT32) {
       store_na_r(dst + 8 * i);
     } else {
-      double v = (double) s->p[i];
+      const double v = (double) x;
       memcpy(dst + 8 * i, &v, 8);
     }
   }
@@ -837,19 +843,19 @@ static PyObject *ixr_vec(int wire_type, const uint8_t *ptr, uint64_t count) {
   size_t n = (size_t) count;
   switch (wire_type) {
   case MIZU_TYPE_LGL: {
-    int na = span_has_na32((const int32_t *) ptr, n);
+    int na = span_has_na32((const uint8_t *) ptr, n);
     PyObject *np = mizu_py_numpy_module();
     if (np == NULL) return ixr_memoryview(ptr, n * 4);
     if (na) return ixr_vec_conv("int32", ptr, count, 4, NULL, NULL);
-    i32_span s = { (const int32_t *) ptr, count };
+    i32_span s = { (const uint8_t *) ptr, count };
     return ixr_vec_conv("bool", ptr, count, 1, conv_lgl_bool, &s);
   }
   case MIZU_TYPE_INT: {
-    int na = span_has_na32((const int32_t *) ptr, n);
+    int na = span_has_na32((const uint8_t *) ptr, n);
     if (!na) return ixr_vec_raw("int32", ptr, count, 4);
     PyObject *np = mizu_py_numpy_module();
     if (np == NULL) return ixr_memoryview(ptr, n * 4);
-    i32_span s = { (const int32_t *) ptr, count };
+    i32_span s = { (const uint8_t *) ptr, count };
     return ixr_vec_conv("float64", ptr, count, 8, conv_int_f64, &s);
   }
   case MIZU_TYPE_REAL:
@@ -859,9 +865,9 @@ static PyObject *ixr_vec(int wire_type, const uint8_t *ptr, uint64_t count) {
   case MIZU_TYPE_RAW:
     return ixr_vec_raw("uint8", ptr, count, 1);
   case MIZU_TYPE_INT64: {
-    const int64_t *p = (const int64_t *) ptr;
     uint64_t n_na = 0;
-    for (size_t i = 0; i < n; i++) n_na += p[i] == MIZU_NA_INT64;
+    for (size_t i = 0; i < n; i++)
+      n_na += mizu_py_i64_at(ptr, i) == MIZU_NA_INT64;
     if (n_na != 0 &&
         PyErr_WarnFormat(PyExc_RuntimeWarning, 1,
                          "pymizu: %llu int64 value(s) of -9223372036854775808 "
@@ -1033,13 +1039,13 @@ PyObject *ixr_masked_u64(const uint8_t *values, const uint8_t *valid,
 PyObject *ixr_masked_days(const uint8_t *values, const uint8_t *valid,
                           uint64_t n) {
   if (valid == NULL || masked_nulls(valid, n) == 0) {
-    i32_span s = { (const int32_t *) values, n };
+    i32_span s = { (const uint8_t *) values, n };
     return ixr_vec_conv("datetime64[D]", values, n, 8, conv_days_i64, &s);
   }
   /* masked lanes -> datetime64[D] NaT (the INT32_MIN payload) */
   uint8_t *buf = masked_buf(values, valid, n, 4, FCOL_DATE);
   if (buf == NULL) return NULL;
-  i32_span s = { (const int32_t *) buf, n };
+  i32_span s = { (const uint8_t *) buf, n };
   PyObject *out = ixr_vec_conv("datetime64[D]", buf, n, 8, conv_days_i64,
                                &s);
   free(buf);
@@ -1954,12 +1960,12 @@ fail:
 
 /* A factor's codes (1-based in the span) into 0-based i32 codes,
    MIZU_NA_INT32 for NA. Validated against nlev. */
-static int codes_read(const int32_t *src, uint64_t n, int64_t nlev,
+static int codes_read(const uint8_t *src, uint64_t n, int64_t nlev,
                       int32_t **out) {
   int32_t *codes = mizu_py_ix_alloc((uint64_t) n, 4);
   if (codes == NULL) return -1;
   for (uint64_t i = 0; i < n; i++) {
-    int32_t v = src[i];
+    const int32_t v = mizu_py_i32_at(src, i);
     if (v == MIZU_NA_INT32) {
       codes[i] = MIZU_NA_INT32;
     } else if (v < 1 || (int64_t) v > nlev) {
@@ -2116,17 +2122,16 @@ static PyObject *realv_to_datetime(const uint8_t *ptr, uint64_t n, int days) {
     Py_DECREF(arr);
     return NULL;
   }
-  const double *src = (const double *) ptr;
   int64_t *dst = (int64_t *) v.buf;
   int bad = 0;
   for (uint64_t i = 0; i < n; i++) {
+    const double x = mizu_py_f64_at(ptr, i);
     uint64_t bits;
-    memcpy(&bits, src + i, 8);
+    memcpy(&bits, &x, 8);
     if (is_na_r(bits)) {
       dst[i] = INT64_MIN;
       continue;
     }
-    double x = src[i];
     if (!isfinite(x) || (days && (trunc(x) != x || fabs(x) > 4.0e18)) ||
         (!days && fabs(x) > 9.0e12)) {
       bad = 1;
@@ -2163,17 +2168,16 @@ static PyObject *realv_to_timedelta(const uint8_t *ptr, uint64_t n,
     Py_DECREF(arr);
     return NULL;
   }
-  const double *src = (const double *) ptr;
   int64_t *dst = (int64_t *) v.buf;
   int bad = 0;
   for (uint64_t i = 0; i < n; i++) {
+    const double x = mizu_py_f64_at(ptr, i);
     uint64_t bits;
-    memcpy(&bits, src + i, 8);
+    memcpy(&bits, &x, 8);
     if (is_na_r(bits)) {
       dst[i] = INT64_MIN;
       continue;
     }
-    double x = src[i];
     if (!isfinite(x) || fabs(x) * unit_secs > 9.0e12) {
       bad = 1;
       break;
@@ -2213,16 +2217,16 @@ static double difftime_secs_of(const attr_ent *ents, int nent) {
 /* A dim attribute's (dims, nd) pair: AV_INT the length-1 form (stored to
    *one), AV_INTSPAN the span. 1 extracted, 0 a different form (the caller
    raises its path's message). */
-static int attr_dim(const attr_ent *dm, int32_t *one, const int32_t **dims,
+static int attr_dim(const attr_ent *dm, int32_t *one, const uint8_t **dims,
                     uint64_t *nd) {
   if (dm->kind == AV_INT) {
     *one = (int32_t) dm->val.v;
-    *dims = one;
+    *dims = (const uint8_t *) one;
     *nd = 1;
     return 1;
   }
   if (dm->kind == AV_INTSPAN) {
-    *dims = (const int32_t *) dm->val.ptr;
+    *dims = dm->val.ptr;
     *nd = dm->val.count;
     return 1;
   }
@@ -2234,23 +2238,23 @@ static int attr_dim(const attr_ent *dm, int32_t *one, const int32_t **dims,
    non-NULL) takes the per-axis extents. Returns a DIM_* verdict; the
    caller raises its path's message. */
 enum { DIM_OK, DIM_AXES, DIM_NEGATIVE, DIM_OVERFLOW, DIM_PRODUCT };
-static int dim_validate(const int32_t *dims, uint64_t nd, uint64_t count,
+static int dim_validate(const uint8_t *dims, uint64_t nd, uint64_t count,
                         Py_ssize_t *shape) {
   if (nd == 0 || nd > 32) return DIM_AXES;
   uint64_t prod = 1;
   for (uint64_t i = 0; i < nd; i++) {
-    if (dims[i] < 0) return DIM_NEGATIVE;
-    if (dims[i] != 0 && prod > UINT64_MAX / (uint64_t) dims[i])
-      return DIM_OVERFLOW;
-    prod *= (uint64_t) dims[i];
-    if (shape != NULL) shape[i] = (Py_ssize_t) dims[i];
+    const int32_t d = mizu_py_i32_at(dims, i);
+    if (d < 0) return DIM_NEGATIVE;
+    if (d != 0 && prod > UINT64_MAX / (uint64_t) d) return DIM_OVERFLOW;
+    prod *= (uint64_t) d;
+    if (shape != NULL) shape[i] = (Py_ssize_t) d;
   }
   return prod == count ? DIM_OK : DIM_PRODUCT;
 }
 
 /* The dim shape: the vector read per its tag's rule, reshaped F-order. */
 static PyObject *dim_to_ndarray(int wire_type, const uint8_t *ptr,
-                                uint64_t count, const int32_t *dims,
+                                uint64_t count, const uint8_t *dims,
                                 uint64_t nd) {
   if (nd == 1)   /* the documented shift: a length-1 dim is a plain vector */
     return ixr_vec(wire_type, ptr, count);
@@ -2287,11 +2291,11 @@ static PyObject *dim_to_ndarray(int wire_type, const uint8_t *ptr,
   }
   const char *dt;
   void (*conv)(uint8_t *, const void *) = NULL;
-  i32_span s = { (const int32_t *) ptr, count };
+  i32_span s = { (const uint8_t *) ptr, count };
   size_t elt;
   switch (wire_type) {
   case MIZU_TYPE_LGL:
-    if (span_has_na32((const int32_t *) ptr, count)) {
+    if (span_has_na32((const uint8_t *) ptr, count)) {
       dt = "int32";
       elt = 4;
     } else {
@@ -2301,7 +2305,7 @@ static PyObject *dim_to_ndarray(int wire_type, const uint8_t *ptr,
     }
     break;
   case MIZU_TYPE_INT:
-    if (span_has_na32((const int32_t *) ptr, count)) {
+    if (span_has_na32((const uint8_t *) ptr, count)) {
       dt = "float64";
       elt = 8;
       conv = conv_int_f64;
@@ -2387,8 +2391,8 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
     /* a standalone ordered factor surfaces like a plain one */
     int32_t one32 = one_i == INT64_MIN ? MIZU_NA_INT32 :
       (one_i > -2147483648LL && one_i <= 2147483647LL ? (int32_t) one_i : 0);
-    const int32_t *src = vit.kind == MIZU_IX_INT ? &one32 :
-      (const int32_t *) vptr;
+    const uint8_t *src = vit.kind == MIZU_IX_INT ?
+      (const uint8_t *) &one32 : vptr;
     int32_t *lev_off = NULL, *codes = NULL;
     uint8_t *lev_bytes = NULL;
     int64_t nlev = 0, blen = 0;
@@ -2401,7 +2405,7 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
   } else if (dm != NULL && nent == 1 && vit.kind == MIZU_IX_VEC &&
              (dm->kind == AV_INTSPAN || dm->kind == AV_INT)) {
     int32_t one;
-    const int32_t *dims;
+    const uint8_t *dims;
     uint64_t nd;
     (void) attr_dim(dm, &one, &dims, &nd);   /* the branch gated the form */
     if (nd == 0) {
@@ -2443,7 +2447,7 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
       goto attr_fail;
     }
     int32_t one;
-    const int32_t *dims;
+    const uint8_t *dims;
     uint64_t nd;
     (void) attr_dim(dm, &one, &dims, &nd);   /* the branch gated the form */
     if (nd == 0) {
@@ -2472,7 +2476,8 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
     for (Py_ssize_t i = 0; ok && i < ndim; i++) {
       PyObject *e = PyTuple_GET_ITEM(entries, i);
       if (e != Py_None &&
-          PyTuple_GET_SIZE(e) != (Py_ssize_t) dims[i])
+          PyTuple_GET_SIZE(e) !=
+            (Py_ssize_t) mizu_py_i32_at(dims, i))
         ok = 0;
     }
     if (!ok) {
@@ -2512,22 +2517,22 @@ attr_fail:
 
 /* A Date column's doubles to owned i32 days (MIZU_NA_INT32 null); a
    fractional or non-finite value is the informative decline. */
-static int fcol_date_fill(const double *src, uint64_t vn, fcol *c) {
+static int fcol_date_fill(const uint8_t *src, uint64_t vn, fcol *c) {
   int32_t *days = mizu_py_ix_alloc(vn, 4);
   if (days == NULL) return -1;
   for (uint64_t i = 0; i < vn; i++) {
+    const double x = mizu_py_f64_at(src, i);
     uint64_t bits;
-    memcpy(&bits, src + i, 8);
+    memcpy(&bits, &x, 8);
     if (is_na_r(bits)) {
       days[i] = MIZU_NA_INT32;
-    } else if (!isfinite(src[i]) || trunc(src[i]) != src[i] ||
-               fabs(src[i]) > 2.0e9) {
+    } else if (!isfinite(x) || trunc(x) != x || fabs(x) > 2.0e9) {
       free(days);
       PyErr_SetString(MizuError, "pymizu: no portable home for a "
                       "fractional Date");
       return -1;
     } else {
-      days[i] = (int32_t) src[i];
+      days[i] = (int32_t) x;
     }
   }
   c->kind = FCOL_DATE;
@@ -2540,22 +2545,23 @@ static int fcol_date_fill(const double *src, uint64_t vn, fcol *c) {
    scale the value's unit in seconds (1.0 for POSIXct). An R-sentinel NA
    is the null; a non-finite or out-of-range value the informative
    decline. */
-static int fcol_scaled_fill(const double *src, uint64_t vn, double scale,
+static int fcol_scaled_fill(const uint8_t *src, uint64_t vn, double scale,
                             int kind, const char *what, fcol *c) {
   int64_t *us = mizu_py_ix_alloc(vn, 8);
   if (us == NULL) return -1;
   for (uint64_t i = 0; i < vn; i++) {
+    const double x = mizu_py_f64_at(src, i);
     uint64_t bits;
-    memcpy(&bits, src + i, 8);
+    memcpy(&bits, &x, 8);
     if (is_na_r(bits)) {
       us[i] = INT64_MIN;
-    } else if (!isfinite(src[i]) || fabs(src[i]) * scale > 9.0e12) {
+    } else if (!isfinite(x) || fabs(x) * scale > 9.0e12) {
       free(us);
       PyErr_Format(MizuError, "pymizu: no portable home for this %s "
                    "value", what);
       return -1;
     } else {
-      us[i] = (int64_t) llround(src[i] * scale * 1e6);
+      us[i] = (int64_t) llround(x * scale * 1e6);
     }
   }
   c->kind = kind;
@@ -2567,7 +2573,7 @@ static int fcol_scaled_fill(const double *src, uint64_t vn, double scale,
 
 /* A POSIXct column's fill; the tzone name (empty when naive) is export
    metadata. */
-static int fcol_ts_fill(const double *src, uint64_t vn, const char *tz,
+static int fcol_ts_fill(const uint8_t *src, uint64_t vn, const char *tz,
                         size_t tz_len, fcol *c) {
   if (fcol_scaled_fill(src, vn, 1.0, FCOL_TS, "POSIXct", c) != 0)
     return -1;
@@ -2578,7 +2584,7 @@ static int fcol_ts_fill(const double *src, uint64_t vn, const char *tz,
 
 /* A difftime column's fill (in the dict's declared units, unit_secs the
    unit in seconds) — Arrow duration[us]. */
-static int fcol_difftime_fill(const double *src, uint64_t vn,
+static int fcol_difftime_fill(const uint8_t *src, uint64_t vn,
                               double unit_secs, fcol *c) {
   return fcol_scaled_fill(src, vn, unit_secs, FCOL_TD, "difftime", c);
 }
@@ -2696,8 +2702,8 @@ static int ixr_column(mizu_ix *cur, fcol *c) {
       int32_t one32 = one_i == INT64_MIN ? MIZU_NA_INT32 :
         (one_i > -2147483648LL && one_i <= 2147483647LL ?
          (int32_t) one_i : 0);
-      const int32_t *src = vit.kind == MIZU_IX_INT ? &one32 :
-        (const int32_t *) vptr;
+      const uint8_t *src = vit.kind == MIZU_IX_INT ?
+        (const uint8_t *) &one32 : vptr;
       int32_t *codes = NULL;
       if (levels_read(lv, &c->lev_off, &c->bytes, &c->nlev,
                       &c->bytes_len) == 0 &&
@@ -2710,9 +2716,9 @@ static int ixr_column(mizu_ix *cur, fcol *c) {
         rc = 0;
       }
     } else if (shape_date(cls, nent, vtype)) {
-      rc = fcol_date_fill((const double *) vptr, vn, c);
+      rc = fcol_date_fill(vptr, vn, c);
     } else if (shape_posixct(cls, tz, nent, vtype)) {
-      rc = fcol_ts_fill((const double *) vptr, vn,
+      rc = fcol_ts_fill(vptr, vn,
                         tz != NULL && tz->kind == AV_STR ?
                           (const char *) tz->val.ptr : "",
                         tz != NULL && tz->kind == AV_STR ?
@@ -2720,7 +2726,7 @@ static int ixr_column(mizu_ix *cur, fcol *c) {
     } else if (shape_difftime(cls, nent, vtype)) {
       const double us = difftime_secs_of(ents, nent);
       if (us != 0.0)
-        rc = fcol_difftime_fill((const double *) vptr, vn, us, c);
+        rc = fcol_difftime_fill(vptr, vn, us, c);
       else
         ixr_no_home(ents, nent, "an attributed frame column");
     } else {
@@ -2875,13 +2881,13 @@ static int frame_names_build(frame_cols *fc, const attr_ent *nm) {
    n == 1, or a strv / str. */
 static PyObject *frame_rownames_build(const attr_ent *rn, int64_t nrow) {
   if (rn->kind == AV_INTSPAN) {
-    const int32_t *v = (const int32_t *) rn->val.ptr;
+    const uint8_t *v = rn->val.ptr;
     uint64_t nr = rn->val.count;
-    if (nr == 2 && v[0] == MIZU_NA_INT32 &&
-        (v[1] == nrow || v[1] == -nrow))
+    if (nr == 2 && mizu_py_i32_at(v, 0) == MIZU_NA_INT32 &&
+        (mizu_py_i32_at(v, 1) == nrow || mizu_py_i32_at(v, 1) == -nrow))
       Py_RETURN_NONE;
     if (nr == (uint64_t) nrow && !span_has_na32(v, (size_t) nrow))
-      return ixr_vec_raw("int32", (const uint8_t *) v, (uint64_t) nrow, 4);
+      return ixr_vec_raw("int32", v, (uint64_t) nrow, 4);
     PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
                     "the row.names length is not the row count");
     return NULL;
@@ -3385,9 +3391,9 @@ static int tree_column_fill(const uint8_t *base, const mizu_mizl_entry *e,
       rc = 0;
     }
   } else if (shape_date(cls, nent, tag)) {
-    rc = fcol_date_fill((const double *) data, (uint64_t) e->length, c);
+    rc = fcol_date_fill(data, (uint64_t) e->length, c);
   } else if (shape_posixct(cls, tz, nent, tag)) {
-    rc = fcol_ts_fill((const double *) data, (uint64_t) e->length,
+    rc = fcol_ts_fill(data, (uint64_t) e->length,
                       tz != NULL && tz->kind == AV_STR ?
                         (const char *) tz->val.ptr : "",
                       tz != NULL && tz->kind == AV_STR ?
@@ -3411,7 +3417,7 @@ static int tree_column_fill(const uint8_t *base, const mizu_mizl_entry *e,
   } else if (shape_difftime(cls, nent, tag)) {
     const double us = difftime_secs_of(ents, nent);
     if (us != 0.0)
-      rc = fcol_difftime_fill((const double *) data, (uint64_t) e->length,
+      rc = fcol_difftime_fill(data, (uint64_t) e->length,
                               us, c);
     else
       ixr_no_home(ents, nent, "an attributed frame column");
@@ -3470,7 +3476,7 @@ static PyObject *tree_dim_view(PyObject *owner, PyObject *loan, int type,
                                const uint8_t *valid, int64_t nulls,
                                const attr_ent *dm) {
   int32_t one;
-  const int32_t *dims;
+  const uint8_t *dims;
   uint64_t nd;
   if (!attr_dim(dm, &one, &dims, &nd)) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
@@ -3514,7 +3520,8 @@ static PyObject *tree_dim_view(PyObject *owner, PyObject *loan, int type,
     return NULL;
   }
   for (uint64_t i = 0; i < nd; i++) {
-    PyObject *d = PyLong_FromSsize_t((Py_ssize_t) dims[i]);
+    PyObject *d = PyLong_FromSsize_t(
+      (Py_ssize_t) mizu_py_i32_at(dims, i));
     if (d == NULL) {
       Py_DECREF(shape);
       Py_DECREF(view);
@@ -3565,7 +3572,7 @@ PyObject *mizu_py_atomic_home(PyObject *owner, PyObject *loan, int type,
     uint8_t *lev_bytes = NULL;
     int64_t nlev = 0, blen = 0;
     if (levels_read(lv, &lev_off, &lev_bytes, &nlev, &blen) == 0 &&
-        codes_read((const int32_t *) data, (uint64_t) n, nlev,
+        codes_read(data, (uint64_t) n, nlev,
                    &codes) == 0)
       out = factor_to_list(codes, (uint64_t) n, lev_off, lev_bytes);
     free(lev_off);
@@ -3611,7 +3618,7 @@ PyObject *mizu_py_atomic_home(PyObject *owner, PyObject *loan, int type,
       goto home_fail;
     }
     int32_t one;
-    const int32_t *dims;
+    const uint8_t *dims;
     uint64_t nd;
     if (!attr_dim(dm, &one, &dims, &nd)) {
       PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
@@ -3637,7 +3644,8 @@ PyObject *mizu_py_atomic_home(PyObject *owner, PyObject *loan, int type,
     for (uint64_t i = 0; ok && i < nd; i++) {
       PyObject *e = PyTuple_GET_ITEM(entries, (Py_ssize_t) i);
       if (e != Py_None &&
-          PyTuple_GET_SIZE(e) != (Py_ssize_t) dims[i])
+          PyTuple_GET_SIZE(e) !=
+            (Py_ssize_t) mizu_py_i32_at(dims, i))
         ok = 0;
     }
     if (!ok) {
@@ -3835,14 +3843,23 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
                             const uint8_t *base, size_t size, int64_t n,
                             const attr_ent *nm, const attr_ent *rn,
                             PyObject *r_attrs, unsigned depth) {
+#ifdef MIZU_TEST_HOOKS
+  pymizu_test_r_attrs_observe(r_attrs);
+#endif
   if (n == 0 || n > (int64_t) (1u << 20)) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
                     "(a frame without columns)");
-    return NULL;
+    goto fail_early;
   }
   int ncols = (int) n;
+#ifdef MIZU_TEST_HOOKS
+  if (pymizu_test_alloc_fail("frame-cols")) goto fail_early;
+#endif
   frame_cols *fc = frame_cols_new(ncols, 0);
-  if (fc == NULL) return PyErr_NoMemory();
+  if (fc == NULL) {
+    (void) PyErr_NoMemory();
+    goto fail_early;
+  }
   int64_t nrow = -1;
   for (int i = 0; i < ncols; i++) {
     if (tree_column(base, size, i, &fc->cols[i], fc, depth) < 0) goto fail;
@@ -3873,11 +3890,54 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
   }
   self->r_attrs = r_attrs;
   return (PyObject *) self;
+fail_early:
+  Py_XDECREF(r_attrs);
+  return NULL;
 fail:
   Py_XDECREF(r_attrs);
   frame_cols_decref(fc);
   return NULL;
 }
+
+#ifdef MIZU_TEST_HOOKS
+/* Drive tree_frame's two returns before column access. The observer owns one
+   reference until its count is read; any remaining caller reference is then
+   cleaned up so the injector itself leaks nothing. */
+PyObject *pymizu_test_r_attrs_early(PyObject *Py_UNUSED(module), PyObject *arg) {
+  const long n = PyLong_AsLong(arg);
+  if (n == -1 && PyErr_Occurred()) return NULL;
+  if (n != 0 && n != 1) {
+    PyErr_SetString(PyExc_ValueError, "expected 0 (shape) or 1 (allocation)");
+    return NULL;
+  }
+  if (n == 1) pymizu_test_arm("frame-cols");
+  PyObject *stash = PyList_New(0);   /* non-immortal on every supported Python */
+  if (stash == NULL) return NULL;
+  pymizu_test_r_attrs_arm();
+  PyObject *out = tree_frame(NULL, Py_None, NULL, 0, n, NULL, NULL, stash, 0);
+  if (out != NULL) {
+    /* Success transferred the caller's reference to out; the observer owns
+       the only other one, so neither a second stash DECREF nor a dangling
+       observed reference survives this diagnostic path. */
+    Py_DECREF(out);
+    PyObject *ignored = pymizu_test_r_attrs_finish();
+    Py_XDECREF(ignored);
+    PyErr_SetString(PyExc_RuntimeError, "the injected early return did not fire");
+    return NULL;
+  }
+  PyErr_Clear();
+  PyObject *result = pymizu_test_r_attrs_finish();
+  if (result == NULL || !PyLong_Check(result)) {
+    Py_XDECREF(result);
+    Py_DECREF(stash);
+    PyErr_SetString(PyExc_RuntimeError, "r_attrs was not observed");
+    return NULL;
+  }
+  const long refs = PyLong_AsLong(result);
+  if (refs > 1) Py_DECREF(stash);
+  return result;
+}
+#endif
 
 /* The root and leaf dict's shape decision: no attributes a plain list,
    names only a dict, the data.frame shape a region-backed Frame (the
@@ -6755,8 +6815,15 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     w2.no_zc = 1;
     ixw_task(&w2, code_s, code_n, (int) kind, args, kwargs,
              MIZU_PY_IDENT_LANG(word), ident);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_short_rewrite(&w2.total);
+#endif
     if (w2.decline) {
       ixw_raise(&w2);
+      goto out;
+    }
+    if (w2.total != total) {
+      PyErr_SetString(MizuError, "pymizu: interop write mismatch");
       goto out;
     }
     /* the complete warn record is the rewrite walk's — the record walk's
