@@ -60,7 +60,8 @@ package). The governing design document is the ipc plan in the libmizu repo
 - `benchmarks/` — `mizu-bench.py` (report-only, asserts nothing; records
   live in `notes.md`: best-known table on top — swap only on a new best,
   dated per row — with the dated run log appended at the bottom),
-  `crosslang-map-bench.py` (the cross-language map comparison), and
+  `crosslang-map-bench.py` (the cross-language map comparison),
+  `crosslang-channel-bench.py` (the cross-language channel comparison), and
   `mizu-stdlib-bench.py` (stdlib comparison).
   Task callables live in `benchmarks/tasks.py` (same by-reference pickle
   reason as `tests/helpers.py`).
@@ -83,6 +84,9 @@ package). The governing design document is the ipc plan in the libmizu repo
 pip install .            # builds the extension (setuptools backend)
 pip install -e ".[dev]"  # editable + dev tools (pytest, ruff, pyrefly, ...)
 python -m pytest         # testpaths/addopts configured in pyproject.toml
+make test-hooks          # dedicated MIZU_TEST_HOOKS objects + injector tests
+make check-release-hooks # clean release rebuild + hook-symbol absence proof
+bash tools/test-sanitize.sh # Linux clang ASan/UBSan, all binding + core C
 ruff check python tests benchmarks          # lint (config in pyproject.toml)
 ruff format --check python tests benchmarks # format gate (CI enforces)
 pyrefly check            # typecheck (min-severity = "warn": warnings fail)
@@ -90,6 +94,12 @@ pyrefly check            # typecheck (min-severity = "warn": warnings fail)
 make help    # the self-documenting developer interface: install, test,
              # lint, check-format, type-check, check (pre-push gate),
              # build, docs, docs-preview, clean
+
+# Gated performance comparisons use the sibling core's paired driver:
+python3 ../libmizu/tools/paired_ab.py --baseline '<one-raw-measurement command>' \
+  --candidate '<one-raw-measurement command>' --pairs 30 --output benchmarks/raw/row.json
+# Both arms must be fresh release builds with identical compiler / LTO flags.
+# Record real candidate results and the raw JSON path in benchmarks/notes.md.
 
 great-docs build       # build the docs site (config docs/great-docs.yml)
 great-docs preview     # local preview server
@@ -116,7 +126,20 @@ capture results inside `with Pool.create(...)` blocks and echo after.
 
 `setup.py` holds the explicit `ext_modules` source list (`_pymizu.c` + the
 vendored core) and a `build_ext` override forcing clang-cl on Windows
-(setuptools' msvc backend resolves cl.exe itself and ignores CC).
+(setuptools' msvc backend resolves cl.exe itself and ignores CC). Its
+`MIZU_TEST_HOOKS` and sanitizer profiles use separate object directories, and
+builds always relink because every profile shares the final extension path;
+`test_hooks.c` and every injector call site / registration compile only into
+the hook objects. `make test-hooks` puts the in-place `python/` package on `PYTHONPATH` (the
+`.venv` install is non-editable) and covers the task wrapper / result
+allocation failures, the `r_attrs` observer and the real pool
+reservation rewrite. `Pool.dump()["tasks"][*]["waiter"]` is the stale-announce oracle.
+`make check-release-hooks` restores release objects and checks both API and
+symbol absence. `tools/test-sanitize.sh` builds every binding and vendored TU
+with clang ASan/UBSan and runs the full suite with spawned processes
+inheriting the runtime; CPython leak detection stays off. Set
+`PYMIZU_SAN_TEST_TARGET` for a focused canary (CI runs the full suite). Rebuild
+release before any benchmark.
 
 The version is tag-derived (`[tool.setuptools_scm]`, no hard-coded
 string): building from the repo needs git metadata (all CI checkouts use
@@ -705,8 +728,11 @@ the optional paths typecheck), an sdist leg (the sdist must carry the
 vendored C core and build standalone), and a build matrix — ubuntu
 3.11/3.14/3.15, macos 3.12/3.15, windows 3.13/3.15 — that installs, runs
 an import smoke, and measures coverage (codecov upload from ubuntu
-only). All checkouts use `fetch-depth: 0` so setuptools_scm sees the
-tags. Windows legs add
+only). A separate `c-coverage` leg builds the binding C sources with clang
+instrumentation and uploads an lcov report; `c-sanitizers` runs the full suite
+under clang ASan/UBSan with the deterministic hook objects. All checkouts use
+`fetch-depth: 0`
+so setuptools_scm sees the tags. Windows legs add
 the preinstalled LLVM to PATH for clang-cl. Linux legs run the
 cross-language R tests only when the `CROSSLANG_PAT` secret is set (mizu
 is a private repo; without it the steps skip and the tests probe-skip).

@@ -29,6 +29,9 @@ PyAPI_DATA(PyTypeObject) PyFunction_Type;
 #include "pymap.h"
 #include "pyinterop.h"
 #include "pyframe.h"     /* the Frame type and column block (FRAMEREF) */
+#ifdef MIZU_TEST_HOOKS
+#include "test_hooks.h"
+#endif
 
 #define MIZU_STR_(x) #x
 #define MIZU_STR(x) MIZU_STR_(x)
@@ -8110,25 +8113,37 @@ static PyObject *Pool_exec_submit(MizuPool *self, PyObject *const *args,
      re-validate before the announce */
   p = pool_get(self);
   if (p == NULL) return NULL;
-  if (mizu_pool_task_notify(p, &t, 1, 1) != MIZU_OK) return pool_raise(p);
-  const int tst = mizu_pool_task_state(p, &t);
+  /* Allocate before the announce: afterwards only the terminal probe and
+     infallible singleton stores remain. Without a wrapper, release the core
+     task explicitly; otherwise the wrapper's finalizer owns that release. */
+#ifdef MIZU_TEST_HOOKS
+  if (pymizu_test_alloc_fail("task-wrapper")) goto fail_task_wrap;
+#endif
   PyObject *task = (PyObject *) task_wrap(self, &t);
-  if (task == NULL) return NULL;
-  PyObject *terminal =
-    PyBool_FromLong(tst != MIZU_RS_PENDING && tst != MIZU_RS_RUNNING);
-  if (terminal == NULL) {
-    Py_DECREF(task);
-    return NULL;
-  }
+  if (task == NULL) goto fail_task_wrap;
+#ifdef MIZU_TEST_HOOKS
+  if (pymizu_test_alloc_fail("result-tuple")) goto fail_result_tuple;
+#endif
   PyObject *out = PyTuple_New(2);
-  if (out == NULL) {
+  if (out == NULL) goto fail_result_tuple;
+  if (mizu_pool_task_notify(p, &t, 1, 1) != MIZU_OK) {
+    Py_DECREF(out);
     Py_DECREF(task);
-    Py_DECREF(terminal);
-    return NULL;
+    return pool_raise(p);
   }
+  const int tst = mizu_pool_task_state(p, &t);
+  PyObject *terminal =
+    tst != MIZU_RS_PENDING && tst != MIZU_RS_RUNNING ? Py_True : Py_False;
+  Py_INCREF(terminal);
   PyTuple_SET_ITEM(out, 0, task);
   PyTuple_SET_ITEM(out, 1, terminal);
   return out;
+fail_result_tuple:
+  Py_DECREF(task);
+  return NULL;
+fail_task_wrap:
+  mizu_pool_task_release(p, &t);
+  return NULL;
 }
 
 PyDoc_STRVAR(pool_tasks_collect_terminal_doc,
@@ -10714,6 +10729,11 @@ static PyMethodDef pymizu_methods[] = {
   {"prune", (PyCFunction) pymizu_prune, METH_NOARGS, prune_doc},
   {"_tune_malloc", (PyCFunction) pymizu_tune_malloc, METH_NOARGS,
    tune_malloc_doc},
+#ifdef MIZU_TEST_HOOKS
+  {"_test_fail", pymizu_test_fail, METH_O, NULL},
+  {"_test_fail_hits", pymizu_test_fail_hits, METH_O, NULL},
+  {"_test_r_attrs_early", pymizu_test_r_attrs_early, METH_O, NULL},
+#endif
   {NULL, NULL, 0, NULL}
 };
 

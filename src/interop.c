@@ -21,6 +21,9 @@
 #include <structmember.h>
 #include "pyshmframe.h"
 #include "pyframe.h"
+#ifdef MIZU_TEST_HOOKS
+#include "test_hooks.h"
+#endif
 
 static PyObject *MizuError;
 static PyObject *MizuDeclinedError;
@@ -3835,14 +3838,23 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
                             const uint8_t *base, size_t size, int64_t n,
                             const attr_ent *nm, const attr_ent *rn,
                             PyObject *r_attrs, unsigned depth) {
+#ifdef MIZU_TEST_HOOKS
+  pymizu_test_r_attrs_observe(r_attrs);
+#endif
   if (n == 0 || n > (int64_t) (1u << 20)) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
                     "(a frame without columns)");
-    return NULL;
+    goto fail_early;
   }
   int ncols = (int) n;
+#ifdef MIZU_TEST_HOOKS
+  if (pymizu_test_alloc_fail("frame-cols")) goto fail_early;
+#endif
   frame_cols *fc = frame_cols_new(ncols, 0);
-  if (fc == NULL) return PyErr_NoMemory();
+  if (fc == NULL) {
+    (void) PyErr_NoMemory();
+    goto fail_early;
+  }
   int64_t nrow = -1;
   for (int i = 0; i < ncols; i++) {
     if (tree_column(base, size, i, &fc->cols[i], fc, depth) < 0) goto fail;
@@ -3873,11 +3885,54 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
   }
   self->r_attrs = r_attrs;
   return (PyObject *) self;
+fail_early:
+  Py_XDECREF(r_attrs);
+  return NULL;
 fail:
   Py_XDECREF(r_attrs);
   frame_cols_decref(fc);
   return NULL;
 }
+
+#ifdef MIZU_TEST_HOOKS
+/* Drive tree_frame's two returns before column access. The observer owns one
+   reference until its count is read; any remaining caller reference is then
+   cleaned up so the injector itself leaks nothing. */
+PyObject *pymizu_test_r_attrs_early(PyObject *Py_UNUSED(module), PyObject *arg) {
+  const long n = PyLong_AsLong(arg);
+  if (n == -1 && PyErr_Occurred()) return NULL;
+  if (n != 0 && n != 1) {
+    PyErr_SetString(PyExc_ValueError, "expected 0 (shape) or 1 (allocation)");
+    return NULL;
+  }
+  if (n == 1) pymizu_test_arm("frame-cols");
+  PyObject *stash = PyList_New(0);   /* non-immortal on every supported Python */
+  if (stash == NULL) return NULL;
+  pymizu_test_r_attrs_arm();
+  PyObject *out = tree_frame(NULL, Py_None, NULL, 0, n, NULL, NULL, stash, 0);
+  if (out != NULL) {
+    /* Success transferred the caller's reference to out; the observer owns
+       the only other one, so neither a second stash DECREF nor a dangling
+       observed reference survives this diagnostic path. */
+    Py_DECREF(out);
+    PyObject *ignored = pymizu_test_r_attrs_finish();
+    Py_XDECREF(ignored);
+    PyErr_SetString(PyExc_RuntimeError, "the injected early return did not fire");
+    return NULL;
+  }
+  PyErr_Clear();
+  PyObject *result = pymizu_test_r_attrs_finish();
+  if (result == NULL || !PyLong_Check(result)) {
+    Py_XDECREF(result);
+    Py_DECREF(stash);
+    PyErr_SetString(PyExc_RuntimeError, "r_attrs was not observed");
+    return NULL;
+  }
+  const long refs = PyLong_AsLong(result);
+  if (refs > 1) Py_DECREF(stash);
+  return result;
+}
+#endif
 
 /* The root and leaf dict's shape decision: no attributes a plain list,
    names only a dict, the data.frame shape a region-backed Frame (the
@@ -6755,8 +6810,15 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     w2.no_zc = 1;
     ixw_task(&w2, code_s, code_n, (int) kind, args, kwargs,
              MIZU_PY_IDENT_LANG(word), ident);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_short_rewrite(&w2.total);
+#endif
     if (w2.decline) {
       ixw_raise(&w2);
+      goto out;
+    }
+    if (w2.total != total) {
+      PyErr_SetString(MizuError, "pymizu: interop write mismatch");
       goto out;
     }
     /* the complete warn record is the rewrite walk's — the record walk's

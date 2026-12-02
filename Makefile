@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help install test lint check-format type-check check build docs \
-	docs-preview clean clean-build clean-pyc clean-test
+.PHONY: help install test test-hooks check-release-hooks lint check-format \
+	type-check check build docs docs-preview clean clean-build clean-pyc clean-test
 
 help: ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -14,6 +14,18 @@ test: ## pytest with coverage
 	coverage run -m pytest tests/
 	coverage combine
 	coverage report
+
+test-hooks: ## build and run the deterministic C fault injectors
+	PYMIZU_TEST_HOOKS=1 python setup.py build_ext --inplace --force
+	PYTHONPATH=python python -m pytest tests/test_fault_hooks.py
+
+check-release-hooks: ## rebuild release and prove all hook symbols are absent
+	python setup.py build_ext --inplace
+	PYTHONPATH=python python -c "from pymizu import _pymizu as m; assert not hasattr(m, '_test_fail')"
+	@so=$$(PYTHONPATH=python python -c "from pymizu import _pymizu as m; print(m.__file__)"); \
+	if nm "$$so" | grep 'pymizu_test_' >/dev/null; then \
+		echo "release object contains pymizu_test_* symbols" >&2; exit 1; \
+	fi
 
 lint: ## ruff format + ruff check --fix
 	ruff format python tests benchmarks
