@@ -14,6 +14,7 @@ profile gets its own object directory; release remains the default.
 """
 
 import glob
+import hashlib
 import os
 
 from setuptools import Extension, setup
@@ -38,13 +39,28 @@ def _find_on_path(exe):
 class build_ext_mizu(build_ext):
     def finalize_options(self):
         super().finalize_options()
+        self.profile_stamp_dir = self.build_temp
         self.build_temp = os.path.join(self.build_temp, PROFILE)
-        # Every profile writes the same final extension. Setuptools checks that
-        # file before the profile-specific objects, so a profile switch must
-        # not reuse another profile's shared object.
-        self.force = True
+
+    def _profile_stamp(self, ext):
+        output = os.path.abspath(self.get_ext_fullpath(ext.name))
+        key = hashlib.sha256(output.encode("utf-8")).hexdigest()
+        return os.path.join(self.profile_stamp_dir, f".pymizu-{key}-profile")
 
     def build_extensions(self):
+        stamps = [self._profile_stamp(ext) for ext in self.extensions]
+        # Profiles share the final extension, which setuptools would otherwise
+        # consider up to date without regard to the profile that produced it.
+        if not self.force:
+            for stamp in stamps:
+                try:
+                    with open(stamp, encoding="ascii") as f:
+                        previous = f.read()
+                except FileNotFoundError:
+                    previous = None
+                if previous != PROFILE + "\n":
+                    self.force = True
+                    break
         if os.name == "nt":
             if SANITIZE:
                 raise RuntimeError(
@@ -62,6 +78,10 @@ class build_ext_mizu(build_ext):
                 o for o in self.compiler.compile_options if o != "/GL"
             ]
         super().build_extensions()
+        for stamp in stamps:
+            os.makedirs(os.path.dirname(stamp), exist_ok=True)
+            with open(stamp, "w", encoding="ascii") as f:
+                f.write(PROFILE + "\n")
 
 
 core_sources = sorted(glob.glob("src/vendor/libmizu/*.c"))
