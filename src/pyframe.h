@@ -188,9 +188,29 @@ static inline int frame_name_pack(frame_cols *fc, int i, size_t *name_len,
   return FRAME_PACK_OK;
 }
 
-static inline int span_has_na32(const int32_t *p, size_t n) {
+/* Packed wire spans do not guarantee element alignment. */
+static inline int32_t mizu_py_i32_at(const uint8_t *p, uint64_t i) {
+  int32_t v;
+  memcpy(&v, p + 4 * i, 4);
+  return v;
+}
+
+static inline int64_t mizu_py_i64_at(const uint8_t *p, uint64_t i) {
+  int64_t v;
+  memcpy(&v, p + 8 * i, 8);
+  return v;
+}
+
+static inline double mizu_py_f64_at(const uint8_t *p, uint64_t i) {
+  double v;
+  memcpy(&v, p + 8 * i, 8);
+  return v;
+}
+
+static inline int span_has_na32(const void *src, size_t n) {
+  const uint8_t *p = (const uint8_t *) src;
   for (size_t i = 0; i < n; i++)
-    if (p[i] == MIZU_NA_INT32) return 1;
+    if (mizu_py_i32_at(p, i) == MIZU_NA_INT32) return 1;
   return 0;
 }
 
@@ -242,7 +262,7 @@ typedef struct {
                             same-language send, freed at dealloc */
 } MizuFrame;
 
-typedef struct { const int32_t *p; uint64_t n; } i32_span;
+typedef struct { const uint8_t *p; uint64_t n; } i32_span;
 
 // interop_frame.c's (the lifecycle and the export entry) ----------------------
 

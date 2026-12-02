@@ -26,6 +26,9 @@ if [[ ! -f $runtime ]]; then
   exit 2
 fi
 python "$root/setup.py" build_ext --inplace --force
+# Isolation tests replace PYTHONPATH in subprocesses; keep the instrumented
+# package importable there and in their spawned workers.
+python -m pip install -e "$root" --no-build-isolation
 
 export LD_PRELOAD="$runtime${LD_PRELOAD:+:$LD_PRELOAD}"
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1}

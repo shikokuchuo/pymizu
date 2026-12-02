@@ -314,9 +314,9 @@ static PyObject *fcol_to_obj(const fcol *c, PyObject *owner,
   case FCOL_LGL: {
     PyObject *np = mizu_py_numpy_module();
     if (np == NULL) return ixr_memoryview(c->values, (size_t) c->n * 4);
-    if (span_has_na32((const int32_t *) c->values, (size_t) c->n))
+    if (span_has_na32(c->values, (size_t) c->n))
       return ixr_vec_conv("int32", c->values, n, 4, NULL, NULL);
-    i32_span s = { (const int32_t *) c->values, n };
+    i32_span s = { c->values, n };
     return ixr_vec_conv("bool", c->values, n, 1, conv_lgl_bool, &s);
   }
   case FCOL_STR:
