@@ -276,7 +276,10 @@ def test_int64_exact_and_sentinel(rcheck):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         r_case(rcheck, "i64max", np.array([2**53, 2**63 - 1], dtype=np.uint64))
-    with pytest.warns(RuntimeWarning, match="beyond"):
+    with (
+        pytest.warns(UserWarning, match="to_arrow"),
+        pytest.warns(RuntimeWarning, match="beyond"),
+    ):
         r_case(rcheck, "i64na1", np.array([2**63], dtype=np.uint64))
 
 
@@ -308,7 +311,8 @@ def test_uint64_frame_columns_convert_with_a_warning():
     with pytest.warns(RuntimeWarning, match="beyond"):
         assert h.send(t2) is None
     got = p.recv(5)
-    assert got.to_dict()["a"][0] == -(2**63)
+    with pytest.warns(RuntimeWarning, match="NA_integer64_"):
+        assert got.to_dict()["a"][0] == -(2**63)
     # raised as an error it rolls back: the channel stages on
     with warnings.catch_warnings():
         warnings.simplefilter("error")

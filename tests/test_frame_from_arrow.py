@@ -118,7 +118,8 @@ def test_from_arrow_null_fidelity_readers():
 def test_from_arrow_pickle_preserves_nulls():
     f = pymizu.Frame.from_arrow(big_table())
     f2 = pickle.loads(pickle.dumps(f))
-    d = f2.to_dict()
+    with pytest.warns(RuntimeWarning, match="NA_integer64_"):
+        d = f2.to_dict()
     assert np.isnan(d["x"][0]) and d["x"][1] == 0.5
     assert np.isnan(d["i"][0]) and d["i"][1] == 1
     assert d["s"][0] is None and d["s"][1] == "s1"
@@ -202,7 +203,8 @@ def test_from_arrow_masked_columns_foreign_send():
         caps=7
     )  # MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL
     assert h.send(pymizu.Frame.from_arrow(t)) is None
-    d = p.recv(30).to_dict()
+    with pytest.warns(RuntimeWarning, match="NA_integer64_"):
+        d = p.recv(30).to_dict()
     h.destroy()
     p.destroy()
     assert np.isnan(d["x"][1]) and d["x"][0] == 1.5

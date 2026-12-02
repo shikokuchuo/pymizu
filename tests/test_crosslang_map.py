@@ -317,8 +317,11 @@ def test_map_spec_uint64_past_int64_max_warns(r_pool):
     # INT64_MAX warns at the write and the lane lands NA_integer64_ on
     # the R side, the sentinel riding back (its read warns again)
     a = np.array([2**63, 1], dtype=np.uint64)
-    with pytest.warns(RuntimeWarning, match="beyond"):
+    with pytest.warns(RuntimeWarning) as seen:
         out = r_pool.map(pymizu.call(source="x"), a).collect()
+    messages = [str(w.message) for w in seen]
+    assert any("beyond" in message for message in messages)
+    assert any("NA_integer64_" in message for message in messages)
     assert out[0] == -(2**63) and out[1] == 1
 
 
