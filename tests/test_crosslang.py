@@ -744,7 +744,7 @@ def test_py_peer_temporal_zero_copy(r_mizu):
         assert ch.recv(60).tolist() == [1, 1]
         d = np.arange(
             np.datetime64("2022-03-21"),
-            np.datetime64("2022-03-21") + 100000,
+            np.datetime64("2022-03-21") + np.timedelta64(100000, "D"),
             dtype="datetime64[D]",
         )
         assert ch.send(d) is None

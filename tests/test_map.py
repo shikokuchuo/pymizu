@@ -354,6 +354,8 @@ def test_map_fail_fast(pool):
     with pytest.raises(pymizu.TaskError):
         pool.map(fail_or_sleep, list(range(8)), args=(0, 5.0)).collect()
     assert time.monotonic() - start < 5.0
+    # collection returns while a peer is inside its slow element; wait it out
+    assert pool.stop(timeout=10) is True
 
 
 def test_map_timeout(pool):

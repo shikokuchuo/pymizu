@@ -98,7 +98,13 @@ def test_golden_corpus():
             assert ixn.ix_same(got, home), cid
         elif kind == "rt":
             home = ixn.parse(value)
-            assert ixn.ix_same(got, home), cid
+            if cid == "frame-3col":
+                # its int64 NA warns when the comparison calls to_dict()
+                with pytest.warns(RuntimeWarning, match="NA_integer64_"):
+                    same = ixn.ix_same(got, home)
+            else:
+                same = ixn.ix_same(got, home)
+            assert same, cid
             if isinstance(home, ixn.ExpectedError):
                 assert (
                     _pymizu._write_err(
@@ -316,7 +322,8 @@ def test_cvt_warning_raises_after_the_spilled_write():
         warnings.simplefilter("always")
         assert h.send(a) is None
     assert any(w.category is RuntimeWarning for w in seen)
-    got = p.recv(5)
+    with pytest.warns(RuntimeWarning, match="NA_integer64_"):
+        got = p.recv(5)
     assert isinstance(got, np.ndarray) and (got == -(2**63)).all()
     p.destroy()
     h.destroy()
@@ -435,10 +442,13 @@ def test_nested_uint64_converts_with_a_warning():
     )
     assert got["a"].dtype == np.int64
     assert np.array_equal(got["a"], [1, 2])
-    with pytest.warns(RuntimeWarning, match="beyond"):
+    with pytest.warns(RuntimeWarning) as seen:
         got = _read(
             _pymizu._write_stream([np.array([2**63], dtype=np.uint64)])
         )
+    messages = [str(w.message) for w in seen]
+    assert any("beyond" in message for message in messages)
+    assert any("NA_integer64_" in message for message in messages)
     assert got[0][0] == -(2**63)
 
 
@@ -981,7 +991,8 @@ def test_pandas_frame_foreign():
     )
     h.send(df)
     f = p.recv(5)
-    d = f.to_dict()
+    with pytest.warns(RuntimeWarning, match="NA_integer64_"):
+        d = f.to_dict()
     assert d["s"] == ["a", "b"]
     assert d["o"] == ["x", None]
     assert d["i"].tolist() == [1, -9223372036854775808]
