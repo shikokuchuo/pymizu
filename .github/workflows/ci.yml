@@ -50,7 +50,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install test and build dependencies
-        run: pip install pytest numpy pyarrow polars pandas duckdb cloudpickle setuptools setuptools_scm
+        run: pip install . pytest numpy pyarrow polars pandas duckdb cloudpickle setuptools setuptools_scm
       - name: Test debug assertions and fault hooks
         run: make test-debug-hooks
 

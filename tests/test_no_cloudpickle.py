@@ -16,7 +16,11 @@ def _run_without_cloudpickle(tmp_path, script):
     (tmp_path / "cloudpickle.py").write_text(
         'raise ImportError("cloudpickle blocked by test")\n'
     )
-    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    env = dict(os.environ)
+    prev = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        str(tmp_path) if not prev else str(tmp_path) + os.pathsep + prev
+    )
     res = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script)],
         env=env,
