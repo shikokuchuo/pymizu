@@ -20,7 +20,7 @@ pymizu is built on [libmizu](https://github.com/shikokuchuo/libmizu), a C librar
 
 > **Lifecycle: experimental.** The API is not yet stable and we may make changes in response to feedback.
 
-### Installation
+## Installation
 
 ``` sh
 pip install pymizu
@@ -28,7 +28,7 @@ pip install pymizu
 
 Requires Python 3.11 or later on a 64-bit platform. See [Installation](user-guide/installation.md) for platform notes, optional extras, and deployment on Linux.
 
-### Quickstart
+## Quickstart
 
 ``` python
 import pymizu
@@ -42,7 +42,7 @@ result
 
     65536
 
-### Benchmarks
+## Benchmarks
 
 Communication overhead against the stdlib `concurrent.futures` pools (Apple M4 Pro, from `benchmarks/mizu-stdlib-bench.py`).
 
@@ -66,7 +66,7 @@ Against `ThreadPoolExecutor` (tasks share one process, so the GIL caps CPU-bound
 
 See [Benchmarks](user-guide/benchmarks.md) for how pymizu compares with other frameworks, and for the benchmark scripts.
 
-### `concurrent.futures` and asyncio
+## `concurrent.futures` and asyncio
 
 [PoolExecutor](./reference/PoolExecutor.md#pymizu.PoolExecutor) adapts a pool to the stdlib `concurrent.futures.Executor` interface, so code written against `ProcessPoolExecutor` drops in, and `submit` returns real `Future` objects:
 
@@ -94,7 +94,7 @@ result
 
 See [Task pools](user-guide/pools.md) for async collection, executor interop, and cancellation.
 
-### Parallel map
+## Parallel map
 
 `Pool.map(fn, x)` maps `fn` over `x` on the pool and returns a [Map](./reference/Map.md#pymizu.Map) handle immediately. The function and data cross into shared memory once. Workers divide the elements among themselves, claiming ranges from a shared cursor. `handle.collect()` returns the results in order, or `await handle` in asyncio code.
 
@@ -111,7 +111,7 @@ result
 
 See [Parallel map](user-guide/map.md).
 
-### R interop
+## R interop
 
 Pool workers can be R processes that run the [mizu](https://github.com/shikokuchuo/mizu) package, the R binding of the same core. [pymizu.r_launcher()](./reference/r_launcher.md#pymizu.r_launcher) spawns them and [pymizu.call()](./reference/call.md#pymizu.call) specifies the task. Here, R's built-in `mtcars` is summarized in R and read back into polars:
 
@@ -132,7 +132,7 @@ with pymizu.Pool.create(4, launcher=pymizu.r_launcher()) as pool:
 
 The mizu README shows the reverse direction: an R host that drives Python workers with `mizu_py_launcher()`. See [R interop](user-guide/interop.md).
 
-### Where next
+## Where next
 
 - [Benchmarks](user-guide/benchmarks.md) -- overhead against the stdlib pools, and how pymizu compares with other frameworks.
 - [Channels](user-guide/channels.md) -- sending and receiving, batch operations, and what crosses a channel.
