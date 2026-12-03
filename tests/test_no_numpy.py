@@ -403,6 +403,12 @@ def test_interop_without_numpy(tmp_path):
         v = read("realv")
         assert isinstance(v, memoryview)
         assert list(v.cast("d")) == [1.5, -2.5, 0.0]
+        v = read("lglv")
+        assert list(v.cast("i")) == [1, 0, 1]
+        v = read("lglv-na")
+        assert list(v.cast("i")) == [1, -2147483648, 0]
+        v = read("intv")
+        assert list(v.cast("i")) == [1, 2, 3]
         v = read("py-intv-na")
         assert list(v.cast("i")) == [1, -2147483648, -3]
 

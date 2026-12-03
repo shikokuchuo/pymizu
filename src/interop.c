@@ -843,18 +843,18 @@ static PyObject *ixr_vec(int wire_type, const uint8_t *ptr, uint64_t count) {
   size_t n = (size_t) count;
   switch (wire_type) {
   case MIZU_TYPE_LGL: {
-    int na = span_has_na32((const uint8_t *) ptr, n);
     PyObject *np = mizu_py_numpy_module();
     if (np == NULL) return ixr_memoryview(ptr, n * 4);
+    int na = span_has_na32(ptr, n);
     if (na) return ixr_vec_conv("int32", ptr, count, 4, NULL, NULL);
     i32_span s = { (const uint8_t *) ptr, count };
     return ixr_vec_conv("bool", ptr, count, 1, conv_lgl_bool, &s);
   }
   case MIZU_TYPE_INT: {
-    int na = span_has_na32((const uint8_t *) ptr, n);
-    if (!na) return ixr_vec_raw("int32", ptr, count, 4);
     PyObject *np = mizu_py_numpy_module();
     if (np == NULL) return ixr_memoryview(ptr, n * 4);
+    if (!span_has_na32(ptr, n))
+      return ixr_vec_conv("int32", ptr, count, 4, NULL, NULL);
     i32_span s = { (const uint8_t *) ptr, count };
     return ixr_vec_conv("float64", ptr, count, 8, conv_int_f64, &s);
   }

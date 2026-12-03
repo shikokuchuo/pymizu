@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   map needs it.
 - Faster `Pool.submit_batch()` for short batches on an idle pool: a batch
   now wakes at most one idle worker per task, not every idle worker.
+- Faster already-terminal `Pool.collect_any_async()`,
+  `Pool.collect_all_async()`, and asynchronous map collection.
+- Faster reads of R logical and integer vectors when numpy is unavailable.
 
 ### Fixed
 

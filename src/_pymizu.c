@@ -9429,14 +9429,27 @@ static PyObject *Pool_task_notify(MizuPool *self, PyObject *args) {
 }
 
 PyDoc_STRVAR(pool_tasks_enroll_doc,
-"_tasks_enroll(tasks) -> None\n\n\
+"_tasks_enroll(tasks, any=False) -> bool\n\n\
 The asyncio enrollment (pymizu._aio), fused: flag every task's\n\
 async-consumer marker and announce NOTIFY on its slot, all-or-nothing —\n\
 a task with a pending async consumer raises with nothing flagged or\n\
-announced. Announce before arming the submitter word, then re-check.");
+announced. After the announce fence, return whether any (any=true) or all\n\
+tasks are terminal, reusing the enrollment's task array without allocating.");
 
-static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *arg) {
-  PyObject *seq = PySequence_Fast(arg, "pymizu: expected a task sequence");
+static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *const *args,
+                                   Py_ssize_t nargs) {
+  if (nargs < 1 || nargs > 2) {
+    PyErr_Format(PyExc_TypeError,
+                 "_tasks_enroll() takes 1 or 2 arguments (%zd given)", nargs);
+    return NULL;
+  }
+  int any = 0;
+  if (nargs == 2) {
+    any = PyObject_IsTrue(args[1]);
+    if (any < 0) return NULL;
+  }
+  PyObject *seq =
+    PySequence_Fast(args[0], "pymizu: expected a task sequence");
   if (seq == NULL) return NULL;
   MizuTaskArray tasks;
   MizuPool *pool = tasks_get(self, seq, &tasks, 1);
@@ -9455,9 +9468,15 @@ static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *arg) {
     Py_DECREF(seq);
     return pool_raise(self->core);
   }
+  int ready = any == 0;
+  for (size_t i = 0; i < tasks.n; i++) {
+    const int tst = mizu_pool_task_state(self->core, &tasks.ts[i]);
+    const int terminal = tst != MIZU_RS_PENDING && tst != MIZU_RS_RUNNING;
+    ready = any ? ready || terminal : ready && terminal;
+  }
   tasks_dispose(&tasks);
   Py_DECREF(seq);
-  Py_RETURN_NONE;
+  return PyBool_FromLong(ready);
 }
 
 PyDoc_STRVAR(pool_tasks_release_doc,
@@ -9613,8 +9632,8 @@ static PyMethodDef Pool_methods[] = {
    pool_notify_disarm_doc},
   {"_task_notify", (PyCFunction) Pool_task_notify, METH_VARARGS,
    pool_task_notify_doc},
-  {"_tasks_enroll", (PyCFunction) Pool_tasks_enroll, METH_O,
-   pool_tasks_enroll_doc},
+  {"_tasks_enroll", (PyCFunction)(void (*)(void)) Pool_tasks_enroll,
+   METH_FASTCALL, pool_tasks_enroll_doc},
   {"_tasks_release", (PyCFunction) Pool_tasks_release, METH_O,
    pool_tasks_release_doc},
   {"_tasks_terminal_set", (PyCFunction) Pool_tasks_terminal_set, METH_O,
