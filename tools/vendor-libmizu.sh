@@ -93,7 +93,7 @@ if grep -rnE 'sora|SORA|mori_|MORI_|MORH|MORS[^E]|MORL|rei_|REI_|\brei\b|0x52454
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256=(sha256sum)
+  sha256=(sha256sum --text)
 else
   sha256=(shasum -a 256)
 fi
