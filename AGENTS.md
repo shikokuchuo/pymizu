@@ -86,8 +86,10 @@ pip install -e ".[dev]"  # editable + dev tools (pytest, ruff, pyrefly, ...)
 python -m pytest         # testpaths/addopts configured in pyproject.toml
 python -O -m pytest tests/test_aio.py::test_channel_spin_arm_errors -q # optimized rollback regression
 make test-hooks          # dedicated MIZU_TEST_HOOKS objects + injector tests
-make check-release-hooks # clean release rebuild + hook-symbol absence proof
-bash tools/test-sanitize.sh # Linux clang ASan/UBSan, all binding + core C
+make test-debug-hooks    # combined MIZU_DEBUG + hooks build + full suite
+make check-release-hooks # forced release rebuild + hook/debug absence proof
+make verify-vendor       # verify every vendored source and fixture digest
+bash tools/test-sanitize.sh # Linux debug+hooks clang ASan/UBSan, all C
 ruff check python tests benchmarks          # lint (config in pyproject.toml)
 ruff format --check python tests benchmarks # format gate (CI enforces)
 pyrefly check            # typecheck (min-severity = "warn": warnings fail)
@@ -128,20 +130,28 @@ capture results inside `with Pool.create(...)` blocks and echo after.
 
 `setup.py` holds the explicit `ext_modules` source list (`_pymizu.c` + the
 vendored core) and a `build_ext` override forcing clang-cl on Windows
-(setuptools' msvc backend resolves cl.exe itself and ignores CC). Its
-`MIZU_TEST_HOOKS` and sanitizer profiles use separate object directories, and
-builds always relink because every profile shares the final extension path;
-`test_hooks.c` and every injector call site / registration compile only into
-the hook objects. `make test-hooks` puts the in-place `python/` package on `PYTHONPATH` (the
-`.venv` install is non-editable) and covers the task wrapper / result
-allocation failures, the `r_attrs` observer and the real pool
-reservation rewrite. `Pool.dump()["tasks"][*]["waiter"]` is the stale-announce oracle.
-`make check-release-hooks` restores release objects and checks both API and
-symbol absence. `tools/test-sanitize.sh` builds every binding and vendored TU
-with clang ASan/UBSan and runs the full suite with spawned processes
-inheriting the runtime; CPython leak detection stays off. Set
-`PYMIZU_SAN_TEST_TARGET` for a focused canary (CI runs the full suite). Rebuild
-release before any benchmark.
+(setuptools' msvc backend resolves cl.exe itself and ignores CC). Release,
+`PYMIZU_DEBUG=1`, `PYMIZU_TEST_HOOKS=1`, and sanitizer profiles compose and
+use separate object directories; a profile stamp forces relinking when the
+shared final extension changes profile. Controlled Linux profiles all define
+`_GNU_SOURCE`; clang-cl release defines `NDEBUG`. `PYMIZU_ASSERT` lives in
+`src/pymizu_assert.h`: under `MIZU_DEBUG` it aborts with file and line, and
+otherwise its expression is not evaluated. Use it instead of ordinary C
+`assert` in binding sources. `test_hooks.c` and every injector call site /
+registration compile only into hook objects. `make test-hooks` puts the
+in-place `python/` package on `PYTHONPATH` (the `.venv` install is
+non-editable) and covers the task wrapper / result allocation failures, the
+`r_attrs` observer, the real pool reservation rewrite, and release assertion
+no-evaluation. `make test-debug-hooks` runs the full suite against combined
+debug + hook objects, including the aborting assertion probe.
+`Pool.dump()["tasks"][*]["waiter"]` is the stale-announce oracle.
+`make check-release-hooks` forces release restoration and rejects every
+injector, stop-hook, test-only Arrow, and debug assertion symbol while
+requiring production `mizu_arrow_write`. `tools/test-sanitize.sh` builds every
+binding and vendored TU with debug assertions, hooks, and clang ASan/UBSan,
+then runs the full suite with spawned processes inheriting the runtime;
+CPython leak detection stays off. Set `PYMIZU_SAN_TEST_TARGET` for a focused
+canary (CI runs the full suite). Rebuild release before any benchmark.
 
 The version is tag-derived (`[tool.setuptools_scm]`, no hard-coded
 string): building from the repo needs git metadata (all CI checkouts use
@@ -172,12 +182,17 @@ tree is format-clean under the pinned version (keep it that way: run
 ## Vendoring
 
 `tools/vendor-libmizu.sh` (pin in the script) flattens libmizu's `mizu.h`,
-`mizu_ext.h`, `internal.h`, and all core TUs except `bytes.c` (upstream's C
-reference binding, which this binding replaces) and `ext.c` (the exported
+`mizu_ext.h`, `internal.h`, `mizu_attr.h`, and all core TUs except `bytes.c`
+(upstream's C reference binding, which this binding replaces) and `ext.c` (the exported
 FFI half of `mizu_ext.h` — TUs inline their own copies from the header) —
 nothing references either's symbols — into `src/vendor/libmizu/`,
 with a VENDOR shasum record and a self-grep gate for stray sora/mori
-remnants. The pin tracks the R package's pin. The package's own TUs
+remnants. The manifest covers every copied source, header, and interop
+fixture. `tools/verify_vendor.py` verifies it without regenerating, resolves
+paths from its recorded repository base regardless of CWD, and rejects
+modified, missing, and unrecorded generated files. A dirty local re-vendor
+requires explicit opt-in and records a content-sensitive `-dirty-<digest>`
+commit pin. The pin tracks the R package's pin. The package's own TUs
 (`_pymizu.c`, `map.c`) compile against `mizu_ext.h` (the binding-author
 tier: version-pinned per libmizu minor release, may change without
 deprecation), never `internal.h` — only vendored core TUs include it.
@@ -727,13 +742,15 @@ finalizer — short-circuits to the released-pool answer instead).
 
 `.github/workflows/ci.yml`: a lint leg (ruff check + `ruff format
 --check` + pyrefly, with numpy/cloudpickle/pyarrow/polars installed so
-the optional paths typecheck), an sdist leg (the sdist must carry the
-vendored C core and build standalone), and a build matrix — ubuntu
-3.11/3.14/3.15, macos 3.12/3.15, windows 3.13/3.15 — that installs, runs
+the optional paths typecheck), a standalone vendor-integrity leg needing no
+sibling checkout, a combined debug + hooks full-suite leg, an sdist leg (the
+sdist must carry the vendored C core and build standalone), and a build matrix
+— ubuntu 3.11/3.14/3.15, macos 3.12/3.15, windows 3.13/3.15 — that installs, runs
 an import smoke, and measures coverage (codecov upload from ubuntu
 only). A separate `c-coverage` leg builds the binding C sources with clang
 instrumentation and uploads an lcov report; `c-sanitizers` runs the full suite
-under clang ASan/UBSan with the deterministic hook objects. All checkouts use
+under clang ASan/UBSan with debug assertions and deterministic hook objects.
+All checkouts use
 `fetch-depth: 0`
 so setuptools_scm sees the tags. Windows legs add
 the preinstalled LLVM to PATH for clang-cl. Linux legs run the

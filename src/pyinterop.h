@@ -11,6 +11,28 @@
 
 #include "mizu.h"
 #include "mizu_ext.h"
+#include "pymizu_assert.h"
+
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__)
+MIZU_STATIC_ASSERT(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+                   "pymizu wire codecs require little-endian byte order");
+#elif defined(_MSC_VER)
+#  if !defined(_M_X64) && !defined(_M_IX86) && !defined(_M_ARM64) && \
+      !defined(_M_ARM)
+#    error "pymizu supports only little-endian MSVC targets"
+#  endif
+#else
+#  error "pymizu requires a compiler with known byte-order macros"
+#endif
+
+#define PYMIZU_IX_HEADER_SIZE ((size_t) 2)
+#define PYMIZU_IX_TAG_SIZE ((size_t) 1)
+#define PYMIZU_IX_ATTR_TAG_SIZE PYMIZU_IX_TAG_SIZE
+#define PYMIZU_IX_VECTOR_HEADER_SIZE MIZU_IX_TAG8_SIZE
+MIZU_STATIC_ASSERT(PYMIZU_IX_HEADER_SIZE == 2 &&
+                   PYMIZU_IX_ATTR_TAG_SIZE == 1 &&
+                   1 + sizeof(uint64_t) == 9,
+                   "IX headers keep their wire sizes");
 
 /* The attr vocabulary single-sources through the core's MIZU_IX_ATTR_* /
    MIZU_IX_CLASS_* / MIZU_IX_UNIT_* macros (the byte-shape helper

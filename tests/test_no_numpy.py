@@ -17,7 +17,11 @@ def _run_without_numpy(tmp_path, script):
     (tmp_path / "numpy.py").write_text(
         'raise ImportError("numpy blocked by test")\n'
     )
-    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    env = dict(os.environ)
+    prev = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        str(tmp_path) if not prev else str(tmp_path) + os.pathsep + prev
+    )
     res = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script)],
         env=env,
@@ -33,7 +37,11 @@ def _run_with_numpy_stub(tmp_path, stub, script):
     # a partial numpy: the shim is a stub module carrying only selected
     # attributes, so pymizu's lazy lookups take their missing-attr arms
     (tmp_path / "numpy.py").write_text(textwrap.dedent(stub))
-    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    env = dict(os.environ)
+    prev = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        str(tmp_path) if not prev else str(tmp_path) + os.pathsep + prev
+    )
     res = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script)],
         env=env,
@@ -190,7 +198,10 @@ def test_map_complex_declines_without_numpy(tmp_path):
 
         def numpy_child_launcher(token):
             # the child keeps numpy: only this process is shimmed
-            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.pathsep.join(
+                os.environ.get("PYTHONPATH", "").split(os.pathsep)[1:]
+            )
             return subprocess.Popen(
                 [sys.executable, "-m", "pymizu.child", token],
                 env=env,
@@ -354,7 +365,10 @@ def test_map_result_numpy_leaf_without_numpy(tmp_path):
 
         def numpy_worker_launcher(token, slot):
             # the workers keep numpy: only this process is shimmed
-            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.pathsep.join(
+                os.environ.get("PYTHONPATH", "").split(os.pathsep)[1:]
+            )
             return subprocess.Popen(
                 [sys.executable, "-m", "pymizu.worker", token, str(slot)],
                 env=env,
@@ -403,6 +417,12 @@ def test_interop_without_numpy(tmp_path):
         v = read("realv")
         assert isinstance(v, memoryview)
         assert list(v.cast("d")) == [1.5, -2.5, 0.0]
+        v = read("lglv")
+        assert list(v.cast("i")) == [1, 0, 1]
+        v = read("lglv-na")
+        assert list(v.cast("i")) == [1, -2147483648, 0]
+        v = read("intv")
+        assert list(v.cast("i")) == [1, 2, 3]
         v = read("py-intv-na")
         assert list(v.cast("i")) == [1, -2147483648, -3]
 

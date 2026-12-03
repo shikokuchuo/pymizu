@@ -907,6 +907,37 @@ def test_tasks_enroll_stale_task_rolls_back():
         pool.stop()
 
 
+def test_tasks_enroll_reports_readiness():
+    h = _pymizu._pool_new(1, 1, 64, 64, 64, 512)
+    wk = _pymizu._pool_worker_join(h.token, 0)
+    th = None
+    try:
+        pool = pymizu.Pool._wrap(h)
+        tasks = [pool.submit(square, i) for i in range(17)]
+        assert pool._h._tasks_enroll(tasks) is False
+        pool._h._tasks_release(tasks)
+        assert pool._h._tasks_enroll(tasks, True) is False
+        pool._h._tasks_release(tasks)
+
+        th = threading.Thread(target=wk.run, daemon=True)
+        th.start()
+        deadline = time.monotonic() + 5
+        while any(t.state in ("pending", "running") for t in tasks):
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert pool._h._tasks_enroll(tasks) is True
+        pool._h._tasks_release(tasks)
+        assert pool._h._tasks_enroll(tasks, True) is True
+        pool._h._tasks_release(tasks)
+        assert pool.collect_all(tasks, timeout=5) == [i * i for i in range(17)]
+    finally:
+        h.destroy()
+        if th is not None:
+            th.join(timeout=5)
+            assert not th.is_alive()
+        wk.destroy()
+
+
 def test_pool_destroy_settles():
     p = pymizu.Pool.create(1)
 
@@ -1162,6 +1193,38 @@ def test_terminal_settle_needs_no_arm(pool):
     asyncio.run(main())
 
 
+def test_terminal_collection_settle_needs_no_arm(pool):
+    from pymizu import _aio
+
+    real_h = pool._h
+
+    class Rec:
+        arm_calls = 0
+
+        def _notify_arm(self, loop, cb):
+            self.arm_calls += 1
+            return real_h._notify_arm(loop, cb)
+
+        def __getattr__(self, name):
+            return getattr(real_h, name)
+
+    async def main():
+        rec = Rec()
+        pool._h._aio = _aio._PoolState(rec)
+        tasks = [pool.submit(square, i) for i in range(17)]
+        deadline = time.monotonic() + 5
+        while not all(pool._h._tasks_terminal(tasks)):
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        fut = pool.collect_all_async(tasks)
+        assert fut.done()
+        assert fut.result() == [i * i for i in range(17)]
+        assert rec.arm_calls == 0
+        assert not pool._h._aio.armed
+
+    asyncio.run(main())
+
+
 def test_arm_survives_settle_and_detach(pool):
     # the sticky arm: a settled waiter leaves it standing for the next
     # enrollment to reuse; a detach never disarms; the next empty wake does
@@ -1277,6 +1340,16 @@ def test_collect_all_async(pool):
     async def main():
         tasks = [pool.submit(square, i) for i in range(6)]
         assert await pool.collect_all_async(tasks) == [i * i for i in range(6)]
+
+    asyncio.run(main())
+
+
+def test_collect_all_async_owns_task_list(pool):
+    async def main():
+        tasks = [pool.submit(sleep_ident, 0.1) for _ in range(3)]
+        fut = pool.collect_all_async(tasks)
+        tasks.clear()
+        assert await fut == [0.1] * 3
 
     asyncio.run(main())
 

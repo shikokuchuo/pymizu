@@ -8,21 +8,26 @@ Windows builds force clang-cl: MSVC's C11 atomics are unsupported, and
 setuptools' msvc backend resolves cl.exe itself, ignoring CC — so the
 override goes through build_ext, not the environment.
 
-PYMIZU_TEST_HOOKS=1 adds the deterministic fault-injection TU and call sites.
-PYMIZU_SANITIZE=address,undefined selects the clang sanitizer profile. Each
-profile gets its own object directory; release remains the default.
+PYMIZU_DEBUG=1 enables binding and core assertions. PYMIZU_TEST_HOOKS=1 adds
+the deterministic fault-injection TU and call sites. PYMIZU_SANITIZE=
+address,undefined selects the clang sanitizer profile. The profiles compose;
+each gets its own object directory, and release remains the default.
 """
 
 import glob
 import hashlib
 import os
+import sys
 
 from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
 
+DEBUG = os.environ.get("PYMIZU_DEBUG") == "1"
 TEST_HOOKS = os.environ.get("PYMIZU_TEST_HOOKS") == "1"
 SANITIZE = os.environ.get("PYMIZU_SANITIZE", "")
-PROFILE = "test-hooks" if TEST_HOOKS else "release"
+PROFILE = "debug" if DEBUG else "release"
+if TEST_HOOKS:
+    PROFILE = ("debug-" if DEBUG else "") + "test-hooks"
 if SANITIZE:
     PROFILE += "-san-" + SANITIZE.replace(",", "-")
 
@@ -98,6 +103,8 @@ if TEST_HOOKS:
 
 if os.name == "nt":
     compile_args = ["/clang:-O3", "/clang:-flto=thin"]
+    if not DEBUG:
+        compile_args.append("/DNDEBUG")
     link_args = []
 elif SANITIZE:
     compile_args = [
@@ -116,15 +123,20 @@ else:
         "-std=c11",
         "-pthread",
         "-O3",
-        "-DNDEBUG",
         "-fvisibility=hidden",
         "-flto",
     ]
+    if not DEBUG:
+        compile_args.append("-DNDEBUG")
     link_args = ["-pthread", "-flto"]
+if DEBUG:
+    compile_args.append("/DMIZU_DEBUG" if os.name == "nt" else "-DMIZU_DEBUG")
 if TEST_HOOKS:
     compile_args.append(
         "/DMIZU_TEST_HOOKS" if os.name == "nt" else "-DMIZU_TEST_HOOKS"
     )
+if sys.platform.startswith("linux"):
+    compile_args.append("-D_GNU_SOURCE")
 
 ext_modules = [
     Extension(

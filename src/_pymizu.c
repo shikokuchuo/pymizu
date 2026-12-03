@@ -2422,6 +2422,9 @@ typedef struct {
                               payload gone read); the _exec_fail seam */
 } MizuHandleCtx;
 
+MIZU_STATIC_ASSERT(offsetof(MizuHandleCtx, vc) == 0,
+                   "the binding view-cache pointer prefixes its handle context");
+
 static int frame_err_exc(PyObject *exc, uint8_t *payload,
                          uint32_t inline_max, mizu_slot_hdr *hdr);
 
@@ -5794,7 +5797,8 @@ static int py_exec_task(mizu_result_sink *sink, const uint8_t *bytes,
   uint64_t sub_ident = MIZU_IDENT(MIZU_LANG_BYTES, 0);
   /* the kind byte at stream offset 4: kind 2 is the map runner — decoded
      and run against the named region by the binding's own runner loop */
-  PyObject *value = blen >= 5 && bytes[4] == 2 ?
+  PyObject *value = blen > MIZU_IX_TASK_OFF_KIND &&
+      bytes[MIZU_IX_TASK_OFF_KIND] == MIZU_IX_TASK_RUNNER ?
     pymizu_ix_runner_run(bytes, blen, &sub_ident) :
     pymizu_ix_task_run(bytes, blen, &sub_ident, rctx);
   if (value == NULL) {
@@ -5866,13 +5870,14 @@ static int py_exec(const mizu_slot_hdr *hdr, const uint8_t *payload,
     return 0;
   }
   if (bytes != NULL) {
-    if (blen >= 3 && bytes[0] == MIZU_INTEROP_MAGIC &&
-        bytes[2] == MIZU_IX_TAG_TASK) {
-      if (blen >= 4 && bytes[3] != MIZU_LANG_PYTHON) {
+    if (blen > MIZU_IX_TASK_OFF_TAG && bytes[0] == MIZU_INTEROP_MAGIC &&
+        bytes[MIZU_IX_TASK_OFF_TAG] == MIZU_IX_TAG_TASK) {
+      if (blen > MIZU_IX_TASK_OFF_TARGET &&
+          bytes[MIZU_IX_TASK_OFF_TARGET] != MIZU_LANG_PYTHON) {
         PyErr_Format(MizuError,
                      "pymizu: task language mismatch (the task targets "
                      "language %u, this worker is Python)",
-                     (unsigned) bytes[3]);
+                     (unsigned) bytes[MIZU_IX_TASK_OFF_TARGET]);
         return publish_exc(sink, MIZU_IDENT(MIZU_LANG_BYTES, 0));
       }
       return py_exec_task(sink, bytes, blen, hctx, ctx);
@@ -6421,7 +6426,7 @@ static void chan_teardown(MizuChannel *self, mizu_channel *c) {
    runs a deferred teardown (Channel_destroy's, or Channel_close's
    completed rendezvous). */
 static void chan_in_flight_done(MizuChannel *self) {
-  assert(self->in_flight > 0);   /* an unbalanced verb leaks the teardown */
+  PYMIZU_ASSERT(self->in_flight > 0);
   if (--self->in_flight == 0 && self->zombie != NULL) {
     mizu_channel *z = self->zombie;
     self->zombie = NULL;
@@ -7501,7 +7506,7 @@ static void pool_teardown(MizuPool *self, mizu_pool *p) {
 }
 
 static void pool_in_flight_done(MizuPool *self) {
-  assert(self->in_flight > 0);
+  PYMIZU_ASSERT(self->in_flight > 0);
   if (--self->in_flight == 0 && self->zombie != NULL) {
     mizu_pool *z = self->zombie;
     self->zombie = NULL;
@@ -9424,14 +9429,27 @@ static PyObject *Pool_task_notify(MizuPool *self, PyObject *args) {
 }
 
 PyDoc_STRVAR(pool_tasks_enroll_doc,
-"_tasks_enroll(tasks) -> None\n\n\
+"_tasks_enroll(tasks, any=False) -> bool\n\n\
 The asyncio enrollment (pymizu._aio), fused: flag every task's\n\
 async-consumer marker and announce NOTIFY on its slot, all-or-nothing —\n\
 a task with a pending async consumer raises with nothing flagged or\n\
-announced. Announce before arming the submitter word, then re-check.");
+announced. After the announce fence, return whether any (any=true) or all\n\
+tasks are terminal, reusing the enrollment's task array without allocating.");
 
-static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *arg) {
-  PyObject *seq = PySequence_Fast(arg, "pymizu: expected a task sequence");
+static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *const *args,
+                                   Py_ssize_t nargs) {
+  if (nargs < 1 || nargs > 2) {
+    PyErr_Format(PyExc_TypeError,
+                 "_tasks_enroll() takes 1 or 2 arguments (%zd given)", nargs);
+    return NULL;
+  }
+  int any = 0;
+  if (nargs == 2) {
+    any = PyObject_IsTrue(args[1]);
+    if (any < 0) return NULL;
+  }
+  PyObject *seq =
+    PySequence_Fast(args[0], "pymizu: expected a task sequence");
   if (seq == NULL) return NULL;
   MizuTaskArray tasks;
   MizuPool *pool = tasks_get(self, seq, &tasks, 1);
@@ -9450,9 +9468,15 @@ static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *arg) {
     Py_DECREF(seq);
     return pool_raise(self->core);
   }
+  int ready = any == 0;
+  for (size_t i = 0; i < tasks.n; i++) {
+    const int tst = mizu_pool_task_state(self->core, &tasks.ts[i]);
+    const int terminal = tst != MIZU_RS_PENDING && tst != MIZU_RS_RUNNING;
+    ready = any ? ready || terminal : ready && terminal;
+  }
   tasks_dispose(&tasks);
   Py_DECREF(seq);
-  Py_RETURN_NONE;
+  return PyBool_FromLong(ready);
 }
 
 PyDoc_STRVAR(pool_tasks_release_doc,
@@ -9608,8 +9632,8 @@ static PyMethodDef Pool_methods[] = {
    pool_notify_disarm_doc},
   {"_task_notify", (PyCFunction) Pool_task_notify, METH_VARARGS,
    pool_task_notify_doc},
-  {"_tasks_enroll", (PyCFunction) Pool_tasks_enroll, METH_O,
-   pool_tasks_enroll_doc},
+  {"_tasks_enroll", (PyCFunction)(void (*)(void)) Pool_tasks_enroll,
+   METH_FASTCALL, pool_tasks_enroll_doc},
   {"_tasks_release", (PyCFunction) Pool_tasks_release, METH_O,
    pool_tasks_release_doc},
   {"_tasks_terminal_set", (PyCFunction) Pool_tasks_terminal_set, METH_O,
@@ -9975,8 +9999,6 @@ static int parse_ident(PyObject *ident, long *lang, long *caps) {
   return -1;
 }
 
-/* The per-handle context: the view cache is its first member, so the
-   binding ctx (a MizuViewCache *) casts back to the MizuHandleCtx *. */
 static MizuViewCache *handle_ctx_alloc(void) {
   MizuHandleCtx *hc = PyMem_Calloc(1, sizeof(MizuHandleCtx));
   return hc == NULL ? NULL : &hc->vc;
@@ -10733,6 +10755,8 @@ static PyMethodDef pymizu_methods[] = {
   {"_test_fail", pymizu_test_fail, METH_O, NULL},
   {"_test_fail_hits", pymizu_test_fail_hits, METH_O, NULL},
   {"_test_r_attrs_early", pymizu_test_r_attrs_early, METH_O, NULL},
+  {"_test_assert_no_eval", pymizu_test_assert_no_eval, METH_NOARGS, NULL},
+  {"_test_assert_fail", pymizu_test_assert_fail, METH_NOARGS, NULL},
 #endif
   {NULL, NULL, 0, NULL}
 };

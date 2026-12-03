@@ -2176,3 +2176,27 @@ There is no best-known update.
 | MIZL frame relay | 6.051 us/roundtrip | 5.994 us/roundtrip | -0.0556 (0.1984) us | 0.991 |
 
 All rows sit within their paired spreads; no repeatable regression.
+
+## 2026-12-03 — collection readiness fusion and no-numpy vector reads
+
+A/B isolation, log only: `c70f31c` against the working tree. Python 3.14.8,
+Apple clang 21 with the project's release `-O3 -flto`, M4 Pro; fresh wheel
+builds with identical flags. Twenty alternating AB/BA pairs per row, thirty
+for 64 waiters, one raw measurement per invocation. There is no best-known
+update.
+
+| row (one raw measurement) | baseline median | candidate median | paired difference median (IQR) | paired ratio median |
+|---|---:|---:|---:|---:|
+| 2,000-task collection x 100 | 76.349 ms | 75.535 ms | -0.920 (2.383) ms | 0.988 |
+| 64 waiters x 156 tasks x 20 | 69.800 ms | 70.368 ms | -0.044 (3.601) ms | 0.999 |
+| already-terminal 156-task enrollment x 1000 | 11.075 ms | 10.394 ms | -0.680 (0.204) ms | 0.940 |
+| no-numpy int32 vector, 1M elements x 100 | 28.123 ms | 4.914 ms | -23.291 (0.589) ms | 0.172 |
+
+A short-circuiting readiness scan and removal of the second defensive list
+copy were rejected: the former regressed the 2,000-task row, and the latter
+repeatedly regressed 64 waiters by 3-4%. The final full scan retains the
+baseline's scan shape while removing the duplicate conversion and bool list.
+
+Status: full release suite 1199 pass, 8 skip; final async and no-numpy files
+126 pass; deterministic hooks 6 pass, 1 skip; optimized rollback regression,
+release-symbol proof, ruff and pyrefly green.

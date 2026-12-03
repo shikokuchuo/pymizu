@@ -498,7 +498,7 @@ def _collection_ready(c: _Collection, term: set) -> bool:
 
 
 def _collection_ready_now(st: _PoolState, c: _Collection) -> bool:
-    """The enrollment probe's cheap readiness verdict: a bool list plus
+    """The post-arm probe's cheap readiness verdict: a bool list plus
     the short-circuiting builtin, never a set — burst enrollments (every
     member still pending) cost one C walk and no hashing."""
     term = st.pool_h._tasks_terminal(c.tasks)
@@ -592,10 +592,11 @@ def _enroll_collection(
     Future per collection — never one per task."""
     fut = _WaiterFuture()
     c = _Collection(kind, list(tasks), fut, finish, pre_scan, ondetach)
-    if c.tasks:
-        st.pool_h._tasks_enroll(c.tasks)
+    ready = (
+        st.pool_h._tasks_enroll(c.tasks, c.kind == "any") if c.tasks else False
+    )
     try:
-        if c.tasks and _collection_ready_now(st, c):
+        if ready:
             _settle_collection(st, c)
             return fut
         fresh_arm = _arm(st, loop)

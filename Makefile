@@ -1,7 +1,8 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help install test test-hooks check-release-hooks lint check-format \
-	type-check check build docs docs-preview clean clean-build clean-pyc clean-test
+.PHONY: help install test test-hooks test-debug-hooks check-release-hooks \
+	verify-vendor lint check-format type-check check build docs docs-preview clean \
+	clean-build clean-pyc clean-test
 
 help: ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -19,13 +20,24 @@ test-hooks: ## build and run the deterministic C fault injectors
 	PYMIZU_TEST_HOOKS=1 python setup.py build_ext --inplace --force
 	PYTHONPATH=python python -m pytest tests/test_fault_hooks.py
 
+test-debug-hooks: ## build debug + hooks and run the full suite
+	PYMIZU_DEBUG=1 PYMIZU_TEST_HOOKS=1 python setup.py build_ext --inplace --force
+	PYMIZU_DEBUG=1 PYMIZU_TEST_HOOKS=1 PYTHONPATH=python python -m pytest
+
 check-release-hooks: ## rebuild release and prove all hook symbols are absent
-	python setup.py build_ext --inplace
-	PYTHONPATH=python python -c "from pymizu import _pymizu as m; assert not hasattr(m, '_test_fail')"
+	PYMIZU_DEBUG= PYMIZU_TEST_HOOKS= PYMIZU_SANITIZE= python setup.py build_ext --inplace --force
+	PYTHONPATH=python python -c "from pymizu import _pymizu as m; assert not any(hasattr(m, n) for n in ('_test_fail', '_test_fail_hits', '_test_r_attrs_early', '_test_assert_no_eval', '_test_assert_fail'))"
 	@so=$$(PYTHONPATH=python python -c "from pymizu import _pymizu as m; print(m.__file__)"); \
-	if nm "$$so" | grep 'pymizu_test_' >/dev/null; then \
-		echo "release object contains pymizu_test_* symbols" >&2; exit 1; \
+	if nm "$$so" | grep -E 'pymizu_test_|mizu_pool_stop_test_hook|mizu_arrow_rows|mizu_assert|pymizu_assert' >/dev/null; then \
+		echo "release object contains test-hook or debug assertion symbols" >&2; exit 1; \
+	fi; \
+	arrow_obj=$$(python -c 'import sysconfig; print("build/temp.%s-cpython-%s/release/src/vendor/libmizu/arrow.o" % (sysconfig.get_platform(), sysconfig.get_python_version().replace(".", "")))'); \
+	if ! (nm "$$arrow_obj" 2>/dev/null || llvm-nm "$$arrow_obj" 2>/dev/null) | grep -E '_?mizu_arrow_write$$' >/dev/null; then \
+		echo "release Arrow object lost production mizu_arrow_write" >&2; exit 1; \
 	fi
+
+verify-vendor: ## verify vendored sources and fixtures without regenerating
+	python tools/verify_vendor.py
 
 lint: ## ruff format + ruff check --fix
 	ruff format python tests benchmarks
