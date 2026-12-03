@@ -9,6 +9,21 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "vendor-libmizu.sh"
 
 
+def bash_executable():
+    if os.name != "nt":
+        return "bash"
+    git = shutil.which("git")
+    if git is not None:
+        for parent in Path(git).resolve().parents:
+            candidate = parent / "bin" / "bash.exe"
+            if candidate.is_file():
+                return str(candidate)
+    raise unittest.SkipTest("Git Bash is not available")
+
+
+BASH = bash_executable()
+
+
 class VendorLibmizuTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(
@@ -51,13 +66,13 @@ class VendorLibmizuTests(unittest.TestCase):
 
     def vendor(self, ref=None, allow_dirty=False):
         env = os.environ.copy()
-        env["LIBMIZU_SRC"] = str(self.upstream)
+        env["LIBMIZU_SRC"] = self.upstream.as_posix()
         if allow_dirty:
             env["LIBMIZU_ALLOW_DIRTY"] = "1"
         return subprocess.run(
             [
-                "bash",
-                str(self.package / "tools" / SCRIPT.name),
+                BASH,
+                (self.package / "tools" / SCRIPT.name).as_posix(),
                 ref or self.ref,
             ],
             env=env,
