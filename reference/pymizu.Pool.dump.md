@@ -4,7 +4,7 @@ A read-only debugging snapshot of the whole pool region (dict).
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1519-L1521)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1520-L1522)
 
 ``` python
 dump()

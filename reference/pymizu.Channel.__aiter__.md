@@ -4,7 +4,7 @@ Yield received values until `CLOSED` or `PEER_GONE`.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L417-L435)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L418-L436)
 
 ``` python
 __aiter__()

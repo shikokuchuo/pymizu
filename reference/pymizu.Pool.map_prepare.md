@@ -4,7 +4,7 @@ Stage a map for repeated runs and return a [PreparedMap](../reference/PreparedMa
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1376-L1404)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1377-L1405)
 
 ``` python
 map_prepare(

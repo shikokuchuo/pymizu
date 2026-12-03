@@ -4,7 +4,7 @@ Return an `asyncio.Future` for a list of received values.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L446-L505)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L447-L506)
 
 ``` python
 recv_batch_async(n=256)

@@ -4,7 +4,7 @@ A read-only snapshot of the pool's state (dict).
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1509-L1517)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1510-L1518)
 
 ``` python
 info()

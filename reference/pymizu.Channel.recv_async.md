@@ -4,7 +4,7 @@ Return an `asyncio.Future` that resolves with the next value.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L388-L415)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L389-L416)
 
 ``` python
 recv_async()
