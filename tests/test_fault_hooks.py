@@ -1,5 +1,9 @@
 """Deterministic C fault-injection seams (MIZU_TEST_HOOKS builds only)."""
 
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -40,6 +44,29 @@ def test_r_attrs_refcount_observer_covers_both_early_returns(n):
     before = _pymizu._test_fail_hits("frame-cols")
     assert _pymizu._test_r_attrs_early(n) == 1
     assert _pymizu._test_fail_hits("frame-cols") == before + n
+
+
+def test_assert_expression_evaluates_only_in_debug_builds():
+    expected = 1 if os.environ.get("PYMIZU_DEBUG") == "1" else 0
+    assert _pymizu._test_assert_no_eval() == expected
+
+
+@pytest.mark.skipif(
+    os.environ.get("PYMIZU_DEBUG") != "1", reason="requires MIZU_DEBUG"
+)
+def test_debug_assert_aborts_with_file_and_line():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from pymizu import _pymizu; _pymizu._test_assert_fail()",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "test_hooks.c:" in result.stderr
+    assert "assertion failed: 0" in result.stderr
 
 
 def test_pool_reservation_short_rewrite_is_rejected():

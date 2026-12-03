@@ -2422,6 +2422,9 @@ typedef struct {
                               payload gone read); the _exec_fail seam */
 } MizuHandleCtx;
 
+MIZU_STATIC_ASSERT(offsetof(MizuHandleCtx, vc) == 0,
+                   "the binding view-cache pointer prefixes its handle context");
+
 static int frame_err_exc(PyObject *exc, uint8_t *payload,
                          uint32_t inline_max, mizu_slot_hdr *hdr);
 
@@ -5794,7 +5797,8 @@ static int py_exec_task(mizu_result_sink *sink, const uint8_t *bytes,
   uint64_t sub_ident = MIZU_IDENT(MIZU_LANG_BYTES, 0);
   /* the kind byte at stream offset 4: kind 2 is the map runner — decoded
      and run against the named region by the binding's own runner loop */
-  PyObject *value = blen >= 5 && bytes[4] == 2 ?
+  PyObject *value = blen > MIZU_IX_TASK_OFF_KIND &&
+      bytes[MIZU_IX_TASK_OFF_KIND] == MIZU_IX_TASK_RUNNER ?
     pymizu_ix_runner_run(bytes, blen, &sub_ident) :
     pymizu_ix_task_run(bytes, blen, &sub_ident, rctx);
   if (value == NULL) {
@@ -5866,13 +5870,14 @@ static int py_exec(const mizu_slot_hdr *hdr, const uint8_t *payload,
     return 0;
   }
   if (bytes != NULL) {
-    if (blen >= 3 && bytes[0] == MIZU_INTEROP_MAGIC &&
-        bytes[2] == MIZU_IX_TAG_TASK) {
-      if (blen >= 4 && bytes[3] != MIZU_LANG_PYTHON) {
+    if (blen > MIZU_IX_TASK_OFF_TAG && bytes[0] == MIZU_INTEROP_MAGIC &&
+        bytes[MIZU_IX_TASK_OFF_TAG] == MIZU_IX_TAG_TASK) {
+      if (blen > MIZU_IX_TASK_OFF_TARGET &&
+          bytes[MIZU_IX_TASK_OFF_TARGET] != MIZU_LANG_PYTHON) {
         PyErr_Format(MizuError,
                      "pymizu: task language mismatch (the task targets "
                      "language %u, this worker is Python)",
-                     (unsigned) bytes[3]);
+                     (unsigned) bytes[MIZU_IX_TASK_OFF_TARGET]);
         return publish_exc(sink, MIZU_IDENT(MIZU_LANG_BYTES, 0));
       }
       return py_exec_task(sink, bytes, blen, hctx, ctx);
@@ -6421,7 +6426,7 @@ static void chan_teardown(MizuChannel *self, mizu_channel *c) {
    runs a deferred teardown (Channel_destroy's, or Channel_close's
    completed rendezvous). */
 static void chan_in_flight_done(MizuChannel *self) {
-  assert(self->in_flight > 0);   /* an unbalanced verb leaks the teardown */
+  PYMIZU_ASSERT(self->in_flight > 0);
   if (--self->in_flight == 0 && self->zombie != NULL) {
     mizu_channel *z = self->zombie;
     self->zombie = NULL;
@@ -7501,7 +7506,7 @@ static void pool_teardown(MizuPool *self, mizu_pool *p) {
 }
 
 static void pool_in_flight_done(MizuPool *self) {
-  assert(self->in_flight > 0);
+  PYMIZU_ASSERT(self->in_flight > 0);
   if (--self->in_flight == 0 && self->zombie != NULL) {
     mizu_pool *z = self->zombie;
     self->zombie = NULL;
@@ -9975,8 +9980,6 @@ static int parse_ident(PyObject *ident, long *lang, long *caps) {
   return -1;
 }
 
-/* The per-handle context: the view cache is its first member, so the
-   binding ctx (a MizuViewCache *) casts back to the MizuHandleCtx *. */
 static MizuViewCache *handle_ctx_alloc(void) {
   MizuHandleCtx *hc = PyMem_Calloc(1, sizeof(MizuHandleCtx));
   return hc == NULL ? NULL : &hc->vc;
@@ -10733,6 +10736,8 @@ static PyMethodDef pymizu_methods[] = {
   {"_test_fail", pymizu_test_fail, METH_O, NULL},
   {"_test_fail_hits", pymizu_test_fail_hits, METH_O, NULL},
   {"_test_r_attrs_early", pymizu_test_r_attrs_early, METH_O, NULL},
+  {"_test_assert_no_eval", pymizu_test_assert_no_eval, METH_NOARGS, NULL},
+  {"_test_assert_fail", pymizu_test_assert_fail, METH_NOARGS, NULL},
 #endif
   {NULL, NULL, 0, NULL}
 };

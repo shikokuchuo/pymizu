@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Channel.recv_batch_async()` receives a burst of channel messages as one
   list on one `asyncio.Future`.
+- Source builds can enable debug assertions with `PYMIZU_DEBUG=1`, including
+  combined test-hook and sanitizer builds. Default release builds are
+  unchanged.
+- `tools/verify_vendor.py` checks all vendored sources and interop fixtures
+  without a sibling libmizu checkout.
 
 ### Changed
 

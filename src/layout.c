@@ -106,8 +106,8 @@ static int mizs_root(PyObject *obj, uint64_t block, mizu_slot_hdr *hdr,
   const int64_t n64 = (int64_t) n;
   const int64_t sd = (int64_t) block;
   memcpy(base, &magic, 4);
-  memcpy(base + 8, &n64, 8);
-  memcpy(base + 16, &sd, 8);
+  memcpy(base + MIZU_MIZS_COUNT_OFF, &n64, 8);
+  memcpy(base + MIZU_MIZS_STR_SIZE_OFF, &sd, 8);
   return layout_shm_vec_commit(h, shm, hdr, payload, MIZU_TYPE_STR,
                                MIZU_HEADER_SIZE + block);
 }
@@ -453,8 +453,8 @@ static int mizh_root(PyObject *Py_UNUSED(obj), pymizu_leaf *lf,
   if (lf->temporal ? lf->nat == 0 : type != MIZU_TYPE_RAW)
     mizu_mizh_validity_set(base, 0, -1);
   mizh_leaf_blob_write(base + MIZU_HEADER_SIZE + body, lf);
-  const int64_t asz = (int64_t) blob;   /* attrs_size, over the zeroed word */
-  memcpy(base + 16, &asz, 8);
+  const int64_t asz = (int64_t) blob;
+  memcpy(base + MIZU_MIZH_ATTRS_OFF, &asz, 8);
   return layout_shm_vec_commit(h, shm, hdr, payload, type,
                                MIZU_HEADER_SIZE + body + blob);
 }
@@ -471,8 +471,17 @@ typedef struct {
   int64_t length;
 } pymizu_mizl_ent;
 
-_Static_assert(sizeof(pymizu_mizl_ent) == 32, "MIZL directory stride");
-_Static_assert(offsetof(pymizu_mizl_ent, sexptype) == 16, "MIZL tag offset");
+MIZU_STATIC_ASSERT(sizeof(pymizu_mizl_ent) == MIZU_MIZL_ENTRY_SIZE &&
+                   offsetof(pymizu_mizl_ent, data_offset) ==
+                     MIZU_MIZL_DATA_OFFSET_OFF &&
+                   offsetof(pymizu_mizl_ent, data_size) ==
+                     MIZU_MIZL_DATA_SIZE_OFF &&
+                   offsetof(pymizu_mizl_ent, sexptype) ==
+                     MIZU_MIZL_SEXPTYPE_OFF &&
+                   offsetof(pymizu_mizl_ent, attrs_size) ==
+                     MIZU_MIZL_ENTRY_ATTRS_SIZE_OFF &&
+                   offsetof(pymizu_mizl_ent, length) == MIZU_MIZL_LENGTH_OFF,
+                   "pymizu_mizl_ent is the MIZL wire directory prefix");
 
 /* The remote-validity tail's row: a {reserved, claim} int64 pair per
    element. */
@@ -616,8 +625,7 @@ static int tree_node_size(PyObject *obj, unsigned depth, uint64_t *size,
   if (dict && !tree_dict_keys_ok(obj)) return 0;
   const Py_ssize_t n = dict ? PyDict_Size(obj) :
     PyList_CheckExact(obj) ? PyList_GET_SIZE(obj) : PyTuple_GET_SIZE(obj);
-  uint64_t total =
-    MIZU_ALIGN64(MIZU_HEADER_SIZE + sizeof(pymizu_mizl_ent) * (uint64_t) n);
+  uint64_t total = MIZU_ALIGN64(MIZU_MIZL_ENTRY_OFF(n));
   uint32_t my_caps = 0;
   int any_remote = 0;
   if (dict) {
@@ -831,9 +839,9 @@ static uint64_t tree_node_write(uint8_t *base, PyObject *obj) {
   /* the reserved band zeroed (a recycled region carries stale bytes):
      refcount / flags (S4 never set) / the validity pair — {0, 0} absent,
      the tree's leaves carrying NA in-band — / reserved */
-  memset(base + 24, 0, MIZU_HEADER_SIZE - 24);
-  uint64_t cur =
-    MIZU_ALIGN64(MIZU_HEADER_SIZE + sizeof(pymizu_mizl_ent) * (uint64_t) n);
+  memset(base + MIZU_ZC_REFCOUNT_OFF, 0,
+         MIZU_HEADER_SIZE - MIZU_ZC_REFCOUNT_OFF);
+  uint64_t cur = MIZU_ALIGN64(MIZU_MIZL_ENTRY_OFF(n));
   int wrote_remote = 0;
   /* the per-element validity claims recorded by the element writes —
      allocated on the first nonzero claim (a remote leaf resolving
@@ -857,8 +865,7 @@ static uint64_t tree_node_write(uint8_t *base, PyObject *obj) {
         }
         claims[i] = claim;
       }
-      memcpy(base + MIZU_HEADER_SIZE + sizeof(pymizu_mizl_ent) * (size_t) i,
-             &ent, sizeof ent);
+      memcpy(base + MIZU_MIZL_ENTRY_OFF(i), &ent, sizeof ent);
       cur += MIZU_ALIGN64((uint64_t) ent.data_size);
       i++;
     }
@@ -879,8 +886,7 @@ static uint64_t tree_node_write(uint8_t *base, PyObject *obj) {
         }
         claims[i] = claim;
       }
-      memcpy(base + MIZU_HEADER_SIZE + sizeof(pymizu_mizl_ent) * (size_t) i,
-             &ent, sizeof ent);
+      memcpy(base + MIZU_MIZL_ENTRY_OFF(i), &ent, sizeof ent);
       cur += MIZU_ALIGN64((uint64_t) ent.data_size);
     }
   }
@@ -910,9 +916,9 @@ static uint64_t tree_node_write(uint8_t *base, PyObject *obj) {
   uint32_t magic = MIZU_MAGIC_LIST;
   const int32_t n32 = (int32_t) n;
   memcpy(base, &magic, 4);
-  memcpy(base + 4, &n32, 4);
-  memcpy(base + 8, &attrs_off, 8);
-  memcpy(base + 16, &attrs_size, 8);
+  memcpy(base + MIZU_MIZL_COUNT_OFF, &n32, 4);
+  memcpy(base + MIZU_MIZL_ATTRS_OFF, &attrs_off, 8);
+  memcpy(base + MIZU_MIZL_ATTRS_SIZE_OFF, &attrs_size, 8);
   return cur;
 fail:
   free(claims);

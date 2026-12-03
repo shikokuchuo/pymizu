@@ -26,6 +26,34 @@ jobs:
       - name: Pyrefly
         run: pyrefly check
 
+  vendor-integrity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Verify recorded sources and fixtures
+        run: python tools/verify_vendor.py
+      - name: Test the vendor script and verifier
+        run: python -m unittest discover -s tests -p test_vendor_libmizu.py
+
+  debug-hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install test and build dependencies
+        run: pip install pytest numpy pyarrow polars pandas duckdb cloudpickle setuptools setuptools_scm
+      - name: Test debug assertions and fault hooks
+        run: make test-debug-hooks
+
   optimized:
     runs-on: ubuntu-latest
     steps:
@@ -138,12 +166,12 @@ jobs:
       - name: Import smoke
         run: python -c "import pymizu; print(pymizu.__version__, pymizu._core_version, pymizu._abi_version())"
 
-      - name: Release objects exclude fault hooks
+      - name: Release objects exclude fault hooks and debug assertions
         if: runner.os == 'Linux'
         run: |
           so=$(python -c "from pymizu import _pymizu as m; print(m.__file__)")
-          if nm "$so" | grep 'pymizu_test_' >/dev/null; then
-            echo "release object contains pymizu_test_* symbols" >&2
+          if nm "$so" | grep -E 'pymizu_test_|mizu_pool_stop_test_hook|mizu_arrow_rows|mizu_assert|pymizu_assert' >/dev/null; then
+            echo "release object contains test-hook or debug assertion symbols" >&2
             exit 1
           fi
 

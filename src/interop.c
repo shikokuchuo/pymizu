@@ -346,9 +346,9 @@ static void ixw_node(ixw *w, PyObject *obj);
 static size_t ixe_vec_begin(uint8_t *dst, int tag, uint64_t n) {
   if (dst != NULL) {
     dst[0] = (uint8_t) tag;
-    memcpy(dst + 1, &n, 8);
+    memcpy(dst + PYMIZU_IX_TAG_SIZE, &n, sizeof n);
   }
-  return 9;
+  return PYMIZU_IX_VECTOR_HEADER_SIZE;
 }
 
 /* The vector-body bracket shared by the emit arms: reserve runs the
@@ -3243,7 +3243,7 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
       int64_t n, valid[2], attrs;
       if (mizu_mizh_check(rbase, rsize, &type, &n, valid) != 0)
         goto corrupt_release;
-      memcpy(&attrs, rbase + 16, 8);
+      memcpy(&attrs, rbase + MIZU_MIZH_ATTRS_OFF, 8);
       ref.data_offset = MIZU_HEADER_SIZE;
       ref.data_size = n * (int64_t) mizu_type_elt_size(type) + attrs;
       ref.sexptype = type;
@@ -3268,7 +3268,7 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
       if (mizu_mizl_check(rbase, rsize, &n, &aoff, &attrs, valid) != 0)
         goto corrupt_release;
       int32_t n32;
-      memcpy(&n32, rbase + 4, 4);
+      memcpy(&n32, rbase + MIZU_MIZL_COUNT_OFF, 4);
       ref.data_offset = MIZU_HEADER_SIZE;
       ref.data_size = 0;
       ref.sexptype = MIZU_TYPE_VEC;
@@ -7270,7 +7270,7 @@ static size_t ixw_runner(uint8_t *dst, const char *name,
                          PyObject *seed, uint32_t target, uint64_t ident) {
   size_t total = mizu_ix_put_header(dst);
   total += mizu_ix_put_task(dst != NULL ? dst + total : NULL,
-                            (int) target, 2, ident);
+                            (int) target, MIZU_IX_TASK_RUNNER, ident);
   total += mizu_ix_put_str(dst != NULL ? dst + total : NULL, name,
                            (int32_t) name_n);
   total += mizu_ix_put_int(dst != NULL ? dst + total : NULL, gen_field);

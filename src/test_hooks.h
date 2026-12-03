@@ -5,6 +5,7 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include "pymizu_assert.h"
 
 void pymizu_test_arm(const char *site);
 int pymizu_test_alloc_fail(const char *site);
@@ -16,6 +17,8 @@ PyObject *pymizu_test_r_attrs_finish(void);
 PyObject *pymizu_test_fail(PyObject *module, PyObject *arg);
 PyObject *pymizu_test_fail_hits(PyObject *module, PyObject *arg);
 PyObject *pymizu_test_r_attrs_early(PyObject *module, PyObject *arg);
+PyObject *pymizu_test_assert_no_eval(PyObject *module, PyObject *arg);
+PyObject *pymizu_test_assert_fail(PyObject *module, PyObject *arg);
 
 #endif
 #endif

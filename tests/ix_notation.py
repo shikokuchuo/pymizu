@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 NA_REAL = 0x7FF00000000007A2  # R's verbatim NA_real_ bits
+IX_HDR = 2
+IX_ATTR_TAG = 1
+IX_VEC_HDR = 9
 
 
 def _na_real():

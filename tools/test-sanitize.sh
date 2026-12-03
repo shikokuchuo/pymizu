@@ -12,6 +12,7 @@ fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 export CC=${CC:-clang}
 export PYMIZU_SANITIZE=${PYMIZU_SANITIZE:-address,undefined}
+export PYMIZU_DEBUG=1
 export PYMIZU_TEST_HOOKS=1
 export PYTHONPATH="$root/python:$root${PYTHONPATH:+:$PYTHONPATH}"
 

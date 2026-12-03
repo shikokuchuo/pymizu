@@ -500,7 +500,10 @@ def test_spec_rewrite_when_no_candidate_fits():
 def test_task_run_malformed_streams():
     # the worker's task decode refusals, each crossing as the task's error
     base = _pymizu._write_task("math.sqrt", 0, (), {"a": 1, "b": 2}, 3, 7)
-    cases = []
+    cases = [
+        (base[:3], "truncated interop stream"),
+        (base[:4], "truncated interop stream"),
+    ]
     b = bytearray(base)
     b[29] = 0x0D  # the positional field as a dict
     cases.append((bytes(b), "positional field is not a list"))
@@ -532,7 +535,7 @@ def test_read_task_malformed_named():
 def test_runner_run_malformed_streams():
     # the kind-2 decode refusals: name, generation, seed, trailing bytes
     base = _pymizu._write_runner("/mizu_xyz", 5, None, 3, 7)
-    cases = []
+    cases = [(base[:5], "truncated interop stream")]
     b = bytearray(base)
     b[15] = 0x02  # the name as an int
     cases.append((bytes(b), "region name is not a string"))

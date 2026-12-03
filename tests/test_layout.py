@@ -11,6 +11,7 @@ import textwrap
 
 import numpy as np
 import pytest
+from tests.ix_notation import IX_ATTR_TAG, IX_HDR, IX_VEC_HDR
 
 import pymizu
 from pymizu import _pymizu
@@ -30,10 +31,9 @@ def foreign_pair(caps=CAPS_R):
 
 
 def stream_body_blob(s, body_bytes):
-    # an attr-carrying 'I' stream: 2 header + 1 attr tag + 9 vec header,
-    # then the body, then the attrs dict; a leaf blob carries its own
-    # 2-byte stream header
-    return s[12 : 12 + body_bytes], s[:2] + s[12 + body_bytes :]
+    body_off = IX_HDR + IX_ATTR_TAG + IX_VEC_HDR
+    body_end = body_off + body_bytes
+    return s[body_off:body_end], s[:IX_HDR] + s[body_end:]
 
 
 def test_mizs_leaf_block():
@@ -54,7 +54,7 @@ def test_mizh_leaf_identity_1d():
     body, blob = leaf(x)
     assert body == x.tobytes()
     assert blob == b""
-    assert leaf(x)[0] == write(x)[11:]  # 2 header + 9 vec header
+    assert leaf(x)[0] == write(x)[IX_HDR + IX_VEC_HDR :]
 
 
 def test_mizh_leaf_dim_c_order():

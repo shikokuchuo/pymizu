@@ -12,6 +12,14 @@ static unsigned hits[sizeof(sites) / sizeof(sites[0])];
 static int observe_r_attrs;
 static PyObject *observed_r_attrs;
 
+#ifdef MIZU_DEBUG
+static unsigned assert_evaluations;
+static int assert_probe(void) {
+  assert_evaluations++;
+  return 1;
+}
+#endif
+
 static int site_id(PyObject *arg) {
   const char *site = PyUnicode_AsUTF8(arg);
   if (site == NULL) return -2;
@@ -81,4 +89,22 @@ PyObject *pymizu_test_fail_hits(PyObject *Py_UNUSED(module), PyObject *arg) {
   const int id = site_id(arg);
   if (id < 0) return NULL;
   return PyLong_FromUnsignedLong(hits[id]);
+}
+
+PyObject *pymizu_test_assert_no_eval(PyObject *Py_UNUSED(module),
+                                     PyObject *Py_UNUSED(arg)) {
+#ifdef MIZU_DEBUG
+  assert_evaluations = 0;
+  PYMIZU_ASSERT(assert_probe());
+  return PyLong_FromUnsignedLong(assert_evaluations);
+#else
+  PYMIZU_ASSERT(assert_probe());
+  return PyLong_FromUnsignedLong(0);
+#endif
+}
+
+PyObject *pymizu_test_assert_fail(PyObject *Py_UNUSED(module),
+                                  PyObject *Py_UNUSED(arg)) {
+  PYMIZU_ASSERT(0 && "debug assertion coverage");
+  Py_RETURN_NONE;
 }
