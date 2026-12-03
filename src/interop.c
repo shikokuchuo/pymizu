@@ -3838,7 +3838,7 @@ fail:
    directory entries (a remote leaf's region hold deduped on the block),
    names and row.names off the root blob, the tree's loan anchor on the
    shell. r_attrs the extended frame's stash (NULL for the plain form),
-   borrowed and incremented only when installed on a successful shell. */
+   a reference consumed on every outcome. */
 static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
                             const uint8_t *base, size_t size, int64_t n,
                             const attr_ent *nm, const attr_ent *rn,
@@ -3849,14 +3849,17 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
   if (n == 0 || n > (int64_t) (1u << 20)) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
                     "(a frame without columns)");
-    return NULL;
+    goto fail_early;
   }
   int ncols = (int) n;
 #ifdef MIZU_TEST_HOOKS
-  if (pymizu_test_alloc_fail("frame-cols")) return NULL;
+  if (pymizu_test_alloc_fail("frame-cols")) goto fail_early;
 #endif
   frame_cols *fc = frame_cols_new(ncols, 0);
-  if (fc == NULL) return PyErr_NoMemory();
+  if (fc == NULL) {
+    (void) PyErr_NoMemory();
+    goto fail_early;
+  }
   int64_t nrow = -1;
   for (int i = 0; i < ncols; i++) {
     if (tree_column(base, size, i, &fc->cols[i], fc, depth) < 0) goto fail;
@@ -3885,17 +3888,20 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
     self->loan_root = shm != NULL &&
       base == (const uint8_t *) mizu_shm_addr(shm);
   }
-  Py_XINCREF(r_attrs);
   self->r_attrs = r_attrs;
   return (PyObject *) self;
+fail_early:
+  Py_XDECREF(r_attrs);
+  return NULL;
 fail:
+  Py_XDECREF(r_attrs);
   frame_cols_decref(fc);
   return NULL;
 }
 
 #ifdef MIZU_TEST_HOOKS
 /* Drive tree_frame's two returns before column access. The observer owns one
-   reference until its count is read; the caller drops its own reference on
+   reference until its count is read; tree_frame consumes the caller's on
    every outcome. */
 PyObject *pymizu_test_r_attrs_early(PyObject *Py_UNUSED(module), PyObject *arg) {
   const long n = PyLong_AsLong(arg);
@@ -3909,7 +3915,6 @@ PyObject *pymizu_test_r_attrs_early(PyObject *Py_UNUSED(module), PyObject *arg) 
   if (stash == NULL) return NULL;
   pymizu_test_r_attrs_arm();
   PyObject *out = tree_frame(NULL, Py_None, NULL, 0, n, NULL, NULL, stash, 0);
-  Py_DECREF(stash);
   if (out != NULL) {
     Py_DECREF(out);
     PyObject *ignored = pymizu_test_r_attrs_finish();
@@ -3946,10 +3951,7 @@ static PyObject *tree_home(PyObject *owner, PyObject *loan,
       class_ends_dataframe(cls)) {
     PyObject *r_attrs = NULL;
     if (frame_stash_build(ents, nent, cls, &r_attrs) < 0) return NULL;
-    PyObject *out = tree_frame(owner, loan, base, size, n, nm, rn, r_attrs,
-                               depth);
-    Py_XDECREF(r_attrs);
-    return out;
+    return tree_frame(owner, loan, base, size, n, nm, rn, r_attrs, depth);
   }
   ixr_no_home(ents, nent, "an attributed list");
   return NULL;

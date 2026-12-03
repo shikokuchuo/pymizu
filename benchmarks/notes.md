@@ -2158,3 +2158,21 @@ paired spreads.
 Status: full suite, deterministic hooks, optimized rollback regression, ruff
 and pyrefly green; the new vendor, FIFO and `Channel.drop` regressions fail on
 the baseline for the intended reasons.
+
+## 2026-12-03 — submitter geometry and frame stash ownership
+
+A/B isolation, log only: `e297e82` against the working tree. Python 3.14.8,
+Apple clang 21 with the project's release `-O3 -flto`, M4 Pro; fresh wheel
+builds with identical flags. Thirty alternating AB/BA pairs per row, one raw
+measurement per invocation. The lifecycle probes exercise the geometry change
+directly; the MIZL frame relay exercises `tree_frame()`'s ownership path.
+There is no best-known update.
+
+| row | baseline median | candidate median | paired difference median (IQR) | paired ratio median |
+|---|---:|---:|---:|---:|
+| pool create | 901.345 us/create | 901.867 us/create | -1.006 (23.371) us | 0.999 |
+| pool attach | 69.035 us/attach | 69.707 us/attach | +0.389 (1.940) us | 1.006 |
+| synchronous pool | 0.6741 us/task | 0.6694 us/task | +0.0005 (0.0746) us | 1.001 |
+| MIZL frame relay | 6.051 us/roundtrip | 5.994 us/roundtrip | -0.0556 (0.1984) us | 0.991 |
+
+All rows sit within their paired spreads; no repeatable regression.

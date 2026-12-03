@@ -100,7 +100,8 @@ make help    # the self-documenting developer interface: install, test,
 python3 ../libmizu/tools/paired_ab.py --baseline '<one-raw-measurement command>' \
   --candidate '<one-raw-measurement command>' --pairs 30 --output benchmarks/raw/row.json
 # Both arms must be fresh release builds with identical compiler / LTO flags.
-# Record real candidate results and the raw JSON path in benchmarks/notes.md.
+# Record real candidate results in benchmarks/notes.md; never add raw JSON paths
+# or other raw-sample references.
 
 great-docs build       # build the docs site (config docs/great-docs.yml)
 great-docs preview     # local preview server
