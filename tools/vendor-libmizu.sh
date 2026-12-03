@@ -8,6 +8,7 @@
 # Usage: tools/vendor-libmizu.sh [ref]
 #   ref         tag, branch, or full commit SHA to vendor (default: the pin)
 #   LIBMIZU_SRC  use a local libmizu checkout instead of cloning (must be at ref)
+#   LIBMIZU_ALLOW_DIRTY=1  permit a dirty LIBMIZU_SRC (recorded as -dirty)
 #   LIBMIZU_REPO override the upstream clone URL
 #
 # Vendored files are never edited by hand (see AGENTS.md): changes go
@@ -15,10 +16,11 @@
 
 set -euo pipefail
 
-PIN="90659b65347aec6763f40e85fb2721ca9f1a2720"  # libmizu: Snapshot read headers and add paired A/B driver (#16)
+PIN="698285d4a74a5046b9b2ab2564da480601f6e2f8"  # libmizu: Harden payload reads and pool coordination (#17)
 REF="${1:-$PIN}"
 REPO="${LIBMIZU_REPO:-https://github.com/shikokuchuo/libmizu}"
-DEST="$(cd "$(dirname "$0")/.." && pwd)/src/vendor/libmizu"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DEST="$ROOT/src/vendor/libmizu"
 
 workdir=""
 cleanup() { if [ -n "$workdir" ]; then rm -rf "$workdir"; fi; }
@@ -26,6 +28,15 @@ trap cleanup EXIT
 
 if [ -n "${LIBMIZU_SRC:-}" ]; then
   src_root="$LIBMIZU_SRC"
+  if ! requested="$(git -C "$src_root" rev-parse --verify "${REF}^{commit}")"; then
+    echo "vendor-libmizu: FAIL — $REF is not a commit in LIBMIZU_SRC" >&2
+    exit 1
+  fi
+  actual="$(git -C "$src_root" rev-parse HEAD)"
+  if [ "$actual" != "$requested" ]; then
+    echo "vendor-libmizu: FAIL — LIBMIZU_SRC is at $actual, not $REF ($requested)" >&2
+    exit 1
+  fi
 else
   workdir="$(mktemp -d)"
   if printf '%s' "$REF" | grep -qE '^[0-9a-f]{40}$'; then
@@ -43,8 +54,12 @@ fi
 
 commit="$(git -C "$src_root" rev-parse HEAD)"
 commit_date="$(git -C "$src_root" log -1 --format=%cI HEAD)"
-if [ -n "$(git -C "$src_root" status --porcelain -- src include)" ]; then
-  commit="$commit-dirty"   # LIBMIZU_SRC with uncommitted changes
+if [ -n "$(git -C "$src_root" status --porcelain)" ]; then
+  if [ "${LIBMIZU_ALLOW_DIRTY:-}" != "1" ]; then
+    echo "vendor-libmizu: FAIL — dirty source tree (set LIBMIZU_ALLOW_DIRTY=1 to allow)" >&2
+    exit 1
+  fi
+  commit="$commit-dirty"
 fi
 
 # The directory is fully generated: clear stale files before repopulating.
@@ -66,7 +81,7 @@ done
 
 # The golden interop corpus rides the same pin as the core: a spec change
 # and its fixtures arrive in one re-vendor.
-FIXDEST="$(cd "$(dirname "$0")/.." && pwd)/tests/interop-corpus"
+FIXDEST="$ROOT/tests/interop-corpus"
 mkdir -p "$FIXDEST"
 cp "$src_root/tests/interop/cases.txt" "$FIXDEST/cases.txt"
 cp "$src_root/tests/interop/corpus.txt" "$FIXDEST/corpus.txt"
@@ -86,7 +101,9 @@ fi
   echo "commit-date: $commit_date"
   echo "license: MIT (same author) — see upstream LICENSE"
   echo
-  (cd "$DEST" && shasum -a 256 *.c *.h)
+  (cd "$ROOT" && shasum -a 256 \
+    src/vendor/libmizu/*.c src/vendor/libmizu/*.h \
+    tests/interop-corpus/cases.txt tests/interop-corpus/corpus.txt)
 } > "$DEST/VENDOR"
 
 echo "vendored libmizu @ $REF ($commit) into $DEST"

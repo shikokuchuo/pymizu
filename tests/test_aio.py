@@ -119,6 +119,14 @@ def test_channel_spin_arm_errors():
         async def main():
             with pytest.raises(pymizu.MizuError):
                 ch.recv_async()
+            st = ch._h._aio
+            if (
+                st is None
+                or st.armed
+                or st.fifo
+                or (st.wants, st.batches) != (0, 0)
+            ):
+                raise AssertionError("failed arm left channel state enrolled")
 
         asyncio.run(main())
     finally:

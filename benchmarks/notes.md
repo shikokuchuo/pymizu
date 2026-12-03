@@ -2129,3 +2129,32 @@ changed in the README and docs tables.
 
 The pipelined pool figure is the best of 2,700 isolated reps; no
 best-known swap.
+
+## 2026-12-03 — preliminary snapshot and rollback hardening
+
+A/B isolation, log only: `a4e1252` against the preliminary working tree.
+Python 3.14.8, Apple clang 21 with the project's release `-O3 -flto`, M4 Pro;
+fresh in-place release builds with identical flags. Twenty alternating AB/BA
+pairs per row, one raw measurement per invocation. The synchronous burst row
+also has an independent 40-pair repeat. There is no best-known update.
+
+| row | baseline median | candidate median | paired difference median (IQR) | paired ratio median |
+|---|---:|---:|---:|---:|
+| synchronous channel | 0.3940 us | 0.3870 us | -0.0112 (0.0798) us | 0.971 |
+| synchronous pool | 0.9193 us | 0.9231 us | -0.0141 (0.0814) us | 0.984 |
+| synchronous burst | 0.4716 us | 0.4844 us | 0.0159 (0.0312) us | 1.035 |
+| synchronous burst (40-pair repeat) | 0.4582 us | 0.4606 us | 0.0139 (0.0481) us | 1.031 |
+| single-task async collect | 0.2513 us | 0.2485 us | -0.0043 (0.0117) us | 0.983 |
+| already-terminal async enrollment | 0.4442 us | 0.4490 us | -0.0074 (0.0596) us | 0.984 |
+| async burst drain | 0.4714 us | 0.4726 us | 0.0046 (0.0396) us | 1.010 |
+| executor collection | 5.1927 us | 5.3703 us | -0.0041 (0.9993) us | 1.000 |
+
+Correctness-cost exception: the synchronous burst comparison repeats a roughly
+3% (14 ns/task) candidate cost for the core's new central validation of the
+snapshot's payload span. That release check rejects a torn peer header before
+any binding read and is retained deliberately. All other rows sit within their
+paired spreads.
+
+Status: full suite, deterministic hooks, optimized rollback regression, ruff
+and pyrefly green; the new vendor, FIFO and `Channel.drop` regressions fail on
+the baseline for the intended reasons.

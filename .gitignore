@@ -11,4 +11,5 @@ wheelhouse/
 .coverage*
 /coverage.lcov
 /c-cov/
+benchmarks/raw/
 *.profraw

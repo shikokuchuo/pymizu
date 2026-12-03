@@ -3838,7 +3838,7 @@ fail:
    directory entries (a remote leaf's region hold deduped on the block),
    names and row.names off the root blob, the tree's loan anchor on the
    shell. r_attrs the extended frame's stash (NULL for the plain form),
-   a reference stolen on success. */
+   borrowed and incremented only when installed on a successful shell. */
 static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
                             const uint8_t *base, size_t size, int64_t n,
                             const attr_ent *nm, const attr_ent *rn,
@@ -3849,17 +3849,14 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
   if (n == 0 || n > (int64_t) (1u << 20)) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
                     "(a frame without columns)");
-    goto fail_early;
+    return NULL;
   }
   int ncols = (int) n;
 #ifdef MIZU_TEST_HOOKS
-  if (pymizu_test_alloc_fail("frame-cols")) goto fail_early;
+  if (pymizu_test_alloc_fail("frame-cols")) return NULL;
 #endif
   frame_cols *fc = frame_cols_new(ncols, 0);
-  if (fc == NULL) {
-    (void) PyErr_NoMemory();
-    goto fail_early;
-  }
+  if (fc == NULL) return PyErr_NoMemory();
   int64_t nrow = -1;
   for (int i = 0; i < ncols; i++) {
     if (tree_column(base, size, i, &fc->cols[i], fc, depth) < 0) goto fail;
@@ -3888,21 +3885,18 @@ static PyObject *tree_frame(PyObject *Py_UNUSED(owner), PyObject *loan,
     self->loan_root = shm != NULL &&
       base == (const uint8_t *) mizu_shm_addr(shm);
   }
+  Py_XINCREF(r_attrs);
   self->r_attrs = r_attrs;
   return (PyObject *) self;
-fail_early:
-  Py_XDECREF(r_attrs);
-  return NULL;
 fail:
-  Py_XDECREF(r_attrs);
   frame_cols_decref(fc);
   return NULL;
 }
 
 #ifdef MIZU_TEST_HOOKS
 /* Drive tree_frame's two returns before column access. The observer owns one
-   reference until its count is read; any remaining caller reference is then
-   cleaned up so the injector itself leaks nothing. */
+   reference until its count is read; the caller drops its own reference on
+   every outcome. */
 PyObject *pymizu_test_r_attrs_early(PyObject *Py_UNUSED(module), PyObject *arg) {
   const long n = PyLong_AsLong(arg);
   if (n == -1 && PyErr_Occurred()) return NULL;
@@ -3915,10 +3909,8 @@ PyObject *pymizu_test_r_attrs_early(PyObject *Py_UNUSED(module), PyObject *arg) 
   if (stash == NULL) return NULL;
   pymizu_test_r_attrs_arm();
   PyObject *out = tree_frame(NULL, Py_None, NULL, 0, n, NULL, NULL, stash, 0);
+  Py_DECREF(stash);
   if (out != NULL) {
-    /* Success transferred the caller's reference to out; the observer owns
-       the only other one, so neither a second stash DECREF nor a dangling
-       observed reference survives this diagnostic path. */
     Py_DECREF(out);
     PyObject *ignored = pymizu_test_r_attrs_finish();
     Py_XDECREF(ignored);
@@ -3929,12 +3921,9 @@ PyObject *pymizu_test_r_attrs_early(PyObject *Py_UNUSED(module), PyObject *arg) 
   PyObject *result = pymizu_test_r_attrs_finish();
   if (result == NULL || !PyLong_Check(result)) {
     Py_XDECREF(result);
-    Py_DECREF(stash);
     PyErr_SetString(PyExc_RuntimeError, "r_attrs was not observed");
     return NULL;
   }
-  const long refs = PyLong_AsLong(result);
-  if (refs > 1) Py_DECREF(stash);
   return result;
 }
 #endif
@@ -3957,8 +3946,10 @@ static PyObject *tree_home(PyObject *owner, PyObject *loan,
       class_ends_dataframe(cls)) {
     PyObject *r_attrs = NULL;
     if (frame_stash_build(ents, nent, cls, &r_attrs) < 0) return NULL;
-    return tree_frame(owner, loan, base, size, n, nm, rn, r_attrs,
-                      depth);
+    PyObject *out = tree_frame(owner, loan, base, size, n, nm, rn, r_attrs,
+                               depth);
+    Py_XDECREF(r_attrs);
+    return out;
   }
   ixr_no_home(ents, nent, "an attributed list");
   return NULL;
