@@ -74,6 +74,11 @@ def test_prepared_map_direct_init():
         pymizu.PreparedMap(object(), abs, [1])
 
 
+def test_created_channel_drop_is_none():
+    with pymizu.Channel.create("pass") as ch:
+        assert ch.drop is None
+
+
 def test_channel_attach_bad_token():
     with pytest.raises(ValueError, match="malformed join token"):
         pymizu.Channel._attach("nope")

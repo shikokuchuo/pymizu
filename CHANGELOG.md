@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an unowned task running or a stale asynchronous waiter behind.
 - Rejecting a malformed incoming R data frame no longer leaks Python
   references.
+- Fixed failed `Channel.recv_async()` calls under `python -O` interfering
+  with later receives.
+- `Channel.drop` now returns `None` for channels created with
+  `Channel.create()` instead of raising `AttributeError`.
 
 ### Removed
 

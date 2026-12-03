@@ -84,6 +84,7 @@ package). The governing design document is the ipc plan in the libmizu repo
 pip install .            # builds the extension (setuptools backend)
 pip install -e ".[dev]"  # editable + dev tools (pytest, ruff, pyrefly, ...)
 python -m pytest         # testpaths/addopts configured in pyproject.toml
+python -O -m pytest tests/test_aio.py::test_channel_spin_arm_errors -q # optimized rollback regression
 make test-hooks          # dedicated MIZU_TEST_HOOKS objects + injector tests
 make check-release-hooks # clean release rebuild + hook-symbol absence proof
 bash tools/test-sanitize.sh # Linux clang ASan/UBSan, all binding + core C
@@ -99,7 +100,8 @@ make help    # the self-documenting developer interface: install, test,
 python3 ../libmizu/tools/paired_ab.py --baseline '<one-raw-measurement command>' \
   --candidate '<one-raw-measurement command>' --pairs 30 --output benchmarks/raw/row.json
 # Both arms must be fresh release builds with identical compiler / LTO flags.
-# Record real candidate results and the raw JSON path in benchmarks/notes.md.
+# Record real candidate results in benchmarks/notes.md; never add raw JSON paths
+# or other raw-sample references.
 
 great-docs build       # build the docs site (config docs/great-docs.yml)
 great-docs preview     # local preview server
@@ -181,7 +183,8 @@ tier: version-pinned per libmizu minor release, may change without
 deprecation), never `internal.h` — only vendored core TUs include it.
 Vendored files are never edited by hand: changes go upstream to libmizu
 and are pulled by re-running the script (`LIBMIZU_SRC=~/r/libmizu
-tools/vendor-libmizu.sh` for a local checkout). Pool submitter bindings
+tools/vendor-libmizu.sh` for a local checkout at the requested ref; a
+dirty checkout additionally needs `LIBMIZU_ALLOW_DIRTY=1`). Pool submitter bindings
 set `MIZU_BINDING_SPLIT_WAITER` (libmizu 8ea7867): the executor's drain
 collects on the listener thread while user threads submit, and the flag
 makes the core hand every collect-side release to the submitting thread

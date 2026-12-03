@@ -194,7 +194,7 @@ class Channel:
     _recv: _Callable[..., _Any]  # by _wrap (one allocation per handle,
     _send_batch: _Callable[..., _Any]  # not one per call)
     _recv_batch: _Callable[..., _Any]
-    drop: bytes  # set by _attach()
+    drop: bytes | None
 
     def __init__(self):
         raise TypeError("use Channel.create() or Channel._attach()")
@@ -208,6 +208,7 @@ class Channel:
         self._recv = handle.recv
         self._send_batch = handle.send_batch
         self._recv_batch = handle.recv_batch
+        self.drop = None
         return self
 
     @classmethod

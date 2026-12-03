@@ -322,7 +322,8 @@ def chan_recv_async(
         except BaseException:
             # a spin channel, a destroyed handle: the waiter never
             # enrolled — it is still the just-appended tail
-            assert st.fifo.pop() is fut
+            popped = st.fifo.pop()
+            assert popped is fut
             st.wants -= want
             if batch:
                 st.batches -= 1
