@@ -1742,6 +1742,39 @@ def test_r_peer_frame_remote_columns(r_mizu):
     assert _settled_refcount(d["r"].base, target=rc - 1) == rc - 1
 
 
+R_FRAME_REMOTE_STR_COLUMN = r"""
+x <- rep(c("alpha", NA_character_, "beta"), length.out = 300000L)
+mizu::mizu_send(ch, x)
+v <- mizu::mizu_recv(ch, timeout = 60)
+df <- data.frame(a = seq_along(v), s = seq_along(v))
+df[["s"]] <- v
+mizu::mizu_send(ch, df)
+mizu::mizu_send(ch, c(.Call(mizu:::mizu_zc_view_check, v), identical(v, x)))
+"""
+
+
+def test_r_peer_frame_remote_mizs_root(r_mizu):
+    # a received top-level string view re-used as a frame column resolves
+    # through the remote leaf's bare-name MIZS root arm
+    pa = pytest.importorskip("pyarrow")
+    ch = pymizu.Channel.create(R_FRAME_REMOTE_STR_COLUMN, launcher=r_mizu)
+    try:
+        x = ch.recv(60)
+        assert type(x).__name__ == "_ShmStrView"
+        assert ch.send(x) is None
+        f = ch.recv(60)
+        want = ["alpha", None, "beta"] * 100000
+        assert f.to_dict()["s"] == want
+        t = pa.table(f)
+        col = t.column("s")
+        assert col.type == pa.large_string()
+        assert col.null_count == 100000
+        assert col.slice(0, 6).to_pylist() == want[:6]
+        assert ch.recv(60).tolist() == [1, 1]
+    finally:
+        ch.close()
+
+
 R_STRVIEW_DEATH = r"""
 mizu::mizu_send(ch, rep(c("x", "y"), 50000))
 mizu::mizu_recv(ch, timeout = 30)

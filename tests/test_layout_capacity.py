@@ -204,6 +204,63 @@ def test_layout_label_change_between_size_and_write_rolls_back():
         h.destroy()
 
 
+class FailOnceAfterValidation(list):
+    def __init__(self, values, validation_calls):
+        super().__init__(values)
+        self.validation_calls = validation_calls
+        self.calls = 0
+        self.failed = False
+
+    def __getitem__(self, index):
+        self.calls += 1
+        if self.calls == self.validation_calls + 1:
+            self.failed = True
+            raise IndexError("labels changed")
+        return super().__getitem__(index)
+
+
+def test_layout_names_failure_during_size_falls_back():
+    h, p = foreign_pair(CAPS_R | (1 << 7))
+    value = np.arange(40_000, dtype=np.float64).view(pymizu.DimArray)
+    expected = tuple(f"n{i}" for i in range(len(value)))
+    labels = FailOnceAfterValidation(expected, len(value))
+    value.names = labels
+    try:
+        assert h.send(value) is None
+        got = p.recv(10)
+        assert labels.failed
+        assert got.names == expected
+        assert np.array_equal(np.asarray(got), np.asarray(value))
+        assert h.send({"after": 1}) is None
+        assert p.recv(timeout=5) == {"after": 1}
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+def test_layout_dimnames_failure_during_size_falls_back():
+    h, p = foreign_pair(CAPS_R | (1 << 7))
+    value = np.arange(40_000, dtype=np.float64).reshape(200, 200)
+    value = value.view(pymizu.DimArray)
+    expected = (
+        tuple(f"r{i}" for i in range(200)),
+        tuple(f"c{i}" for i in range(200)),
+    )
+    dimnames = FailOnceAfterValidation(expected, 2)
+    value.dimnames = dimnames
+    try:
+        assert h.send(value) is None
+        got = p.recv(10)
+        assert dimnames.failed
+        assert got.dimnames == expected
+        assert np.array_equal(np.asarray(got), np.asarray(value))
+        assert h.send({"after": 1}) is None
+        assert p.recv(timeout=5) == {"after": 1}
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_mizl_remote_validity_tail_has_exact_final_extent():
     h, p = foreign_pair()
     try:

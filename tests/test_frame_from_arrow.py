@@ -768,6 +768,21 @@ def test_from_arrow_uint64_copy_arms():
     assert d2["u"].tolist() == [2**63 + k for k in range(2, 7)]
 
 
+def test_from_arrow_raw_stream_masked_numeric_readers():
+    prod = RawArrowStream(
+        [
+            ("i", "i", [([10, 20, 30], [1, 0, 1])]),
+            ("L", "u", [([10, 20, 30], [1, 0, 1])]),
+        ]
+    )
+    d = pymizu.Frame.from_arrow(prod).to_dict()
+    for name in ("i", "u"):
+        assert d[name].dtype == np.float64
+        assert d[name][0] == 10.0
+        assert np.isnan(d[name][1])
+        assert d[name][2] == 30.0
+
+
 def test_from_arrow_uint64_nulls_region_roundtrip():
     # a uint64 column with nulls crosses the region tier verbatim: the
     # nulls and the past-int64 lanes survive the receive and re-export

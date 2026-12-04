@@ -97,6 +97,18 @@ def test_stash_validation():
     m4 = _dimarray(np.arange(6).reshape(2, 3).astype(np.float64))
     m4.r_class = "table"
     _decline(m4, "requires dimnames")
+    n = _dimarray(np.arange(3).astype(np.float64))
+    n.names = ("a", 1, "c")
+    _decline(n, "names must have 3 entries")
+    z = _dimarray(np.array(1.0))
+    z.names = ("scalar",)
+    _decline(z, "labels ride a 1..32-dimensional array")
+    m5 = _dimarray(np.arange(6).reshape(2, 3).astype(np.float64))
+    m5.names = ("a", "b", "c", "d", "e", "f")
+    _decline(m5, "names rides a 1-D array only")
+    m6 = _dimarray(np.arange(6).reshape(2, 3).astype(np.float64))
+    m6.dimnames = (("r1", "r2"),)
+    _decline(m6, "dimnames must have 2 entries")
 
 
 def test_labeled_emission_round_trips():

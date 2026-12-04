@@ -938,6 +938,56 @@ def test_tasks_enroll_reports_readiness():
         wk.destroy()
 
 
+def test_singles_verbs_validate_arguments(pool):
+    other = pymizu.Pool.create(1)
+    try:
+        task = other.submit(square, 5)
+
+        async def main():
+            fut = asyncio.get_running_loop().create_future()
+            with pytest.raises(TypeError, match="exactly 2 arguments"):
+                pool._h._singles_add(task)
+            with pytest.raises(TypeError, match="not a task handle"):
+                pool._h._singles_add(object(), fut)
+            with pytest.raises(ValueError, match="belong to this pool"):
+                pool._h._singles_add(task, fut)
+            with pytest.raises(TypeError, match="not a task handle"):
+                pool._h._singles_remove(object())
+
+        asyncio.run(main())
+        assert task.collect(timeout=5) == 25
+    finally:
+        other.stop()
+
+
+def test_tasks_enroll_validates_arguments(pool):
+    task = pool.submit(square, 5)
+    with pytest.raises(TypeError, match="1 or 2 arguments"):
+        pool._h._tasks_enroll()
+    with pytest.raises(TypeError, match="1 or 2 arguments"):
+        pool._h._tasks_enroll([task], False, False)
+    with pytest.raises(TypeError, match="not a task handle"):
+        pool._h._tasks_enroll([task, object()])
+    assert task.collect(timeout=5) == 25
+
+
+def test_tasks_release_validates_and_tolerates_destroy():
+    pool = pymizu.Pool.create(1)
+    try:
+        task = pool.submit(square, 5)
+        pool._h._tasks_enroll([task])
+        with pytest.raises(TypeError, match="not a task handle"):
+            pool._h._tasks_release([task, object()])
+        assert task.collect(timeout=5) == 25
+
+        task = pool.submit(square, 6)
+        pool._h._tasks_enroll([task])
+        pool.destroy()
+        assert pool._h._tasks_release([task]) is None
+    finally:
+        pool.destroy()
+
+
 def test_pool_destroy_settles():
     p = pymizu.Pool.create(1)
 
@@ -1130,6 +1180,90 @@ def test_collect_async_terminal_error_rejects(pool):
             await fut
 
     asyncio.run(main())
+
+
+def test_singles_add_terminal_outcomes_settle_immediately(pool):
+    async def main():
+        tasks = [pool.submit(square, 5), pool.submit(fail_at, 4, 4)]
+        deadline = time.monotonic() + 5
+        while not all(pool._h._tasks_terminal(tasks)):
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        loop = asyncio.get_running_loop()
+        futs = [loop.create_future() for _ in tasks]
+        for task, fut in zip(tasks, futs, strict=True):
+            pool._h._singles_add(task, fut)
+        assert futs[0].result() == 25
+        with pytest.raises(pymizu.TaskError):
+            futs[1].result()
+        assert [task.state for task in tasks] == ["collected", "collected"]
+
+    asyncio.run(main())
+
+
+def test_singles_add_stale_task_rejects_immediately(pool):
+    async def main():
+        task = pool.submit(square, 5)
+        deadline = time.monotonic() + 5
+        while not pool._h._tasks_terminal([task])[0]:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert task.collect(timeout=0) == 25
+        fut = asyncio.get_running_loop().create_future()
+        pool._h._singles_add(task, fut)
+        with pytest.raises(pymizu.MizuError, match="already collected"):
+            fut.result()
+        assert task.state == "collected"
+
+    asyncio.run(main())
+
+
+def test_singles_add_cancelled_future_consumes_task(pool):
+    async def main():
+        tasks = [pool.submit(square, 5), pool.submit(square, 6)]
+        deadline = time.monotonic() + 5
+        while not all(pool._h._tasks_terminal(tasks)):
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert tasks[1].collect(timeout=0) == 36
+        loop = asyncio.get_running_loop()
+        futs = [loop.create_future() for _ in tasks]
+        for fut in futs:
+            fut.cancel()
+        for task, fut in zip(tasks, futs, strict=True):
+            with pytest.raises(asyncio.InvalidStateError):
+                pool._h._singles_add(task, fut)
+        assert [fut.cancelled() for fut in futs] == [True, True]
+        assert [task.state for task in tasks] == ["collected", "collected"]
+
+    asyncio.run(main())
+
+
+def test_singles_add_closed_loop_settles_task():
+    pool = pymizu.Pool.create(1)
+    try:
+        tasks = [pool.submit(square, 5), pool.submit(square, 6)]
+        deadline = time.monotonic() + 5
+        while not all(pool._h._tasks_terminal(tasks)):
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        assert tasks[1].collect(timeout=0) == 36
+
+        async def make_futures():
+            futs = [asyncio.get_running_loop().create_future() for _ in tasks]
+            for fut in futs:
+                fut.add_done_callback(lambda f: None)
+            return futs
+
+        futs = asyncio.run(make_futures())
+        for task, fut in zip(tasks, futs, strict=True):
+            pool._h._singles_add(task, fut)
+        assert futs[0].result() == 25
+        with pytest.raises(pymizu.MizuError, match="already collected"):
+            futs[1].result()
+        assert [task.state for task in tasks] == ["collected", "collected"]
+    finally:
+        pool.destroy()
 
 
 def test_waiter_future_does_not_pin_pool():

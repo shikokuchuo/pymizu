@@ -1733,6 +1733,18 @@ def test_difftime_out_of_range_no_home():
         _read(bytes(s))
 
 
+def test_posixct_out_of_range_no_home():
+    s = bytearray(b"I\x01\x0f")
+    s += _ix_vec(0x08, struct.pack("<d", 1e13), 1)
+    s += b"\x0d" + (1).to_bytes(8, "little")
+    s += _ix_key("class") + b"\x0b" + (2).to_bytes(8, "little")
+    s += _ix_strelt("POSIXct") + _ix_strelt("POSIXt")
+    with pytest.raises(
+        pymizu.MizuError, match="no portable home for this POSIXct value"
+    ):
+        _read(bytes(s))
+
+
 def test_frame_row_names_malformed():
     intv3 = _ix_vec(0x07, struct.pack("<3i", 1, 2, 3), 3)
     strv3 = _ix_vec(

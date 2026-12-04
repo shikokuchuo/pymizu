@@ -173,6 +173,34 @@ def test_spec_task_conversion_warning_survives_the_rewrite():
         assert "200000 uint64 value(s)" in str(conv[0].message)
 
 
+@pytest.mark.parametrize("kind", ["reference", "rewrite"])
+def test_spec_task_conversion_warning_rolls_back(kind):
+    np = pytest.importorskip("numpy")
+    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    worker = _pymizu._pool_worker_join(h.token, 0, _ident=(2, 31))
+    pool = pymizu.Pool._wrap(h)
+    try:
+        if kind == "reference":
+            args = (
+                np.arange(40_000, dtype=np.float64),
+                np.array([2**63], dtype=np.uint64),
+            )
+        else:
+            args = (np.full(200_000, 2**63, dtype=np.uint64),)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.raises(RuntimeWarning, match="uint64"):
+                pool.submit(pymizu.call("base::identity", *args), timeout=0)
+        assert h.dump()["tasks"] == []
+        pool.submit(
+            pymizu.call("base::length", np.arange(4, dtype=np.int64)),
+            timeout=0,
+        ).cancel()
+    finally:
+        worker.leave()
+        h.destroy()
+
+
 def test_pool_word_zero_and_attach_race():
     h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
     try:
