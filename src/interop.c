@@ -266,10 +266,11 @@ static void ixw_account(ixw *w, size_t n) {
         if (wrote_ != n_) { \
           (w)->overflow = 1; (w)->dst = NULL; \
         } \
+        (w)->total += n_; \
       } else { \
         (w)->overflow = 1; (w)->dst = NULL; \
+        ixw_account((w), n_); \
       } \
-      ixw_account((w), n_); \
     } \
   } while (0)
 
@@ -7389,11 +7390,11 @@ static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang) {
     PyErr_SetString(MizuError, "pymizu: invalid interchange stream size");
     return NULL;
   }
-  uint8_t *buf = malloc(n);
-  if (buf == NULL) return PyErr_NoMemory();
+  PyObject *out = PyBytes_FromStringAndSize(NULL, (Py_ssize_t) n);
+  if (out == NULL) return NULL;
   ixw w2;
   memcpy(&w2, w, sizeof(w2));
-  w2.dst = buf;
+  w2.dst = (uint8_t *) PyBytes_AS_STRING(out);
   w2.total = 0;
   w2.decline = 0;
   w2.limit = n;
@@ -7403,17 +7404,14 @@ static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang) {
   pymizu_test_short_rewrite(&w2.total);
 #endif
   if (w2.overflow || w2.decline || w2.total != n) {
-    free(buf);
+    Py_DECREF(out);
     PyErr_SetString(MizuError, "pymizu: interop write mismatch");
     return NULL;
   }
   if (mizu_py_cvt_warn(&w2.warn, warn_lang) != 0) {
-    free(buf);
+    Py_DECREF(out);
     return NULL;
   }
-  PyObject *out = PyBytes_FromStringAndSize((const char *) buf,
-                                            (Py_ssize_t) n);
-  free(buf);
   return out;
 }
 

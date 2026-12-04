@@ -413,16 +413,17 @@ uint8_t *mizu_py_stage_reserve(size_t n, mizu_slot_hdr *hdr,
 #ifdef MIZU_TEST_HOOKS
   pymizu_test_stage_bytes_size(&n);
 #endif
-  if (n > SIZE_MAX - 63) {
-    PyErr_SetString(PyExc_OverflowError,
-                    "pymizu: payload reservation alignment overflow");
-    return NULL;
-  }
   uint8_t *dst = mizu_stage_bytes(h, n, hdr, payload, inline_max);
 #ifdef MIZU_TEST_HOOKS
   pymizu_test_stage_bytes_done(dst == NULL);
 #endif
-  if (dst == NULL) raise_stage_error(h, n);
+  if (dst == NULL) {
+    if (n > SIZE_MAX - 63)
+      PyErr_SetString(PyExc_OverflowError,
+                      "pymizu: payload reservation alignment overflow");
+    else
+      raise_stage_error(h, n);
+  }
   return dst;
 }
 
@@ -436,10 +437,16 @@ static int stage_bytes(const uint8_t *src, size_t n, mizu_slot_hdr *hdr,
     hdr->aux = 0;
     return 0;
   }
+  if (n <= (size_t) inline_max) {
+    memcpy(payload, src, n);
+    hdr->kind = MIZU_KIND_INLINE;
+    hdr->len = (uint32_t) n;
+    hdr->aux = MIZU_AUX_F_KEEPERLESS;
+    return 0;
+  }
   uint8_t *dst = mizu_py_stage_reserve(n, hdr, payload, inline_max, h);
   if (dst == NULL) return 1;
   memcpy(dst, src, n);
-  if (n <= (size_t) inline_max) hdr->aux = MIZU_AUX_F_KEEPERLESS;
   return 0;
 }
 
@@ -904,25 +911,30 @@ static int codec_write_fits(const uint8_t *p, const uint8_t *end,
 }
 
 static int codec_put_scalar(uint8_t **p, const uint8_t *end, PyObject *o) {
-  uint64_t sz = 0;
-  if (codec_scalar_size(o, &sz) < 0 || !codec_write_fits(*p, end, sz))
-    return -1;
   if (o == Py_None) {
+    if (!codec_write_fits(*p, end, 1)) return -1;
     *(*p)++ = PYMIZU_TAG_NONE;
     return 0;
   }
   switch (codec_tag_of(o)) {
   case PYMIZU_TAG_BOOL:
+    if (!codec_write_fits(*p, end, 2)) return -1;
     *(*p)++ = PYMIZU_TAG_BOOL;
     *(*p)++ = (uint8_t) (o == Py_True);
     return 0;
   case PYMIZU_TAG_INT: {
-    *(*p)++ = PYMIZU_TAG_INT;
     long long v = PyLong_AsLongLong(o);
+    if (v == -1 && PyErr_Occurred()) {
+      PyErr_Clear();
+      return -1;
+    }
+    if (!codec_write_fits(*p, end, 9)) return -1;
+    *(*p)++ = PYMIZU_TAG_INT;
     codec_put64(p, (uint64_t) v);
     return 0;
   }
   case PYMIZU_TAG_FLOAT: {
+    if (!codec_write_fits(*p, end, 9)) return -1;
     *(*p)++ = PYMIZU_TAG_FLOAT;
     double d = PyFloat_AS_DOUBLE(o);
     uint64_t u;
@@ -931,23 +943,30 @@ static int codec_put_scalar(uint8_t **p, const uint8_t *end, PyObject *o) {
     return 0;
   }
   case PYMIZU_TAG_STR: {
-    *(*p)++ = PYMIZU_TAG_STR;
     Py_ssize_t n;
     const char *s = PyUnicode_AsUTF8AndSize(o, &n);
+    if (s == NULL) {
+      PyErr_Clear();
+      return -1;
+    }
+    if (!codec_write_fits(*p, end, 5 + (uint64_t) n)) return -1;
+    *(*p)++ = PYMIZU_TAG_STR;
     codec_put32(p, (uint32_t) n);
     memcpy(*p, s, (size_t) n);
     *p += n;
     return 0;
   }
-  default: {   /* PYMIZU_TAG_BYTES */
-    *(*p)++ = PYMIZU_TAG_BYTES;
+  case PYMIZU_TAG_BYTES: {
     Py_ssize_t n = PyBytes_GET_SIZE(o);
+    if (!codec_write_fits(*p, end, 5 + (uint64_t) n)) return -1;
+    *(*p)++ = PYMIZU_TAG_BYTES;
     codec_put32(p, (uint32_t) n);
     memcpy(*p, PyBytes_AS_STRING(o), (size_t) n);
     *p += n;
     return 0;
   }
   }
+  return -1;
 }
 
 // The fused size/write walk (stage_codec's) ------------------------------------
@@ -1992,6 +2011,8 @@ static int mapres_put_item(uint8_t **p, PyObject *it,
   }
 }
 
+/* A later pickle or history __index__ can grow an earlier batch, so the
+   whole-plan extent cannot replace this leaf's current-size check. */
 static int mapres_write_leaf(uint8_t **p, const uint8_t *end,
                              PyObject *batch, const mapres_leaf *lp) {
   uint64_t size;

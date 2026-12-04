@@ -2262,3 +2262,31 @@ W5-P079 now uses checked int64 arithmetic with exact boundary regressions;
 W5-P068's ref+spill assertion was already present and is unchanged. Focused
 layout/interop tests: 141 pass, 3 release-hook skips. Final debug+hooks suite:
 1262 pass, 1 platform skip.
+
+## 2026-12-04 — Writer capacity cleanup
+
+A/B isolation, log only: `caa68e1` against the current working tree. Python
+3.14.8, Apple clang 21 with the project's release `-O3 -flto`, M4 Pro; fresh
+wheel builds with identical flags and no debug or test hooks. Twenty
+alternating AB/BA pairs per row, two warmups per arm, using single-measurement
+in-process harnesses. No best-known update.
+
+| row | baseline median | candidate median | paired difference median (IQR) | paired ratio median |
+|---|---:|---:|---:|---:|
+| `interop_nested_spill` | 365.7737 us | 368.1431 us | -1.3196 (16.6472) us | 0.996 |
+| `layout_MIZH` | 10.0920 us | 10.0265 us | -0.1021 (0.8294) us | 0.990 |
+| `layout_MIZH_temporal` | 21.7657 us | 16.0675 us | -5.7854 (0.3378) us | 0.734 |
+| `layout_MIZH_labeled` | 20.4169 us | 16.9771 us | -3.4397 (0.4313) us | 0.832 |
+| `layout_MIZL` | 312.0510 us | 309.7931 us | -1.8385 (7.0340) us | 0.994 |
+| `task_spill` | 1.9513 us | 1.9219 us | -0.0442 (0.1754) us | 0.979 |
+| `map_result_trivial` | 0.3591 us | 0.3575 us | -0.0019 (0.0113) us | 0.995 |
+| `pickle_inline` | 0.8983 us | 0.8907 us | -0.0072 (0.0166) us | 0.992 |
+
+Direct temporal body writes and cached labeled-attribute extents are clear
+wins; the remaining rows are neutral to modestly faster. A whole-map preflight
+was rejected before the final candidate: a later pickle or history `__index__`
+can mutate an earlier batch's geometry, so the per-leaf current-size check
+stays. The map-result row is the unchanged-writer control.
+
+Status: focused debug+hooks capacity/fault tests 55 pass; release capacity
+tests 11 pass, 44 hook-only skips; release symbol proof green.
