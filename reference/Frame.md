@@ -4,7 +4,7 @@ A data.frame's Python home: named columns with a row count.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L45-L57)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L76-L88)
 
 ``` python
 Frame()
@@ -27,7 +27,7 @@ to_dict() returns the columns as a dict without an Arrow library, and **arrow_c_
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L55)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L86)
 
 ``` python
 __arrow_c_stream__(requested_schema=None)
@@ -41,7 +41,7 @@ Return len(self).
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L56)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L87)
 
 ``` python
 __len__()
@@ -53,7 +53,7 @@ from_arrow(obj) -\> Frame
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L53-L54)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L84-L85)
 
 ``` python
 from_arrow(obj)
@@ -108,7 +108,7 @@ to_dict() -\> dict
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L52)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L83)
 
 ``` python
 to_dict()

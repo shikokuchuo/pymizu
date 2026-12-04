@@ -4,7 +4,7 @@ The executing worker died mid-task. Carries 'slot' and 'pid' attributes identify
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L89-L95)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L120-L126)
 
 ``` python
 WorkerDiedError()

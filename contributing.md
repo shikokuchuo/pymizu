@@ -40,4 +40,4 @@ This project is released with a [Contributor Code of Conduct](https://github.com
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the project's [MIT license](LICENSE).
+By contributing, you agree that your contributions are licensed under the project's [MIT license](license.md).

@@ -4,7 +4,7 @@ The task callable raised. Carries 'remote_type' and 'detail' attributes describi
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L82-L87)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L113-L118)
 
 ``` python
 TaskError()
