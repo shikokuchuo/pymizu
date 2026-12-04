@@ -196,7 +196,8 @@ typedef mizu_arrow_warn cvt_warn;
 int mizu_py_stage_bytes(const uint8_t *src, size_t n, mizu_slot_hdr *hdr,
                         uint8_t *payload, uint32_t inline_max, mizu_handle *h);
 uint8_t *mizu_py_stage_reserve(size_t n, mizu_slot_hdr *hdr,
-                               uint8_t *payload, mizu_handle *h);
+                               uint8_t *payload, uint32_t inline_max,
+                               mizu_handle *h);
 /* The module, or NULL with no error set when numpy is absent. */
 PyObject *mizu_py_numpy_module(void);
 PyObject *mizu_py_numpy_empty(void);    /* cached np.empty, a new reference */
@@ -465,8 +466,9 @@ void mizu_py_labels_clear(ix_labels *lb);
 /* The 'I' emission halves of the labeled shapes (layout.c's blob
    writers): NULL dst sizes, a real dst writes behind the size pass's
    count (the put helpers' discipline). */
-size_t mizu_py_ix_labels_strv(uint8_t *dst, PyObject *seq, Py_ssize_t n);
-size_t mizu_py_ix_dimnames(uint8_t *dst, PyObject *dimnames,
+size_t mizu_py_ix_labels_strv(uint8_t *dst, size_t cap, PyObject *seq,
+                              Py_ssize_t n);
+size_t mizu_py_ix_dimnames(uint8_t *dst, size_t cap, PyObject *dimnames,
                            PyObject *axis_names, int nd);
 
 /* The REF gates' label compare: the MIZH root blob's labels against the
@@ -599,5 +601,15 @@ PyObject *pymizu_tree_walk_path_depth(PyObject *owner, PyObject *loan,
    Frame, and a frame nested in a received list tree). Borrowed
    reference. */
 PyObject *mizu_py_frame_loan(PyObject *obj);
+
+#ifdef MIZU_TEST_HOOKS
+PyObject *pymizu_test_ix_fill(PyObject *module, PyObject *args);
+PyObject *pymizu_test_ix_runner_fill(PyObject *module, PyObject *args);
+PyObject *pymizu_test_ix_attr_fill(PyObject *module, PyObject *args);
+PyObject *pymizu_test_ix_geometry(PyObject *module, PyObject *args);
+PyObject *pymizu_test_ix_nd_geometry(PyObject *module, PyObject *args);
+PyObject *pymizu_test_ix_np_fill(PyObject *module, PyObject *args);
+PyObject *pymizu_test_fc_err_reraise(PyObject *module, PyObject *args);
+#endif
 
 #endif

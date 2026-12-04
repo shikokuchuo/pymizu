@@ -322,11 +322,14 @@ finalizer — short-circuits to the released-pool answer instead).
      anything else falls back.
   9. Pickle protocol 4 over INLINE/ARENA/SHM_RAW.
 
-  `stage_bytes` frames the pickle/codec/task-frame streams over the
-  INLINE/ARENA/SHM_RAW tiers; the INLINE frame stamps the keeperless
-  claim (`MIZU_AUX_F_KEEPERLESS`) — these streams commit no retain-table
-  entry of their own, and a by-reference leaf's zc loan rides the
-  claim-side release machinery, not the keeper-drop reap.
+  The core's `mizu_stage_bytes` owns INLINE/ARENA/SHM_RAW reservation;
+  `mizu_py_stage_reserve` adds only Python overflow/error translation, and
+  direct inline writes stay in place. NIL policy, exact write-count checks,
+  custom aux and reference-bearing headers stay binding-side. A complete
+  self-contained INLINE stream stamps `MIZU_AUX_F_KEEPERLESS` only after its
+  write; these streams commit no retain-table entry of their own, and a
+  by-reference leaf's zc loan rides the claim-side release machinery, not
+  the keeper-drop reap.
 
   The buffer gate requests `PyBUF_ND | PyBUF_FORMAT` and verifies
   C-contiguity as `strides == NULL` — never `PyBUF_C_CONTIGUOUS`, which

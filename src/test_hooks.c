@@ -5,10 +5,14 @@
 #include <string.h>
 
 static const char *const sites[] = {
-  "task-wrapper", "result-tuple", "frame-cols", "short-rewrite"
+  "task-wrapper", "result-tuple", "frame-cols", "short-rewrite",
+  "codec-walk-decline", "codec-short-fill", "channel-abandon", "pool-abandon",
+  "stage-bytes-spill", "stage-alignment"
 };
+extern int mizu_stage_bytes_test_fail;
 static int armed = -1;
 static unsigned hits[sizeof(sites) / sizeof(sites[0])];
+static int codec_fill_active;
 static int observe_r_attrs;
 static PyObject *observed_r_attrs;
 
@@ -37,6 +41,7 @@ static int site_id_c(const char *site) {
 
 void pymizu_test_arm(const char *site) {
   armed = site_id_c(site);
+  if (armed == site_id_c("stage-bytes-spill")) mizu_stage_bytes_test_fail = 1;
 }
 
 int pymizu_test_alloc_fail(const char *site) {
@@ -48,12 +53,58 @@ int pymizu_test_alloc_fail(const char *site) {
   return 1;
 }
 
+void pymizu_test_record(const char *site) {
+  const int id = site_id_c(site);
+  if (id >= 0) hits[id]++;
+}
+
+void pymizu_test_codec_fill_begin(void) {
+  codec_fill_active = 1;
+}
+
+int pymizu_test_codec_walk_decline(void) {
+  const int id = site_id_c("codec-walk-decline");
+  if (!codec_fill_active || armed != id) return 0;
+  armed = -1;
+  hits[id]++;
+  return 1;
+}
+
+void pymizu_test_codec_fill_end(uint8_t *dst, uint64_t *n) {
+  codec_fill_active = 0;
+  const int id = site_id_c("codec-short-fill");
+  if (armed != id) return;
+  armed = -1;
+  hits[id]++;
+  if (*n > 0) {
+    dst[*n - 1] = 0xA5;
+    (*n)--;
+  }
+}
+
 void pymizu_test_short_rewrite(size_t *total) {
   const int id = site_id_c("short-rewrite");
   if (armed != id) return;
   armed = -1;
   hits[id]++;
   if (*total > 0) (*total)--;
+}
+
+void pymizu_test_stage_bytes_size(size_t *n) {
+  const int id = site_id_c("stage-alignment");
+  if (armed != id) return;
+  armed = -1;
+  hits[id]++;
+  *n = SIZE_MAX;
+}
+
+void pymizu_test_stage_bytes_done(int failed) {
+  if (!mizu_stage_bytes_test_fail) return;
+  mizu_stage_bytes_test_fail = 0;
+  const int id = site_id_c("stage-bytes-spill");
+  if (armed != id) return;
+  armed = -1;
+  if (failed) hits[id]++;
 }
 
 void pymizu_test_r_attrs_arm(void) {

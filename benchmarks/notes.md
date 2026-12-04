@@ -2200,3 +2200,65 @@ baseline's scan shape while removing the duplicate conversion and bool list.
 Status: full release suite 1199 pass, 8 skip; final async and no-numpy files
 126 pass; deterministic hooks 6 pass, 1 skip; optimized rollback regression,
 release-symbol proof, ruff and pyrefly green.
+
+## 2026-12-04 — Phase 1 release validation (9992cad + working tree)
+
+A/B isolation, log only: `9992cad` against the current working tree. Python
+3.14.8, Apple clang 21 with the project's release `-O3 -flto`, M4 Pro; fresh
+wheel builds with identical flags and no debug or test hooks. Twenty
+alternating AB/BA pairs per row, two warmups per arm, using single-measurement
+in-process harnesses. Python async, executor and notify-enroll rows are omitted
+because their production code is unchanged. No best-known update.
+
+| row | baseline median | candidate median | paired difference median (IQR) | paired ratio median |
+|---|---:|---:|---:|---:|
+| `sync_channel` | 0.2955 us | 0.2946 us | -0.0005 (0.0118) us | 0.998 |
+| `sync_pool` | 0.7700 us | 0.7718 us | -0.0004 (0.0497) us | 0.999 |
+| `codec_spill` | 11.1173 us | 11.1999 us | +0.0077 (0.4376) us | 1.001 |
+| `pickle_spill` | 15.5935 us | 15.3688 us | -0.1904 (0.5169) us | 0.988 |
+| `task_spill` | 4.8806 us | 4.8608 us | +0.0022 (0.6761) us | 1.000 |
+| `raw_recycle` | 13.0376 us | 13.1011 us | +0.2151 (0.6648) us | 1.016 |
+| `frame_staged` | 10.5763 us | 10.5259 us | -0.1360 (0.8256) us | 0.987 |
+| `interop_small` | 0.7190 us | 0.7205 us | -0.0052 (0.0181) us | 0.993 |
+| `interop_nested_spill` | 426.2708 us | 431.4219 us | +4.8447 (13.3022) us | 1.011 |
+| `layout_MIZS` | 22.4158 us | 23.5407 us | +1.0522 (0.7094) us | 1.047 |
+| `layout_MIZH` | 11.2475 us | 11.2120 us | -0.0478 (1.0335) us | 0.996 |
+| `layout_MIZL` | 193.3238 us | 195.5333 us | +2.3071 (5.6162) us | 1.012 |
+| `map_result_trivial` | 0.3402 us | 0.3385 us | +0.0034 (0.0235) us | 1.010 |
+
+The MIZS slowdown repeats beyond its paired spread. An independent 40-pair
+repeat reads 22.3615 vs 23.6098 us, paired difference +1.2661 (IQR 0.7093) us,
+ratio 1.056. A 10,000-string scaling probe reads 73.1158 vs 76.8394 us,
+paired difference +3.3215 (IQR 1.5917) us, ratio 1.045. The absolute delta
+scales with string count, consistent with the candidate's checked geometry and
+bounds-checked copy at each MIZS element. This is a real candidate cost; every
+other row sits within its paired spread.
+
+Status: thirteen primary rows and two MIZS follow-ups completed; one repeatable
+MIZS slowdown reported, with no failures or other omissions.
+
+## 2026-12-04 — MIZS writer follow-up
+
+Same unchanged baseline and release build discipline as above; forty alternating
+AB/BA pairs per row. The retained writer uses local data/end pointers, one
+remaining-capacity check per string and an exact final-extent check, with no
+per-element geometry or checked-copy helper calls. No best-known update.
+
+| row | baseline median | candidate median | paired difference median (IQR) | paired ratio median |
+|---|---:|---:|---:|---:|
+| `layout_MIZS` repeat | 21.7003 us | 21.9865 us | +0.1919 (0.6377) us | 1.009 |
+| `layout_MIZS` retained recheck | 21.9589 us | 22.2383 us | +0.3342 (0.7332) us | 1.015 |
+| `layout_MIZS_10000` repeat | 71.0656 us | 72.1963 us | +1.0350 (0.9819) us | 1.015 |
+| `layout_MIZS_10000` retained recheck | 73.3919 us | 74.3833 us | +0.5662 (2.3371) us | 1.008 |
+
+The original ~5% regression is reduced to ~1%. Explicit performance exception:
+the residual positive delta is accepted as the unavoidable cost of the required
+per-string capacity check against the unchecked baseline; removing that branch
+would reopen the capacity/no-publication gap. Direct section writes and a cold
+branch hint were also measured, were not faster, and are not retained. Shared
+helpers did not change, so MIZH/MIZL were not rerun.
+
+W5-P079 now uses checked int64 arithmetic with exact boundary regressions;
+W5-P068's ref+spill assertion was already present and is unchanged. Focused
+layout/interop tests: 141 pass, 3 release-hook skips. Final debug+hooks suite:
+1262 pass, 1 platform skip.

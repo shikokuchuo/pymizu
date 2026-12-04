@@ -464,7 +464,6 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
     int any = 0;
     for (int64_t i = 0; i < n; i++) {
       int na;
-      /* FCOL_C128 has no case: the export loop declines complex first */
       switch (c->kind) {
       case FCOL_F64: {
         uint64_t b;
@@ -481,7 +480,12 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
       case FCOL_U64:
         na = 0;   /* verbatim uint64: INT64_MIN-pattern lanes are values */
         break;
-      default: {
+      case FCOL_U8: case FCOL_C128: case FCOL_STR64:
+        PYMIZU_ASSERT(!"column kind has no scalar NA scan");
+        na = 0;
+        break;
+      case FCOL_I32: case FCOL_LGL: case FCOL_STR: case FCOL_DICT:
+      case FCOL_DATE: {
         int32_t v;
         memcpy(&v, c->values + 4 * i, 4);
         na = v == MIZU_NA_INT32;
@@ -1178,6 +1182,7 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
         break;
       }
       case FCOL_STR64: {
+        PYMIZU_ASSERT(c->valid != NULL);
         mizu_mizs_geom g = mizu_mizs_geometry(c->n);
         const uint8_t *block = c->values;
         /* the in-block validity section IS c->valid for a region string

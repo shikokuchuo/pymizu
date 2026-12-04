@@ -413,12 +413,12 @@ static PyObject *py_map_open(PyObject *Py_UNUSED(module), PyObject *arg) {
 PyDoc_STRVAR(map_header_doc,
 "_map_header(capsule) -> dict\n\n\
 The validated stage-time constants: n, x_kind, x_tag, morsel_size,\n\
-n_morsels, claim_n, out_tag, out_m.");
+n_morsels, claim_n, out_tag, out_m, out_elt.");
 
 static PyObject *py_map_header(PyObject *Py_UNUSED(module), PyObject *caps) {
   mizu_pymap *mh = pymap_get(caps);
   if (mh == NULL) return NULL;
-  return Py_BuildValue("{s:K,s:I,s:I,s:K,s:K,s:I,s:I,s:K}",
+  return Py_BuildValue("{s:K,s:I,s:I,s:K,s:K,s:I,s:I,s:K,s:I}",
                        "n", (unsigned long long) mh->h.n,
                        "x_kind", mh->h.x_kind,
                        "x_tag", mh->h.x_type,
@@ -426,7 +426,8 @@ static PyObject *py_map_header(PyObject *Py_UNUSED(module), PyObject *caps) {
                        "n_morsels", (unsigned long long) mh->h.n_morsels,
                        "claim_n", mh->h.claim_n,
                        "out_tag", mh->h.out_type,
-                       "out_m", (unsigned long long) mh->h.out_m);
+                       "out_m", (unsigned long long) mh->h.out_m,
+                       "out_elt", mh->h.out_elt);
 }
 
 PyDoc_STRVAR(map_desc_doc,
@@ -1088,20 +1089,28 @@ static PyObject *py_map_lost(PyObject *Py_UNUSED(module), PyObject *args) {
     PyErr_NoMemory();
     goto fail_seq;
   }
-  Py_ssize_t total = 0;
+  size_t total = 0;
   for (Py_ssize_t i = 0; i < nh; i++) {
     hists[i] = PySequence_Fast(PySequence_Fast_GET_ITEM(seq, i),
                                "pymizu: invalid map batch history");
     if (hists[i] == NULL) goto fail_hists;
-    total += PySequence_Fast_GET_SIZE(hists[i]);
+    const size_t nb = (size_t) PySequence_Fast_GET_SIZE(hists[i]);
+    if (total > SIZE_MAX - nb) {
+      PyErr_SetString(PyExc_OverflowError, "pymizu: map history size overflow");
+      goto fail_hists;
+    }
+    total += nb;
   }
-  mizu_pyrange *b = PyMem_Malloc((size_t) (total > 0 ? total : 1) *
-                                sizeof(*b));
+  if (total == SIZE_MAX || total + 1 > SIZE_MAX / sizeof(mizu_pyrange)) {
+    PyErr_SetString(PyExc_OverflowError, "pymizu: map history size overflow");
+    goto fail_hists;
+  }
+  mizu_pyrange *b = PyMem_Malloc((total > 0 ? total : 1) * sizeof(*b));
   if (b == NULL) {
     PyErr_NoMemory();
     goto fail_hists;
   }
-  Py_ssize_t at = 0;
+  size_t at = 0;
   for (Py_ssize_t i = 0; i < nh; i++) {
     Py_ssize_t nb = PySequence_Fast_GET_SIZE(hists[i]);
     for (Py_ssize_t j = 0; j < nb; j++, at++) {
@@ -1120,12 +1129,12 @@ static PyObject *py_map_lost(PyObject *Py_UNUSED(module), PyObject *args) {
   if (issued > mh->h.n) issued = mh->h.n;
 
   /* at most one gap per span plus the tail */
-  mizu_pyrange *gaps = PyMem_Malloc(((size_t) total + 1) * sizeof(*gaps));
+  mizu_pyrange *gaps = PyMem_Malloc((total + 1) * sizeof(*gaps));
   if (gaps == NULL) {
     PyErr_NoMemory();
     goto fail_b;
   }
-  size_t ngaps = mizu_morsel_lost(b, (size_t) total, issued, gaps);
+  size_t ngaps = mizu_morsel_lost(b, total, issued, gaps, total + 1);
   PyObject *out = PyList_New(0);
   if (out == NULL) {
     PyMem_Free(gaps);

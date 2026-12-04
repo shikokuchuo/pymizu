@@ -1368,15 +1368,21 @@ def test_mapview_export_m2_flat(pool):
 def test_mapview_export_outlives_view(pool):
     # the export's own mapping pins the pages after the view (and the map
     # context it owned) is gone
-    out = pool.map(
+    handle = pool.map(
         scalar_double, list(range(100)), template=np.empty(1), collect="view"
-    ).collect()
+    )
+    capsule = handle.capsule
+    before = pymizu._pymizu._map_header(capsule)["out_elt"]
+    out = handle.collect()
     view = _mapview(out)
     caps = view.__arrow_c_array__()
     del view, out
     gc.collect()
     arr = pa.Array._import_from_c_capsule(*caps)
     assert arr[0].as_py() == 0.0 and arr[-1].as_py() == 198.0
+    del arr, caps
+    gc.collect()
+    assert pymizu._pymizu._map_header(capsule)["out_elt"] == before
 
 
 def test_mapview_export_unconsumed_gc(pool):

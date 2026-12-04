@@ -684,11 +684,37 @@ def test_fork_child_dealloc():
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_fork_child_destroy():
     ch = pymizu.Channel.create(ECHO_PEER)
+    hits = getattr(pymizu._pymizu, "_test_fail_hits", None)
+    before = hits("channel-abandon") if hits is not None else 0
     try:
         pid = os.fork()
         if pid == 0:
             # the child's destroy releases only its process-local copies
             ch.destroy()
+            if hits is not None and hits("channel-abandon") != before + 1:
+                os._exit(2)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        assert ch.send(1) is None
+        assert ch.recv(timeout=5) == 1
+    finally:
+        ch.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no fork on Windows")
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_fork_child_close():
+    ch = pymizu.Channel.create(ECHO_PEER)
+    hits = getattr(pymizu._pymizu, "_test_fail_hits", None)
+    before = hits("channel-abandon") if hits is not None else 0
+    try:
+        pid = os.fork()
+        if pid == 0:
+            if ch.close() is not True:
+                os._exit(1)
+            if hits is not None and hits("channel-abandon") != before + 1:
+                os._exit(2)
             os._exit(0)
         _, status = os.waitpid(pid, 0)
         assert os.waitstatus_to_exitcode(status) == 0

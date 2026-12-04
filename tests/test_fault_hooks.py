@@ -6,6 +6,7 @@ import sys
 
 import numpy as np
 import pytest
+from tests.helpers import chan_pair, foreign_pair
 
 import pymizu
 from pymizu import _pymizu
@@ -69,6 +70,44 @@ def test_debug_assert_aborts_with_file_and_line():
     assert "assertion failed: 0" in result.stderr
 
 
+def test_core_spill_failure_is_unpublished_and_next_submit_succeeds():
+    h = new_pool()
+    try:
+        frame = _pymizu._task_frame(abs, (b"x" * 2000,), {})
+        before = _pymizu._test_fail_hits("stage-bytes-spill")
+        _pymizu._test_fail("stage-bytes-spill")
+        with pytest.raises(
+            pymizu.MizuError, match="injected byte-stream spill"
+        ):
+            h.submit(frame, timeout=0)
+        assert _pymizu._test_fail_hits("stage-bytes-spill") == before + 1
+        assert h.dump()["tasks"] == []
+        task = h.submit(frame, timeout=0)
+        assert task is not None
+        task.cancel()
+    finally:
+        h.destroy()
+
+
+def test_reservation_alignment_overflow_is_unpublished_and_recovers():
+    h, p = foreign_pair()
+    value = list(range(400))
+    try:
+        before = _pymizu._test_fail_hits("stage-alignment")
+        _pymizu._test_fail("stage-alignment")
+        with pytest.raises(
+            OverflowError, match="reservation alignment overflow"
+        ):
+            h.send(value)
+        assert _pymizu._test_fail_hits("stage-alignment") == before + 1
+        assert p.recv(timeout=0) is pymizu.TIMEOUT
+        assert h.send(value) is None
+        assert p.recv(timeout=5) == value
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_pool_reservation_short_rewrite_is_rejected():
     h = new_pool()
     worker = _pymizu._pool_worker_join(h.token, 0)
@@ -85,3 +124,41 @@ def test_pool_reservation_short_rewrite_is_rejected():
     finally:
         worker.leave()
         h.destroy()
+
+
+@pytest.mark.parametrize("site", ["codec-walk-decline", "codec-short-fill"])
+def test_codec_fill_failure_is_unpublished_and_next_send_succeeds(site):
+    host, peer = chan_pair()
+    value = list(range(40))
+    try:
+        before = _pymizu._test_fail_hits(site)
+        _pymizu._test_fail(site)
+        with pytest.raises(pymizu.MizuError, match="codec write mismatch"):
+            host.send(value)
+        assert _pymizu._test_fail_hits(site) == before + 1
+        assert peer.recv(timeout=0) is pymizu.TIMEOUT
+        assert host.send(value) is None
+        assert peer.recv(timeout=1) == value
+    finally:
+        host.destroy()
+        peer.destroy()
+
+
+def test_codec_fill_capacity_canaries():
+    value = ["canary", tuple(range(4)), b"xy"]
+    size = len(_pymizu._codec_stream(value))
+    assert _pymizu._test_codec_fill(value, size) == 0
+    assert _pymizu._test_codec_fill(value, size - 1) == -1
+    assert _pymizu._test_codec_fill(value, 0) == -1
+
+
+def test_numpy_buffer_fill_checks_exact_capacity():
+    buf = bytearray(4)
+    assert _pymizu._test_ix_np_fill(buf, 4) is None
+    with pytest.raises(BufferError, match="buffer size mismatch"):
+        _pymizu._test_ix_np_fill(buf, 5)
+
+
+def test_missing_frame_exception_has_a_defined_fallback():
+    with pytest.raises(pymizu.MizuError, match="Frame.from_arrow: a failure"):
+        _pymizu._test_fc_err_reraise()
