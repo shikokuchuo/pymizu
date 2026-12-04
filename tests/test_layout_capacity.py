@@ -1,5 +1,7 @@
 """Release-capacity pins for the layout writers and their test leaf hook."""
 
+import sys
+
 import numpy as np
 import pytest
 from tests.helpers import BufferFailAfterFirst
@@ -110,6 +112,9 @@ def test_mizh_labeled_attr_callbacks_use_capacity():
     assert blob == want_blob
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 12), reason="PEP 688 __buffer__ is CPython 3.12+"
+)
 def test_mizl_recursive_exact_extent_and_failure_rollback():
     h, p = foreign_pair()
     try:
