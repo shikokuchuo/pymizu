@@ -53,6 +53,10 @@ def test_assert_expression_evaluates_only_in_debug_builds():
 
 
 @pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="intentional abort triggers a macOS crash notification",
+)
+@pytest.mark.skipif(
     os.environ.get("PYMIZU_DEBUG") != "1", reason="requires MIZU_DEBUG"
 )
 def test_debug_assert_aborts_with_file_and_line():
