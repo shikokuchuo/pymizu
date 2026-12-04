@@ -13,9 +13,9 @@ from pymizu import _pymizu
 CAPS_R = 31
 
 
-def foreign_pair():
+def foreign_pair(caps=CAPS_R):
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, CAPS_R))
+    p, _ = _pymizu._channel_attach(h.token, _ident=(2, caps))
     p.ready_set()
     assert h.ready_wait(10)
     return h, p
@@ -167,6 +167,35 @@ def test_layout_underwrite_is_unpublished_and_next_send_succeeds(value):
         ):
             h.send(value)
         assert _pymizu._test_fail_hits("short-rewrite") == before + 1
+        assert p.recv(timeout=0) is pymizu.TIMEOUT
+        assert h.send({"after": 1}) is None
+        assert p.recv(timeout=5) == {"after": 1}
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+class ChangingLabels(list):
+    def __init__(self, n):
+        super().__init__(["long-label"] * n)
+        self.calls = 0
+
+    def __getitem__(self, index):
+        self.calls += 1
+        if self.calls > 2 * len(self):
+            return f"x{index}"
+        return super().__getitem__(index)
+
+
+def test_layout_label_change_between_size_and_write_rolls_back():
+    h, p = foreign_pair(CAPS_R | (1 << 7))
+    value = np.arange(40_000, dtype=np.float64).view(pymizu.DimArray)
+    value.names = ChangingLabels(len(value))
+    try:
+        with pytest.raises(
+            pymizu.MizuError, match="layout writer size/capacity mismatch"
+        ):
+            h.send(value)
         assert p.recv(timeout=0) is pymizu.TIMEOUT
         assert h.send({"after": 1}) is None
         assert p.recv(timeout=5) == {"after": 1}

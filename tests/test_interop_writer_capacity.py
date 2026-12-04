@@ -32,6 +32,28 @@ def test_interchange_fill_capacity_canaries(value):
     check_canaries(_pymizu._test_ix_fill, value)
 
 
+def test_frame_column_fill_capacity_canaries():
+    pa = pytest.importorskip("pyarrow")
+    table = pa.table(
+        {
+            "f64": pa.array([1.5, None, 3.5]),
+            "i32": pa.array([1, None, 3], type=pa.int32()),
+            "i64": pa.array([1, None, 3], type=pa.int64()),
+            "u64": pa.array([1, None, 3], type=pa.uint64()),
+            "bool": pa.array([True, None, False]),
+            "str": pa.array(["a", None, "c"]),
+            "dict": pa.array(["u", None, "w"]).dictionary_encode(),
+            "date": pa.array([19000, None, 19002], type=pa.date32()),
+            "ts": pa.array(
+                [1700000000000000, None, 1700000000000002],
+                type=pa.timestamp("us"),
+            ),
+            "duration": pa.array([1000, None, 1002], type=pa.duration("us")),
+        }
+    )
+    check_canaries(_pymizu._test_ix_fill, pymizu.Frame.from_arrow(table))
+
+
 def test_runner_fill_capacity_canaries():
     check_canaries(_pymizu._test_ix_runner_fill, "/mizu_canary")
 

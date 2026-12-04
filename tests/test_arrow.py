@@ -556,6 +556,13 @@ def test_uint64_arrow_array_convert_with_a_warning():
         with pytest.warns(RuntimeWarning, match="beyond"):
             assert h.send(a) is None
         assert list(p.recv(timeout=5)) == [-(2**63)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(RuntimeWarning, match="beyond"):
+                h.send(a)
+        assert p.recv(timeout=0) is pymizu.TIMEOUT
+        assert h.send({"after": 1}) is None
+        assert p.recv(timeout=5) == {"after": 1}
     finally:
         p.destroy()
         h.destroy()

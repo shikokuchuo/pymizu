@@ -5,7 +5,7 @@ from functools import partial
 
 import numpy as np
 import pytest
-from tests.helpers import batch_result
+from tests.helpers import batch_result, chan_pair, echo
 
 import pymizu
 from pymizu import _pymizu
@@ -38,6 +38,12 @@ def test_task_frame_fill_capacity_canaries(fn):
     "frame",
     [
         _pymizu._batch_result([1.0, 2.0, 3.0]),
+        _pymizu._batch_result([1, 2, 3]),
+        _pymizu._batch_result([1 + 2j, 3 + 4j]),
+        _pymizu._batch_result([(1, 2), (3, 4)]),
+        _pymizu._batch_result([[1, 2], [3, 4]]),
+        _pymizu._batch_result([np.int32(1), np.int32(2)]),
+        _pymizu._batch_result([np.uint8(1), np.uint8(2)]),
         _pymizu._batch_result(["pickled", None]),
         _pymizu._map_result([(0, 2)], [[1, 2]]),
         _pymizu._map_result([(0, 1)], [["pickled"]]),
@@ -45,6 +51,26 @@ def test_task_frame_fill_capacity_canaries(fn):
 )
 def test_mapres_fill_capacity_canaries(frame):
     check_canaries(_pymizu._test_mapres_fill, frame)
+
+
+class GrowEarlierBatch:
+    def __init__(self, batch):
+        self.batch = batch
+
+    def __reduce__(self):
+        self.batch.append(3.0)
+        return int, (1,)
+
+
+def test_mapres_later_pickle_cannot_overwrite_an_earlier_batch():
+    early = [1.0]
+    frame = _pymizu._map_result(
+        [(0, 1), (1, 2)], [early, [GrowEarlierBatch(early)]]
+    )
+    rc, size = _pymizu._test_mapres_fill(frame, 0)
+    assert rc == -1
+    assert size > 0
+    assert early == [1.0, 3.0]
 
 
 @pytest.mark.parametrize(
@@ -69,13 +95,14 @@ def test_task_underwrite_is_unpublished_and_next_submit_succeeds(payload):
         h.destroy()
 
 
-def test_mapres_underwrite_fails_result_and_next_task_succeeds():
+@pytest.mark.parametrize("n", [2, 2000], ids=["inline", "spill"])
+def test_mapres_underwrite_fails_result_and_next_task_succeeds(n):
     h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
     worker = _pymizu._pool_worker_join(h.token, 0)
     pool = pymizu.Pool._wrap(h)
     loop = None
     try:
-        task = pool.submit(batch_result, [1.0, 2.0])
+        task = pool.submit(batch_result, [float(i) for i in range(n)])
         before = _pymizu._test_fail_hits("short-rewrite")
         _pymizu._test_fail("short-rewrite")
         loop = threading.Thread(
@@ -93,6 +120,43 @@ def test_mapres_underwrite_fails_result_and_next_task_succeeds():
         if loop is not None:
             loop.join(timeout=10)
         worker.destroy()
+        h.destroy()
+
+
+@pytest.mark.parametrize(
+    "kind", ["bufref", "frameref", "named", "spilled-named"]
+)
+def test_reference_underwrite_is_unpublished_and_next_submit_succeeds(kind):
+    if kind == "bufref":
+        value = np.arange(40_000, dtype=np.float64)
+    else:
+        value = _pymizu._frame_rebuild(
+            ["i"], [("i", list(range(20_000)))], None
+        )
+    if kind in {"named", "spilled-named"}:
+        ch, peer = chan_pair()
+        try:
+            assert ch.send(value) is None
+            value = peer.recv(timeout=5)
+        finally:
+            peer.destroy()
+            ch.destroy()
+    args = (value, "p" * 100_000) if kind == "spilled-named" else (value,)
+    frame = _pymizu._task_frame(echo, args, {})
+    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    try:
+        before = _pymizu._test_fail_hits("short-rewrite")
+        _pymizu._test_fail("short-rewrite")
+        with pytest.raises(
+            pymizu.MizuError, match="task frame write mismatch"
+        ):
+            h.submit(frame, timeout=0)
+        assert _pymizu._test_fail_hits("short-rewrite") == before + 1
+        assert h.dump()["tasks"] == []
+        task = h.submit(frame, timeout=0)
+        assert task is not None
+        task.cancel()
+    finally:
         h.destroy()
 
 

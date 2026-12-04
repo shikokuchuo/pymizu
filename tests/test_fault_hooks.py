@@ -93,6 +93,25 @@ def test_core_spill_failure_is_unpublished_and_next_submit_succeeds():
         h.destroy()
 
 
+def test_core_spill_failure_is_unpublished_and_next_send_succeeds():
+    h, p = foreign_pair()
+    value = list(range(40_000))
+    try:
+        before = _pymizu._test_fail_hits("stage-bytes-spill")
+        _pymizu._test_fail("stage-bytes-spill")
+        with pytest.raises(
+            pymizu.MizuError, match="injected byte-stream spill"
+        ):
+            h.send(value)
+        assert _pymizu._test_fail_hits("stage-bytes-spill") == before + 1
+        assert p.recv(timeout=0) is pymizu.TIMEOUT
+        assert h.send(value) is None
+        assert p.recv(timeout=5) == value
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_reservation_alignment_overflow_is_unpublished_and_recovers():
     h, p = foreign_pair()
     value = list(range(400))

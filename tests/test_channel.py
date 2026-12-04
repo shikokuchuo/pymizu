@@ -3,6 +3,7 @@ discipline, over real spawned peers (``python -m pymizu.child``)."""
 
 import gc
 import os
+import pickle
 import re
 import shutil
 import signal
@@ -144,6 +145,21 @@ def test_codec_fallback(echo):
     for x in payloads:
         assert echo.send(x) is None
         assert echo.recv(timeout=5) == x
+
+
+@pytest.mark.parametrize(
+    ("n", "stream_size"), [(221, 240), (222, 241)], ids=["inline", "reserve"]
+)
+def test_pickle_inline_reservation_boundary(n, stream_size):
+    h, p = chan_pair()
+    value = {b"x" * n}
+    assert len(pickle.dumps(value, protocol=4)) == stream_size
+    try:
+        assert h.send(value) is None
+        assert p.recv(timeout=5) == value
+    finally:
+        p.destroy()
+        h.destroy()
 
 
 def test_codec_nested_roundtrip(echo):

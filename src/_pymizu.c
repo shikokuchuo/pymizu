@@ -1369,6 +1369,7 @@ typedef struct {
   int churn;              /* snapshot at stage start: the passes agree */
   int ref;                /* a by-reference leaf (BUFREF / FRAMEREF) is
                              planned — one per frame, the single checkout */
+  uint8_t ref_name_len;   /* actual name behind ref's MIZU_NAME_MAX budget */
 #ifdef MIZU_DEBUG
   int ref_written;
 #endif
@@ -1610,6 +1611,7 @@ static int frame_buf_write(uint8_t **p, const uint8_t *end, frame_plan *fp,
     mizu_mizh_validity_set(base, 0, -1);
     memcpy(base + MIZU_HEADER_SIZE, v->buf, n);
     mizu_stage_retain_zc(h, shm);
+    fp->ref_name_len = (uint8_t) shm->name_len;
     *(*p)++ = PYMIZU_TAG_BUFREF;
     *(*p)++ = (uint8_t) type;
     codec_put64(p, (uint64_t) n);
@@ -1670,6 +1672,7 @@ static int frame_ref_write(uint8_t **p, const uint8_t *end, PyObject *o,
   if (pymizu_frame_stage_mizl(o, &lhdr, lname, fp->inline_max, h,
                               MIZU_PY_CAPS) != 0)
     return -1;
+  fp->ref_name_len = (uint8_t) lhdr.len;
   *(*p)++ = PYMIZU_TAG_FRAMEREF;
   codec_put64(p, lhdr.aux);
   *(*p)++ = (uint8_t) lhdr.len;
@@ -1780,13 +1783,12 @@ static int stage_task_frame(PyObject *frame, mizu_slot_hdr *hdr,
 #ifdef MIZU_TEST_HOOKS
   pymizu_test_short_rewrite(&used);
 #endif
-  const int mismatch = rc == 0 &&
-    (used > (size_t) fp.sz ||
-     (spilled && used != (size_t) fp.sz) ||
-     (!spilled && !fp.ref && !fp.named && used != (size_t) fp.sz));
+  const size_t planned = (size_t) fp.sz -
+    (fp.ref ? MIZU_NAME_MAX - (size_t) fp.ref_name_len : 0);
+  const int mismatch = rc == 0 && used != planned;
   if (mismatch) {
-    /* the reservation is stamped with fp.sz up front: a count
-       disagreement leaves stale bytes under it — abandon, never publish */
+    /* a count disagreement leaves a truncated or stale stream: abandon,
+       never publish */
     mizu_stage_rollback(h);
     PyErr_SetString(MizuError, "pymizu: task frame write mismatch");
     rc = 1;
