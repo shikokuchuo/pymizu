@@ -255,62 +255,6 @@ jobs:
           files: ./coverage.lcov
           fail_ci_if_error: false
 
-  # The release coverage build cannot execute the fault-injection paths.
-  # Measure them separately; the flag keeps this report distinct from the
-  # production-build coverage above while Codecov merges coverage per commit.
-  c-coverage-hooks:
-    runs-on: ubuntu-latest
-    env:
-      CROSSLANG_PAT: ${{ secrets.CROSSLANG_PAT }}
-      PYMIZU_TEST_HOOKS: "1"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.15"
-      - name: Instrumented hook build
-        run: |
-          CC=clang CFLAGS="-fprofile-instr-generate -fcoverage-mapping" \
-            LDFLAGS="-fprofile-instr-generate" \
-            pip install -e . pytest numpy pyarrow polars pandas duckdb cloudpickle
-      - name: Set up R (cross-language tests)
-        if: env.CROSSLANG_PAT != ''
-        uses: r-lib/actions/setup-r@v2
-        with:
-          use-public-rspm: true
-      - name: Install the mizu R package (cross-language tests)
-        if: env.CROSSLANG_PAT != ''
-        env:
-          GITHUB_PAT: ${{ secrets.CROSSLANG_PAT }}
-        run: |
-          install.packages(c("bit64", "pak", "arrow", "nanoarrow"))
-          pak::pak("shikokuchuo/mizu")
-        shell: Rscript {0}
-      - name: Test
-        run: |
-          mkdir -p c-cov
-          LLVM_PROFILE_FILE="$PWD/c-cov/pymizu-%p.profraw" python -m pytest tests/ -q
-      # Test-hook implementation files are support code, not binding coverage.
-      - name: Export lcov
-        run: |
-          v=$(clang --version | sed -n 's/.*version \([0-9][0-9]*\)\..*/\1/p' | head -1)
-          if ! command -v llvm-cov-"$v" >/dev/null; then
-            sudo apt-get update && sudo apt-get install -y llvm-"$v"
-          fi
-          llvm-profdata-"$v" merge -sparse c-cov/*.profraw -o c-cov/merged.profdata
-          llvm-cov-"$v" export -format=lcov python/pymizu/_pymizu*.so \
-            -instr-profile=c-cov/merged.profdata \
-            -ignore-filename-regex='vendor/|include/python|test_hooks\.[ch]$' > coverage.lcov
-      - name: Upload coverage
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage.lcov
-          flags: c-test-hooks
-          fail_ci_if_error: false
-
   # Binding-C ASan/UBSan, including the vendored core and deterministic
   # injectors. The script preloads clang's ASan runtime for CPython and its
   # spawned workers; leak detection stays off for interpreter-global noise.
