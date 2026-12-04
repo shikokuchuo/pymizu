@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Faster sends of small Arrow tables and `Frame`s, especially with string or
+  dictionary columns and wide schemas.
 - A `Frame` string column now always exports to Arrow as `large_string`.
   Columns of a frame built with `Frame.from_arrow()` or received below the
   shared-memory size floor exported as `string` before.
@@ -41,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed `Channel.send()` and task submission publishing partial payloads
+  after a writer failure; later operations now proceed normally.
+- Fixed a possible overflow when recovering lost `Pool.map()` results with
+  very large batch histories.
 - Fixed `Pool.map()` with a multi-element template raising `TypeError`
   during collection when numpy is unavailable.
 - `Pool.map(stream=True)` with a `pymizu.call()` spec no longer retains

@@ -23,6 +23,37 @@ def _tune_malloc() -> None: ...
 def _test_fail(site: str) -> None: ...  # MIZU_TEST_HOOKS builds only
 def _test_fail_hits(site: str) -> int: ...  # MIZU_TEST_HOOKS builds only
 def _test_r_attrs_early(n: int) -> int: ...  # MIZU_TEST_HOOKS builds only
+def _test_codec_fill(
+    obj: Any, capacity: int
+) -> int: ...  # MIZU_TEST_HOOKS builds only
+def _test_task_frame_fill(
+    pool: Any, frame: Any, capacity: int
+) -> tuple[int, int]: ...  # MIZU_TEST_HOOKS builds only
+def _test_mapres_fill(
+    frame: Any, capacity: int
+) -> tuple[int, int]: ...  # MIZU_TEST_HOOKS builds only
+def _test_ix_fill(
+    obj: Any, capacity: int
+) -> tuple[int, int]: ...  # MIZU_TEST_HOOKS builds only
+def _test_ix_runner_fill(
+    name: str, capacity: int
+) -> tuple[int, int]: ...  # MIZU_TEST_HOOKS builds only
+def _test_ix_attr_fill(
+    kind: str, obj: Any, capacity: int
+) -> tuple[int, int]: ...  # MIZU_TEST_HOOKS builds only
+def _test_ix_geometry(
+    n: int, width: int
+) -> int: ...  # MIZU_TEST_HOOKS builds only
+def _test_ix_nd_geometry(
+    shape: tuple[int, ...], w_in: int, w_out: int
+) -> Any: ...  # MIZU_TEST_HOOKS builds only
+def _test_ix_np_fill(
+    arr: Any, n: int
+) -> None: ...  # MIZU_TEST_HOOKS builds only
+def _test_fc_err_reraise() -> None: ...  # MIZU_TEST_HOOKS builds only
+def _test_layout_tree_fill(
+    obj: Any, capacity: int
+) -> tuple[int, int]: ...  # MIZU_TEST_HOOKS builds only
 
 class MizuError(Exception):
     """Base class for pymizu errors."""

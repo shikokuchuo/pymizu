@@ -164,6 +164,7 @@ typedef struct {
   int refs;
   PyObject *zc_node;
   int zc_spent;
+  size_t zc_ref_size;
   int abandon;
   int ref_emitted;
   /* non-NULL runs the walk in record mode: the optimistic write
@@ -229,6 +230,17 @@ static PyObject *ixr_ref_marker(const unsigned char *ptr, uint64_t len) {
   return (PyObject *) self;
 }
 
+static void ixw_decline(ixw *w, const char *reason);
+
+static void ixw_account(ixw *w, size_t n) {
+  if (n > SIZE_MAX - w->total) {
+    w->total = SIZE_MAX;
+    ixw_decline(w, "the interchange stream size overflows size_t");
+    return;
+  }
+  w->total += n;
+}
+
 #define IXW_DST(w) ((w)->dst != NULL ? (w)->dst + (w)->total : NULL)
 /* One emit: the put helpers count with a NULL dst; past the limit the
    count runs on but the writes stop (the codec.c overflow discipline).
@@ -236,16 +248,29 @@ static PyObject *ixr_ref_marker(const unsigned char *ptr, uint64_t len) {
    first (dst masked to NULL), then the write when it fits. */
 #define IXW_PUT(w, call) do { \
     if (!(w)->decline) { \
-      if ((w)->dst == NULL) { (w)->total += (call); break; } \
+      if ((w)->dst == NULL) { \
+        size_t n_ = (call); \
+        if (n_ == 0) ixw_decline((w), "invalid interchange vector geometry"); \
+        else ixw_account((w), n_); \
+        break; \
+      } \
       uint8_t *save_ = (w)->dst; (w)->dst = NULL; \
       size_t n_ = (call); \
       (w)->dst = save_; \
-      if ((w)->total + n_ <= (w)->limit) { \
-        (void) (call); \
+      if (n_ == 0) { \
+        ixw_decline((w), "invalid interchange vector geometry"); \
+        break; \
+      } \
+      if ((w)->total <= (w)->limit && n_ <= (w)->limit - (w)->total) { \
+        size_t wrote_ = (call); \
+        if (wrote_ != n_) { \
+          (w)->overflow = 1; (w)->dst = NULL; \
+        } \
+        (w)->total += n_; \
       } else { \
         (w)->overflow = 1; (w)->dst = NULL; \
+        ixw_account((w), n_); \
       } \
-      (w)->total += n_; \
     } \
   } while (0)
 
@@ -351,14 +376,26 @@ static size_t ixe_vec_begin(uint8_t *dst, int tag, uint64_t n) {
   return PYMIZU_IX_VECTOR_HEADER_SIZE;
 }
 
+static size_t ixe_put_vec(uint8_t *dst, int wire, const void *src, uint64_t n) {
+  const size_t elt = mizu_type_elt_size(wire);
+  if (elt == 0 || n > (SIZE_MAX - PYMIZU_IX_VECTOR_HEADER_SIZE) / elt)
+    return 0;
+  return mizu_ix_put_vec(dst, wire, src, n);
+}
+
+static size_t ixe_put_bytes(uint8_t *dst, const void *src, uint64_t n) {
+  if (n > SIZE_MAX - PYMIZU_IX_VECTOR_HEADER_SIZE) return 0;
+  return mizu_ix_put_bytes(dst, src, n);
+}
+
 /* The vector-body bracket shared by the emit arms: reserve runs the
    capacity check and the overflow latch (IXW_PUT's discipline — past the
    limit the count runs on but the writes stop), returning the fill
    destination, NULL on the size pass or the latch; done advances the
    count whether or not the fill ran. */
 static uint8_t *ixe_body_reserve(ixw *w, size_t bytes) {
-  if (w->dst == NULL) return NULL;
-  if (w->total + bytes > w->limit) {
+  if (w->dst == NULL || w->decline) return NULL;
+  if (w->total > w->limit || bytes > w->limit - w->total) {
     w->overflow = 1;
     w->dst = NULL;
     return NULL;
@@ -367,7 +404,16 @@ static uint8_t *ixe_body_reserve(ixw *w, size_t bytes) {
 }
 
 static void ixe_body_done(ixw *w, size_t bytes) {
-  w->total += bytes;
+  ixw_account(w, bytes);
+}
+
+static int ixe_body_size(ixw *w, uint64_t n, size_t width, size_t *bytes) {
+  if (width != 0 && n <= SIZE_MAX / width) {
+    *bytes = (size_t) n * width;
+    return 1;
+  }
+  ixw_decline(w, "the interchange vector size overflows size_t");
+  return 0;
 }
 
 /* A strv value, or the 0x04 scalar at length 1 (the corpus's scalar-form
@@ -454,16 +500,20 @@ static void ixe_strlist(ixw *w, PyObject *obj) {
    (the callers' contract). */
 static void ixe_intv(ixw *w, Py_ssize_t n, const int64_t *vals,
                      const int *na) {
+  PYMIZU_ASSERT(n >= 2);
   IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_INTV, (uint64_t) n));
-  if (w->decline) return;
-  uint8_t *dst = ixe_body_reserve(w, (size_t) n * 4);
+  size_t bytes;
+  if (w->decline || !ixe_body_size(w, (uint64_t) n, 4, &bytes)) return;
+  uint8_t *dst = ixe_body_reserve(w, bytes);
   if (dst != NULL) {
     for (Py_ssize_t i = 0; i < n; i++) {
+      PYMIZU_ASSERT((na != NULL && na[i]) ||
+                    (vals[i] >= INT32_MIN && vals[i] <= INT32_MAX));
       int32_t v = na != NULL && na[i] ? MIZU_NA_INT32 : (int32_t) vals[i];
       memcpy(dst + 4 * i, &v, 4);
     }
   }
-  ixe_body_done(w, (size_t) n * 4);
+  ixe_body_done(w, bytes);
 }
 
 static void ixe_intv_i32(ixw *w, const int32_t *vals, Py_ssize_t n) {
@@ -473,10 +523,11 @@ static void ixe_intv_i32(ixw *w, const int32_t *vals, Py_ssize_t n) {
     return;
   }
   IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_INTV, (uint64_t) n));
-  if (w->decline) return;
-  uint8_t *dst = ixe_body_reserve(w, (size_t) n * 4);
-  if (dst != NULL) memcpy(dst, vals, (size_t) n * 4);
-  ixe_body_done(w, (size_t) n * 4);
+  size_t bytes;
+  if (w->decline || !ixe_body_size(w, (uint64_t) n, 4, &bytes)) return;
+  uint8_t *dst = ixe_body_reserve(w, bytes);
+  if (dst != NULL) memcpy(dst, vals, bytes);
+  ixe_body_done(w, bytes);
 }
 
 static void ixe_key(ixw *w, const char *key) {
@@ -499,8 +550,9 @@ static void ixe_realv_counts(ixw *w, const int64_t *counts,
                              const uint8_t *valid, uint64_t n,
                              double scale) {
   IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_REALV, n));
-  if (w->decline) return;
-  uint8_t *dst = ixe_body_reserve(w, (size_t) n * 8);
+  size_t bytes;
+  if (w->decline || !ixe_body_size(w, n, 8, &bytes)) return;
+  uint8_t *dst = ixe_body_reserve(w, bytes);
   if (dst != NULL) {
     for (uint64_t i = 0; i < n; i++) {
       if ((valid != NULL && !bitmap_at(valid, i)) ||
@@ -512,7 +564,7 @@ static void ixe_realv_counts(ixw *w, const int64_t *counts,
       }
     }
   }
-  ixe_body_done(w, (size_t) n * 8);
+  ixe_body_done(w, bytes);
 }
 
 /* The attr shapes emit frames the value walk's depth accounting never
@@ -598,14 +650,14 @@ static void ixe_names(ixw *w, char **names, int n) {
 /* 0 with an exception set on a malformed row_names, a malformed stash, or
    a caps-less peer (never on the size pass's own account — the caller
    clears and falls to the next tier). */
-size_t mizu_py_blob_frame(uint8_t *dst, char **names, int ncols, int64_t rows,
-                          PyObject *row_names, PyObject *r_attrs,
-                          uint32_t caps) {
+size_t mizu_py_blob_frame(uint8_t *dst, size_t cap, char **names, int ncols,
+                          int64_t rows, PyObject *row_names,
+                          PyObject *r_attrs, uint32_t caps) {
   ixw w;
   memset(&w, 0, sizeof(w));
   w.dst = dst;
   w.caps = caps;
-  w.limit = SIZE_MAX;   /* the caller's buffer: unbounded (size pass NULL) */
+  w.limit = cap;
   if (r_attrs != NULL && !ixw_labeled_gate(&w)) {
     declined_raise_plain("x", w.reason);
     return 0;
@@ -634,7 +686,7 @@ size_t mizu_py_blob_frame(uint8_t *dst, char **names, int ncols, int64_t rows,
     int32_t v[2];
     v[0] = MIZU_NA_INT32;
     v[1] = rows != 0 ? (int32_t) -rows : 0;
-    IXW_PUT(&w, mizu_ix_put_vec(IXW_DST(&w), MIZU_TYPE_INT, v, 2));
+    IXW_PUT(&w, ixe_put_vec(IXW_DST(&w), MIZU_TYPE_INT, v, 2));
     goto extras;
   }
   if (PyList_Check(row_names)) {
@@ -702,6 +754,10 @@ extras:
     PyErr_SetString(MizuError, w.reason);
     return 0;
   }
+  if (w.overflow || w.total == 0) {
+    PyErr_SetString(MizuError, "pymizu: interop root blob write mismatch");
+    return 0;
+  }
   return w.total;
 }
 
@@ -759,12 +815,23 @@ static PyObject *ixr_np_alloc(const Py_ssize_t *dims, int nd, const char *dt,
    the size matches n by construction (the fresh allocation above). An
    F-order array's buffer refuses the C-contiguous request — it IS the
    wire's layout, so either contiguity fills by one memcpy. */
+static int ixr_np_buffer(PyObject *arr, Py_buffer *v, int flags, size_t n) {
+  if (PyObject_GetBuffer(arr, v, flags) < 0) return -1;
+  if (v->len < 0 || (size_t) v->len != n) {
+    PyBuffer_Release(v);
+    PyErr_SetString(PyExc_BufferError,
+                    "pymizu: interchange buffer size mismatch");
+    return -1;
+  }
+  return 0;
+}
+
 static int ixr_np_fill(PyObject *arr, void (*conv)(uint8_t *, const void *),
                        const void *ctx, const void *src, size_t n) {
   Py_buffer v;
-  if (PyObject_GetBuffer(arr, &v, PyBUF_ND | PyBUF_WRITABLE) < 0) {
+  if (ixr_np_buffer(arr, &v, PyBUF_ND | PyBUF_WRITABLE, n) < 0) {
     PyErr_Clear();
-    if (PyObject_GetBuffer(arr, &v, PyBUF_F_CONTIGUOUS | PyBUF_WRITABLE) < 0)
+    if (ixr_np_buffer(arr, &v, PyBUF_F_CONTIGUOUS | PyBUF_WRITABLE, n) < 0)
       return -1;
   }
   if (src != NULL) memcpy(v.buf, src, n);
@@ -977,8 +1044,10 @@ PyObject *ixr_masked_i32(const uint8_t *values, const uint8_t *valid,
   PyObject *arr = ixr_np_alloc(dims, 1, "float64", 0);
   if (arr == NULL) return NULL;
   Py_buffer v;
-  /* a fresh 1-D array always exports PyBUF_ND | PyBUF_WRITABLE */
-  (void) PyObject_GetBuffer(arr, &v, PyBUF_ND | PyBUF_WRITABLE);
+  if (ixr_np_buffer(arr, &v, PyBUF_ND | PyBUF_WRITABLE, (size_t) n * 8) < 0) {
+    Py_DECREF(arr);
+    return NULL;
+  }
   masked_fill_f64((uint8_t *) v.buf, values, valid, n, 4, 1);
   PyBuffer_Release(&v);
   return arr;
@@ -1029,8 +1098,10 @@ PyObject *ixr_masked_u64(const uint8_t *values, const uint8_t *valid,
   PyObject *arr = ixr_np_alloc(dims, 1, "float64", 0);
   if (arr == NULL) return NULL;
   Py_buffer v;
-  /* a fresh 1-D array always exports PyBUF_ND | PyBUF_WRITABLE */
-  (void) PyObject_GetBuffer(arr, &v, PyBUF_ND | PyBUF_WRITABLE);
+  if (ixr_np_buffer(arr, &v, PyBUF_ND | PyBUF_WRITABLE, (size_t) n * 8) < 0) {
+    Py_DECREF(arr);
+    return NULL;
+  }
   masked_fill_f64((uint8_t *) v.buf, values, valid, n, 8, 0);
   PyBuffer_Release(&v);
   return arr;
@@ -3362,6 +3433,7 @@ static int tree_column_fill(const uint8_t *base, const mizu_mizl_entry *e,
   if (e->attrs_size == 0) {
     /* the elt gate above closed the tag's fixed-width set */
     const int kind = fcol_of_type(tag);
+    PYMIZU_ASSERT(kind >= 0);
     c->kind = kind;
     c->n = e->length;
     c->values = (uint8_t *) data;
@@ -4027,8 +4099,9 @@ static void ixe_vec_masked(ixw *w, int wire, const uint8_t *src,
                            const uint8_t *valid, uint64_t n) {
   const size_t elt = wire == MIZU_TYPE_INT || wire == MIZU_TYPE_LGL ? 4 : 8;
   IXW_PUT(w, ixe_vec_begin(IXW_DST(w), mizu_ix_tag_of(wire), n));
-  if (w->decline) return;
-  uint8_t *dst = ixe_body_reserve(w, (size_t) n * elt);
+  size_t bytes;
+  if (w->decline || !ixe_body_size(w, n, elt, &bytes)) return;
+  uint8_t *dst = ixe_body_reserve(w, bytes);
   if (dst != NULL) {
     for (uint64_t i = 0; i < n; i++) {
       uint8_t *d = dst + (size_t) i * elt;
@@ -4045,7 +4118,7 @@ static void ixe_vec_masked(ixw *w, int wire, const uint8_t *src,
       }
     }
   }
-  ixe_body_done(w, (size_t) n * elt);
+  ixe_body_done(w, bytes);
 }
 
 /* The mask gate for the memcpy arms: the recorded null count serves —
@@ -4069,7 +4142,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     if (fcol_masked(c)) {
       ixe_vec_masked(w, MIZU_TYPE_REAL, c->values, c->valid, (uint64_t) c->n);
     } else {
-      IXW_PUT(w, mizu_ix_put_vec(IXW_DST(w), MIZU_TYPE_REAL, c->values,
+      IXW_PUT(w, ixe_put_vec(IXW_DST(w), MIZU_TYPE_REAL, c->values,
                                  (uint64_t) c->n));
     }
     break;
@@ -4077,7 +4150,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     if (fcol_masked(c)) {
       ixe_vec_masked(w, MIZU_TYPE_INT, c->values, c->valid, (uint64_t) c->n);
     } else {
-      IXW_PUT(w, mizu_ix_put_vec(IXW_DST(w), MIZU_TYPE_INT, c->values,
+      IXW_PUT(w, ixe_put_vec(IXW_DST(w), MIZU_TYPE_INT, c->values,
                                  (uint64_t) c->n));
     }
     break;
@@ -4085,7 +4158,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     if (fcol_masked(c)) {
       ixe_vec_masked(w, MIZU_TYPE_INT64, c->values, c->valid, (uint64_t) c->n);
     } else {
-      IXW_PUT(w, mizu_ix_put_vec(IXW_DST(w), MIZU_TYPE_INT64, c->values,
+      IXW_PUT(w, ixe_put_vec(IXW_DST(w), MIZU_TYPE_INT64, c->values,
                                  (uint64_t) c->n));
     }
     break;
@@ -4096,8 +4169,9 @@ static void ixe_fcol(ixw *w, const fcol *c) {
        frame path is verbatim for a peer advertising MIZU_CAP_MIZL_U64V) */
     const uint64_t *us = (const uint64_t *) c->values;
     IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_I64V, (uint64_t) c->n));
-    if (w->decline) return;
-    uint8_t *dst = ixe_body_reserve(w, (size_t) c->n * 8);
+    size_t bytes;
+    if (w->decline || !ixe_body_size(w, (uint64_t) c->n, 8, &bytes)) return;
+    uint8_t *dst = ixe_body_reserve(w, bytes);
     if (dst != NULL) {
       for (int64_t i = 0; i < c->n; i++) {
         const int na = c->valid != NULL && !bitmap_at(c->valid, i);
@@ -4111,22 +4185,22 @@ static void ixe_fcol(ixw *w, const fcol *c) {
         memcpy(dst + 8 * i, &v, 8);
       }
     }
-    ixe_body_done(w, (size_t) c->n * 8);
+    ixe_body_done(w, bytes);
     break;
   }
   case FCOL_U8:
-    IXW_PUT(w, mizu_ix_put_vec(IXW_DST(w), MIZU_TYPE_RAW, c->values,
+    IXW_PUT(w, ixe_put_vec(IXW_DST(w), MIZU_TYPE_RAW, c->values,
                                (uint64_t) c->n));
     break;
   case FCOL_C128:
-    IXW_PUT(w, mizu_ix_put_vec(IXW_DST(w), MIZU_TYPE_CPLX, c->values,
+    IXW_PUT(w, ixe_put_vec(IXW_DST(w), MIZU_TYPE_CPLX, c->values,
                                (uint64_t) c->n));
     break;
   case FCOL_LGL:
     if (fcol_masked(c)) {
       ixe_vec_masked(w, MIZU_TYPE_LGL, c->values, c->valid, (uint64_t) c->n);
     } else {
-      IXW_PUT(w, mizu_ix_put_vec(IXW_DST(w), MIZU_TYPE_LGL, c->values,
+      IXW_PUT(w, ixe_put_vec(IXW_DST(w), MIZU_TYPE_LGL, c->values,
                                  (uint64_t) c->n));
     }
     break;
@@ -4212,8 +4286,9 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     } else {
       IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_INTV,
                                (uint64_t) c->n));
-      if (w->decline) return;
-      uint8_t *dst = ixe_body_reserve(w, (size_t) c->n * 4);
+      size_t bytes;
+      if (w->decline || !ixe_body_size(w, (uint64_t) c->n, 4, &bytes)) return;
+      uint8_t *dst = ixe_body_reserve(w, bytes);
       if (dst != NULL) {
         for (int64_t i = 0; i < c->n; i++) {
           int32_t v = (c->valid != NULL && !bitmap_at(c->valid, i)) ||
@@ -4222,7 +4297,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
           memcpy(dst + 4 * i, &v, 4);
         }
       }
-      ixe_body_done(w, (size_t) c->n * 4);
+      ixe_body_done(w, bytes);
     }
     IXW_PUT(w, mizu_ix_put_dict_begin(IXW_DST(w), 2));
     ixe_key(w, MIZU_IX_ATTR_LEVELS);
@@ -4245,8 +4320,9 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     const int32_t *days = (const int32_t *) c->values;
     IXW_PUT(w, mizu_ix_put_attr(IXW_DST(w)));
     IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_REALV, (uint64_t) c->n));
-    if (w->decline) return;
-    uint8_t *dst = ixe_body_reserve(w, (size_t) c->n * 8);
+    size_t bytes;
+    if (w->decline || !ixe_body_size(w, (uint64_t) c->n, 8, &bytes)) return;
+    uint8_t *dst = ixe_body_reserve(w, bytes);
     if (dst != NULL) {
       for (int64_t i = 0; i < c->n; i++) {
         if ((c->valid != NULL && !bitmap_at(c->valid, i)) ||
@@ -4258,7 +4334,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
         }
       }
     }
-    ixe_body_done(w, (size_t) c->n * 8);
+    ixe_body_done(w, bytes);
     IXW_PUT(w, mizu_ix_put_dict_begin(IXW_DST(w), 1));
     ixe_key(w, MIZU_IX_ATTR_CLASS);
     ixe_class(w, cls, 1);
@@ -4434,6 +4510,10 @@ static void ixe_scalar_dtype(ixw *w, const char *f, Py_ssize_t itemsize,
      only the output tag, so a new row can never drift from a
      hand-written decode here. */
   uint8_t buf[16];
+  if (row->w_out > sizeof buf) {
+    ixw_decline(w, "a conversion row exceeds its scalar destination");
+    return;
+  }
   mizu_cvt_convert(buf, data, NULL, 0, 1, row, &w->warn);
   switch (row->wire) {
   case MIZU_TYPE_LGL: {
@@ -4477,8 +4557,9 @@ static void ixe_scalar_dtype(ixw *w, const char *f, Py_ssize_t itemsize,
 static void ixe_cvt_body(ixw *w, const uint8_t *src, uint64_t n,
                          const cvt_row *row, int64_t stride) {
   IXW_PUT(w, ixe_vec_begin(IXW_DST(w), mizu_ix_tag_of(row->wire), n));
-  if (w->decline) return;
-  uint8_t *dst = ixe_body_reserve(w, (size_t) n * row->w_out);
+  size_t bytes;
+  if (w->decline || !ixe_body_size(w, n, row->w_out, &bytes)) return;
+  uint8_t *dst = ixe_body_reserve(w, bytes);
   if (dst != NULL) {
     if (stride == 0) {
       mizu_cvt_convert(dst, src, NULL, 0, (size_t) n, row, &w->warn);
@@ -4489,7 +4570,7 @@ static void ixe_cvt_body(ixw *w, const uint8_t *src, uint64_t n,
                             0, 1, row, &w->warn);
     }
   }
-  ixe_body_done(w, (size_t) n * row->w_out);
+  ixe_body_done(w, bytes);
 }
 
 /* A 2-D transpose gather in 32x32 element tiles: the inner loop walks a
@@ -4573,17 +4654,37 @@ void mizu_py_nd_gather(uint8_t *dst, const uint8_t *src, int nd,
 
 /* A multi-dimensional array's body: the vec header, then the F-order
    gather (each inside the one stage copy). */
+static int ixe_nd_geometry(ixw *w, int nd, const int64_t *shape,
+                           const cvt_row *row, uint64_t *total,
+                           size_t *bytes) {
+  *total = 1;
+  for (int i = 0; i < nd; i++) {
+    if (shape[i] < 0 ||
+        (shape[i] != 0 && *total > UINT64_MAX / (uint64_t) shape[i])) {
+      ixw_decline(w, "the interchange array geometry overflows uint64");
+      return 0;
+    }
+    *total *= (uint64_t) shape[i];
+  }
+  if (*total != 0 && row->w_in > INT64_MAX / *total) {
+    ixw_decline(w, "the interchange array input geometry overflows int64");
+    return 0;
+  }
+  return ixe_body_size(w, *total, row->w_out, bytes);
+}
+
 static void ixe_nd_body(ixw *w, const uint8_t *src, int nd,
                         const int64_t *shape, const int64_t *strides,
                         const cvt_row *row) {
-  uint64_t total = 1;
-  for (int i = 0; i < nd; i++) total *= (uint64_t) shape[i];
+  uint64_t total;
+  size_t bytes;
+  if (!ixe_nd_geometry(w, nd, shape, row, &total, &bytes)) return;
   IXW_PUT(w, ixe_vec_begin(IXW_DST(w), mizu_ix_tag_of(row->wire), total));
   if (w->decline) return;
-  uint8_t *dst = ixe_body_reserve(w, (size_t) total * row->w_out);
+  uint8_t *dst = ixe_body_reserve(w, bytes);
   if (dst != NULL)
     mizu_py_nd_gather(dst, src, nd, shape, strides, row, &w->warn);
-  ixe_body_done(w, (size_t) total * row->w_out);
+  ixe_body_done(w, bytes);
 }
 
 /* The dim shape: attr(vec, {dim: intv}). */
@@ -4645,22 +4746,26 @@ static void ixe_dimnames(ixw *w, PyObject *dimnames, PyObject *axis_names,
 
 /* The 'I' writer's own emitters over a local ixw, so the wire forms
    cannot drift. */
-size_t mizu_py_ix_labels_strv(uint8_t *dst, PyObject *seq, Py_ssize_t n) {
+size_t mizu_py_ix_labels_strv(uint8_t *dst, size_t cap, PyObject *seq,
+                              Py_ssize_t n) {
+  if (n < 0) return 0;
   ixw w;
   memset(&w, 0, sizeof(w));
   w.dst = dst;
-  w.limit = SIZE_MAX;
+  w.limit = cap;
   ixe_labels_strv(&w, seq, n);
+  if (w.decline || w.overflow || w.total == 0) return 0;
   return w.total;
 }
 
-size_t mizu_py_ix_dimnames(uint8_t *dst, PyObject *dimnames,
+size_t mizu_py_ix_dimnames(uint8_t *dst, size_t cap, PyObject *dimnames,
                            PyObject *axis_names, int nd) {
   ixw w;
   memset(&w, 0, sizeof(w));
   w.dst = dst;
-  w.limit = SIZE_MAX;
+  w.limit = cap;
   ixe_dimnames(&w, dimnames, axis_names, nd);
+  if (w.decline || w.overflow || w.total == 0) return 0;
   return w.total;
 }
 
@@ -4967,7 +5072,7 @@ static void ixw_buffer(ixw *w, PyObject *obj) {
   } else if (v.ndim == 1) {
     uint64_t n = (uint64_t) v.shape[0];
     if (row->cvt == CVT_COPY && !strided) {
-      IXW_PUT(w, mizu_ix_put_vec(IXW_DST(w), row->wire, v.buf, n));
+      IXW_PUT(w, ixe_put_vec(IXW_DST(w), row->wire, v.buf, n));
     } else {
       int64_t stride = strided ? (int64_t) v.strides[0] : 0;
       ixe_cvt_body(w, (const uint8_t *) v.buf, n, row, stride);
@@ -5061,12 +5166,24 @@ static void ixw_stdlib_timedelta(ixw *w, PyObject *obj) {
   int64_t d = attr_as_long(obj, "days", NULL);
   int64_t s = attr_as_long(obj, "seconds", NULL);
   int64_t us = attr_as_long(obj, "microseconds", NULL);
-  if (d > 106000 || d < -106000) {   /* |us| would overflow int64 */
+  const int64_t day_us = INT64_C(86400000000);
+  const int64_t rem = s * 1000000 + us;
+  int64_t total;
+  int overflow;
+  if (d < 0) {
+    /* d + 1 keeps INT64_MIN's positive intra-day remainder representable. */
+    int64_t base;
+    overflow = __builtin_mul_overflow(d + 1, day_us, &base) ||
+      __builtin_sub_overflow(base, day_us - rem, &total);
+  } else {
+    overflow = __builtin_mul_overflow(d, day_us, &total) ||
+      __builtin_add_overflow(total, rem, &total);
+  }
+  if (overflow) {
     ixw_decline(w, "a timedelta past the int64 microsecond range has no "
                 "portable home");
     return;
   }
-  int64_t total = (d * 86400 + s) * 1000000 + us;
   ixe_difftime(w, &total, NULL, 1, 1e-6);
 }
 
@@ -5110,6 +5227,7 @@ static void ixw_zc_leaf(ixw *w, PyObject *obj) {
   memcpy(base + MIZU_HEADER_SIZE, v.buf, n);
   PyBuffer_Release(&v);
   mizu_stage_retain_zc(w->h, shm);
+  w->zc_ref_size = 2 + (size_t) shm->name_len;
   IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), shm->name,
                              (uint32_t) shm->name_len));
 }
@@ -5254,8 +5372,8 @@ static void ixw_value(ixw *w, PyObject *obj) {
     return;
   }
   if (PyBytes_CheckExact(obj)) {
-    IXW_PUT(w, mizu_ix_put_bytes(IXW_DST(w), PyBytes_AS_STRING(obj),
-                                 (uint64_t) PyBytes_GET_SIZE(obj)));
+    IXW_PUT(w, ixe_put_bytes(IXW_DST(w), PyBytes_AS_STRING(obj),
+                             (uint64_t) PyBytes_GET_SIZE(obj)));
     return;
   }
   if (PyList_CheckExact(obj) || PyTuple_CheckExact(obj)) {
@@ -5571,7 +5689,7 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
        core's inline writer has no root-blob override, so a copy-tier send
        returns -1 for the binding's original frame emitter. */
     if ((names = ixs_names_collect(x)) == NULL) goto done;
-    size_t bn = mizu_py_blob_frame(NULL, names, x->ncols, x->hold.rows,
+    size_t bn = mizu_py_blob_frame(NULL, 0, names, x->ncols, x->hold.rows,
                                    x->row_names, x->r_attrs, x->caps);
     if (bn == 0) goto done;
     blob = malloc(bn);
@@ -5579,8 +5697,16 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
       PyErr_NoMemory();
       goto done;
     }
-    mizu_py_blob_frame(blob, names, x->ncols, x->hold.rows, x->row_names,
-                       x->r_attrs, x->caps);
+    size_t wrote = mizu_py_blob_frame(blob, bn, names, x->ncols, x->hold.rows,
+                                      x->row_names, x->r_attrs, x->caps);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_short_rewrite(&wrote);
+#endif
+    if (wrote != bn) {
+      if (!PyErr_Occurred())
+        PyErr_SetString(MizuError, "pymizu: interop root blob write mismatch");
+      goto done;
+    }
     mizu_arrow_root_blob(ar, blob, bn);
   }
   {
@@ -5634,19 +5760,24 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     /* the by-value 'I' form: one core write straight off the Arrow
        buffers (dst NULL sizes), inline within the budget, else into the
        reservation — no scratch copy */
-    const size_t n = mizu_arrow_write_ix(ar, NULL, &x->warn);
-    if (n <= (size_t) inline_max) {
-      mizu_arrow_write_ix(ar, payload, &x->warn);
-      hdr->kind = MIZU_KIND_INLINE;
-      hdr->len = (uint32_t) n;
-      hdr->aux = MIZU_AUX_F_KEEPERLESS;
-      rc = 0;
-    } else {
-      uint8_t *dst = mizu_py_stage_reserve(n, hdr, payload, h);
-      if (dst == NULL) goto done;
-      mizu_arrow_write_ix(ar, dst, &x->warn);
-      rc = 0;
+    const size_t n = mizu_arrow_write_ix(ar, NULL, 0, &x->warn);
+    if (n == 0 || n == SIZE_MAX) {
+      PyErr_SetString(MizuError, "pymizu: Arrow interchange write mismatch");
+      goto done;
     }
+    uint8_t *dst = mizu_py_stage_reserve(n, hdr, payload, inline_max, h);
+    if (dst == NULL) goto done;
+    size_t wrote = mizu_arrow_write_ix(ar, dst, n, &x->warn);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_short_rewrite(&wrote);
+#endif
+    if (wrote != n) {
+      PyErr_SetString(MizuError, "pymizu: Arrow interchange write mismatch");
+      mizu_stage_rollback(h);
+      goto done;
+    }
+    if (n <= (size_t) inline_max) hdr->aux = MIZU_AUX_F_KEEPERLESS;
+    rc = 0;
   }
 done:
   free(blob);
@@ -5686,11 +5817,22 @@ static int ixs_run_single(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
   if (pc->kind == MIZU_ARROW_CVT) {
     /* the bare-bytes tiers first: one reservation, converted in place */
     uint64_t total = (uint64_t) x->hold.rows;
-    uint8_t *dst = mizu_stage_raw(h, total * pc->row->w_out, pc->row->wire,
+    if (pc->row->w_out != 0 && total > SIZE_MAX / pc->row->w_out) {
+      PyErr_SetString(PyExc_OverflowError,
+                      "pymizu: converted Arrow payload size overflow");
+      goto done;
+    }
+    const size_t body = (size_t) total * pc->row->w_out;
+    uint8_t *dst = mizu_stage_raw(h, body, pc->row->wire,
                                   hdr, payload, inline_max);
     if (dst != NULL) {
       cvt_warn warn = { 0, 0, 0 };
-      mizu_arrow_col_body(ar, 0, dst, &warn);
+      size_t wrote = mizu_arrow_col_body(ar, 0, dst, &warn);
+      if (wrote != body) {
+        PyErr_SetString(MizuError, "pymizu: Arrow body write mismatch");
+        mizu_stage_rollback(h);
+        goto done;
+      }
       rc = mizu_py_cvt_warn(&warn, x->lang) != 0 ? 1 : 0;
       goto done;
     }
@@ -5700,22 +5842,27 @@ static int ixs_run_single(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     /* the 'I' value form: the header, then the column's value form off
        the core writer (dst NULL sizes) — inline within the budget, else
        into the reservation */
-    const size_t n = mizu_ix_put_header(NULL) +
-      mizu_arrow_write_ix_col(ar, 0, NULL, &x->warn);
-    if (n <= (size_t) inline_max) {
-      size_t off = mizu_ix_put_header(payload);
-      off += mizu_arrow_write_ix_col(ar, 0, payload + off, &x->warn);
-      hdr->kind = MIZU_KIND_INLINE;
-      hdr->len = (uint32_t) n;
-      hdr->aux = MIZU_AUX_F_KEEPERLESS;
-      rc = 0;
-    } else {
-      uint8_t *dst = mizu_py_stage_reserve(n, hdr, payload, h);
-      if (dst == NULL) goto done;
-      size_t off = mizu_ix_put_header(dst);
-      off += mizu_arrow_write_ix_col(ar, 0, dst + off, &x->warn);
-      rc = 0;
+    const size_t head = mizu_ix_put_header(NULL);
+    const size_t col = mizu_arrow_write_ix_col(ar, 0, NULL, 0, &x->warn);
+    if (col == 0 || col == SIZE_MAX || col > SIZE_MAX - head) {
+      PyErr_SetString(MizuError, "pymizu: Arrow interchange write mismatch");
+      goto done;
     }
+    const size_t n = head + col;
+    uint8_t *dst = mizu_py_stage_reserve(n, hdr, payload, inline_max, h);
+    if (dst == NULL) goto done;
+    size_t off = mizu_ix_put_header(dst);
+    off += mizu_arrow_write_ix_col(ar, 0, dst + off, n - off, &x->warn);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_short_rewrite(&off);
+#endif
+    if (off != n) {
+      PyErr_SetString(MizuError, "pymizu: Arrow interchange write mismatch");
+      mizu_stage_rollback(h);
+      goto done;
+    }
+    if (n <= (size_t) inline_max) hdr->aux = MIZU_AUX_F_KEEPERLESS;
+    rc = 0;
     rc = rc == 0 && mizu_py_cvt_warn(&x->warn, x->lang) != 0 ? 1 : rc;
   }
 done:
@@ -5913,13 +6060,21 @@ static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     /* the names array serves the blob alone */
     if ((names = ixs_names_collect(x)) == NULL)
       goto out;
-    size_t bn = mizu_py_blob_frame(NULL, names, x->ncols, x->hold.rows,
+    size_t bn = mizu_py_blob_frame(NULL, 0, names, x->ncols, x->hold.rows,
                                    x->row_names, x->r_attrs, peer_caps);
     if (bn == 0) goto out;
     blob = malloc(bn);
     if (blob == NULL) goto out;
-    mizu_py_blob_frame(blob, names, x->ncols, x->hold.rows, x->row_names,
-                       x->r_attrs, peer_caps);
+    size_t wrote = mizu_py_blob_frame(blob, bn, names, x->ncols, x->hold.rows,
+                                      x->row_names, x->r_attrs, peer_caps);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_short_rewrite(&wrote);
+#endif
+    if (wrote != bn) {
+      if (!PyErr_Occurred())
+        PyErr_SetString(MizuError, "pymizu: interop root blob write mismatch");
+      goto out;
+    }
     mizu_arrow_root_blob(ar, blob, bn);
   }
   /* the zero-copy gate on the memoized frame span */
@@ -5965,6 +6120,10 @@ int pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
 static void fc_err_reraise(const char *name) {
   PyObject *et, *ev, *tb;
   PyErr_Fetch(&et, &ev, &tb);   /* the caller's failure always carries one */
+  if (et == NULL) {
+    PyErr_SetString(MizuError, "pymizu: Frame.from_arrow: a failure");
+    return;
+  }
   if (!PyErr_GivenExceptionMatches(et, MizuDeclinedError)) {
     PyErr_Restore(et, ev, tb);
     return;
@@ -6215,6 +6374,9 @@ static int fcol_build_dict(ixs *x, int col, fcol *c, char **names) {
   if (codes == NULL) return -1;
   int idx_w, idx_signed;
   fcol_dict_idx_form(x->schema.children[col]->format, &idx_w, &idx_signed);
+  const ArrowArray *d = x->hold.nb != 0 ?
+    x->hold.arrs[0].children[col]->dictionary : NULL;
+  const int64_t nlev = d != NULL ? d->length : 0;
   if (idx_w == 4 && idx_signed) {   /* already the owned layout */
     fcol_cvt_batches(x, col, (uint8_t *) codes, &FCOL_ROW_I32, NULL);
   } else {
@@ -6245,6 +6407,7 @@ static int fcol_build_dict(ixs *x, int col, fcol *c, char **names) {
             cv = ((const int64_t *) idx)[i];
             break;
           }
+          PYMIZU_ASSERT(cv >= 0 && cv < nlev);
           v = (int32_t) cv;   /* the bounds are the validation pass's */
         }
         codes[done + k] = v;
@@ -6252,9 +6415,6 @@ static int fcol_build_dict(ixs *x, int col, fcol *c, char **names) {
       done += a->length;
     }
   }
-  const ArrowArray *d = x->hold.nb != 0 ?
-    x->hold.arrs[0].children[col]->dictionary : NULL;
-  const int64_t nlev = d != NULL ? d->length : 0;
   int32_t *offs = malloc(((size_t) nlev + 1) * 4);
   uint8_t *bytes = NULL;
   if (offs == NULL) {
@@ -6718,10 +6878,13 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     const size_t total = w.total;
     const int has_ref = w.ref_emitted;
     PyObject *zc_node = NULL;
+    int zc_index = -1;
     for (int i = 0; i < plan.ncand; i++) {
-      if (total - plan.size[i] + (2 + (MIZU_NAME_MAX - 1)) <=
-          (size_t) inline_max) {
+      const size_t reserve = 2 + (MIZU_NAME_MAX - 1);
+      if (plan.size[i] <= total && total - plan.size[i] <= (size_t) inline_max &&
+          reserve <= (size_t) inline_max - (total - plan.size[i])) {
         zc_node = plan.cand[i];
+        zc_index = i;
         break;
       }
     }
@@ -6741,6 +6904,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
       ixw w2;
       memcpy(&w2, &w, sizeof(w2));
       w2.total = 0;
+      w2.overflow = 0;
       w2.decline = 0;
       w2.zc_spent = 0;
       w2.ref_emitted = 0;
@@ -6753,12 +6917,27 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
       if (!w2.abandon) {
         if (w2.decline) {
           ixw_raise(&w2);
+          mizu_stage_rollback(h);
+          goto out;
+        }
+        size_t expected = SIZE_MAX;
+        if (zc_index >= 0 && plan.size[zc_index] <= total) {
+          const size_t base = total - plan.size[zc_index];
+          if (w2.zc_ref_size != 0 && w2.zc_ref_size <= SIZE_MAX - base)
+            expected = base + w2.zc_ref_size;
+        }
+        if (w2.overflow || w2.total != expected ||
+            w2.total > (size_t) inline_max) {
+          PyErr_SetString(MizuError, "pymizu: interop write mismatch");
+          mizu_stage_rollback(h);
           goto out;
         }
         /* the sentinel counts key on the worker language (the pool
            word's language byte), not the submitter's */
-        if (mizu_py_cvt_warn(&w2.warn, MIZU_PY_IDENT_LANG(word)) != 0)
+        if (mizu_py_cvt_warn(&w2.warn, MIZU_PY_IDENT_LANG(word)) != 0) {
+          mizu_stage_rollback(h);
           goto out;
+        }
         hdr->kind = MIZU_KIND_INLINE;
         hdr->len = (uint32_t) w2.total;
         hdr->aux = 0;      /* no keeperless claim: inert on task entries */
@@ -6794,11 +6973,12 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
        record walk counted the by-value stream — always past inline here
        (a recorded candidate is itself at or past the zc gate), so the
        rewrite rides the reservation, which stamps hdr */
-    uint8_t *dst = mizu_py_stage_reserve(total, hdr, payload, h);
+    uint8_t *dst = mizu_py_stage_reserve(total, hdr, payload, inline_max, h);
     if (dst == NULL) goto out;
     ixw w2;
     memcpy(&w2, &w, sizeof(w2));
     w2.total = 0;
+    w2.overflow = 0;
     w2.decline = 0;
     w2.ref_emitted = 0;
     memset(&w2.warn, 0, sizeof(w2.warn));
@@ -6813,16 +6993,20 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
 #endif
     if (w2.decline) {
       ixw_raise(&w2);
+      mizu_stage_rollback(h);
       goto out;
     }
-    if (w2.total != total) {
+    if (w2.overflow || w2.total != total) {
       PyErr_SetString(MizuError, "pymizu: interop write mismatch");
+      mizu_stage_rollback(h);
       goto out;
     }
     /* the complete warn record is the rewrite walk's — the record walk's
        was cut short at the flip to count-only, so it is never raised */
-    if (mizu_py_cvt_warn(&w2.warn, MIZU_PY_IDENT_LANG(word)) != 0)
+    if (mizu_py_cvt_warn(&w2.warn, MIZU_PY_IDENT_LANG(word)) != 0) {
+      mizu_stage_rollback(h);
       goto out;
+    }
     if (w2.ref_emitted) {
       Py_INCREF(spec);
       mizu_stage_pin(h, (void *) spec);
@@ -7202,28 +7386,32 @@ static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang) {
     return NULL;
   }
   size_t n = w->total;
-  uint8_t *buf = malloc(n != 0 ? n : 1);
-  if (buf == NULL) return PyErr_NoMemory();
+  if (n == 0 || n > (size_t) PY_SSIZE_T_MAX) {
+    PyErr_SetString(MizuError, "pymizu: invalid interchange stream size");
+    return NULL;
+  }
+  PyObject *out = PyBytes_FromStringAndSize(NULL, (Py_ssize_t) n);
+  if (out == NULL) return NULL;
   ixw w2;
   memcpy(&w2, w, sizeof(w2));
-  w2.dst = buf;
+  w2.dst = (uint8_t *) PyBytes_AS_STRING(out);
   w2.total = 0;
   w2.decline = 0;
   w2.limit = n;
   memset(&w2.warn, 0, sizeof(w2.warn));
   ixw_job_run(&w2, j);
-  if (w2.decline || w2.total != n) {
-    free(buf);
+#ifdef MIZU_TEST_HOOKS
+  pymizu_test_short_rewrite(&w2.total);
+#endif
+  if (w2.overflow || w2.decline || w2.total != n) {
+    Py_DECREF(out);
     PyErr_SetString(MizuError, "pymizu: interop write mismatch");
     return NULL;
   }
   if (mizu_py_cvt_warn(&w2.warn, warn_lang) != 0) {
-    free(buf);
+    Py_DECREF(out);
     return NULL;
   }
-  PyObject *out = PyBytes_FromStringAndSize((const char *) buf,
-                                            (Py_ssize_t) n);
-  free(buf);
   return out;
 }
 
@@ -7265,25 +7453,42 @@ PyObject *pymizu_ix_write_map_desc(PyObject *code, long kind,
    high 32 bits, the morsel generation the low 32 — DESIGN.md's task kind
    registry), and the seed as nil or the (seed, offset) i64v[2]. Bounded
    by the region name's MIZU_NAME_MAX — always inline. */
-static size_t ixw_runner(uint8_t *dst, const char *name,
+MIZU_STATIC_ASSERT(2 + 13 + 5 + (MIZU_NAME_MAX - 1) + MIZU_IX_TAG8_SIZE +
+                     MIZU_IX_TAG8_SIZE + 2 * sizeof(int64_t) <=
+                     128u - sizeof(mizu_entry_hdr),
+                   "the largest runner stream fits the smallest entry budget");
+static size_t ixw_runner(uint8_t *dst, size_t cap, const char *name,
                          Py_ssize_t name_n, int64_t gen_field,
                          PyObject *seed, uint32_t target, uint64_t ident) {
-  size_t total = mizu_ix_put_header(dst);
-  total += mizu_ix_put_task(dst != NULL ? dst + total : NULL,
-                            (int) target, MIZU_IX_TASK_RUNNER, ident);
-  total += mizu_ix_put_str(dst != NULL ? dst + total : NULL, name,
-                           (int32_t) name_n);
-  total += mizu_ix_put_int(dst != NULL ? dst + total : NULL, gen_field);
+  if (name_n < 0 || name_n > INT32_MAX) {
+    PyErr_SetString(MizuError, "pymizu: runner region name is out of range");
+    return 0;
+  }
+  ixw w;
+  memset(&w, 0, sizeof(w));
+  w.dst = dst;
+  w.limit = cap;
+  IXW_PUT(&w, mizu_ix_put_header(IXW_DST(&w)));
+  IXW_PUT(&w, mizu_ix_put_task(IXW_DST(&w), (int) target,
+                               MIZU_IX_TASK_RUNNER, ident));
+  IXW_PUT(&w, mizu_ix_put_str(IXW_DST(&w), name, (int32_t) name_n));
+  IXW_PUT(&w, mizu_ix_put_int(IXW_DST(&w), gen_field));
   if (seed == Py_None) {
-    total += mizu_ix_put_nil(dst != NULL ? dst + total : NULL);
+    IXW_PUT(&w, mizu_ix_put_nil(IXW_DST(&w)));
   } else {
     int64_t pair[2];
     pair[0] = PyLong_AsLongLong(PyTuple_GET_ITEM(seed, 0));
+    if (pair[0] == -1 && PyErr_Occurred()) return 0;
     pair[1] = PyLong_AsLongLong(PyTuple_GET_ITEM(seed, 1));
-    total += mizu_ix_put_vec(dst != NULL ? dst + total : NULL,
-                             MIZU_TYPE_INT64, pair, 2);
+    if (pair[1] == -1 && PyErr_Occurred()) return 0;
+    IXW_PUT(&w, ixe_put_vec(IXW_DST(&w), MIZU_TYPE_INT64, pair, 2));
   }
-  return total;
+  if (w.decline || w.overflow || w.total == 0) {
+    if (!PyErr_Occurred())
+      PyErr_SetString(MizuError, "pymizu: runner write mismatch");
+    return 0;
+  }
+  return w.total;
 }
 
 int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
@@ -7315,11 +7520,20 @@ int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
     PyErr_SetString(MizuError, "pymizu: no worker has joined this pool");
     return 1;
   }
-  size_t n = ixw_runner(NULL, name_s, name_n, (int64_t) gen_field, seed,
+  size_t n = ixw_runner(NULL, 0, name_s, name_n, (int64_t) gen_field, seed,
                         MIZU_PY_IDENT_LANG(word), ident);
+  if (n == 0) return 1;
   if (n <= (size_t) inline_max) {
-    ixw_runner(payload, name_s, name_n, (int64_t) gen_field, seed,
-               MIZU_PY_IDENT_LANG(word), ident);
+    size_t wrote = ixw_runner(payload, n, name_s, name_n, (int64_t) gen_field,
+                              seed, MIZU_PY_IDENT_LANG(word), ident);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_short_rewrite(&wrote);
+#endif
+    if (wrote != n) {
+      if (!PyErr_Occurred())
+        PyErr_SetString(MizuError, "pymizu: runner write mismatch");
+      return 1;
+    }
     hdr->kind = MIZU_KIND_INLINE;
     hdr->len = (uint32_t) n;
     hdr->aux = 0;          /* no keeperless claim: inert on task entries */
@@ -7332,8 +7546,14 @@ int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
     PyErr_NoMemory();
     return 1;
   }
-  ixw_runner(buf, name_s, name_n, (int64_t) gen_field, seed,
-             MIZU_PY_IDENT_LANG(word), ident);
+  size_t wrote = ixw_runner(buf, n, name_s, name_n, (int64_t) gen_field, seed,
+                            MIZU_PY_IDENT_LANG(word), ident);
+  if (wrote != n) {
+    free(buf);
+    if (!PyErr_Occurred())
+      PyErr_SetString(MizuError, "pymizu: runner write mismatch");
+    return 1;
+  }
   int rc = mizu_py_stage_bytes(buf, n, hdr, payload, inline_max, h);
   free(buf);
   return rc;
@@ -7354,16 +7574,221 @@ PyObject *pymizu_ix_write_runner_stream(PyObject *name, int64_t gen_field,
     PyErr_SetString(MizuError, "pymizu: a malformed map runner frame");
     return NULL;
   }
-  size_t n = ixw_runner(NULL, name_s, name_n, gen_field, seed, target,
+  size_t n = ixw_runner(NULL, 0, name_s, name_n, gen_field, seed, target,
                         ident);
+  if (n == 0) return NULL;
   uint8_t *buf = malloc(n);
   if (buf == NULL) return PyErr_NoMemory();
-  ixw_runner(buf, name_s, name_n, gen_field, seed, target, ident);
+  size_t wrote = ixw_runner(buf, n, name_s, name_n, gen_field, seed, target,
+                            ident);
+  if (wrote != n) {
+    free(buf);
+    if (!PyErr_Occurred())
+      PyErr_SetString(MizuError, "pymizu: runner write mismatch");
+    return NULL;
+  }
   PyObject *out = PyBytes_FromStringAndSize((const char *) buf,
                                             (Py_ssize_t) n);
   free(buf);
   return out;
 }
+
+#ifdef MIZU_TEST_HOOKS
+typedef size_t (*ix_test_emit_fn)(PyObject *, uint8_t *, size_t);
+
+static size_t ix_test_stream_emit(PyObject *obj, uint8_t *dst, size_t cap) {
+  ixw w;
+  memset(&w, 0, sizeof(w));
+  memcpy(w.root, "x", 2);
+  w.dst = dst;
+  w.limit = cap;
+  w.caps = MIZU_PY_CAPS;
+  ixw_stream(&w, obj);
+  return w.decline || w.overflow || w.total == 0 ? 0 : w.total;
+}
+
+static size_t ix_test_runner_emit(PyObject *obj, uint8_t *dst, size_t cap) {
+  Py_ssize_t name_n;
+  const char *name = PyUnicode_AsUTF8AndSize(obj, &name_n);
+  if (name == NULL) return 0;
+  return ixw_runner(dst, cap, name, name_n, 7, Py_None, MIZU_LANG_R, 1);
+}
+
+static size_t ix_test_labels_emit(PyObject *obj, uint8_t *dst, size_t cap) {
+  return mizu_py_ix_labels_strv(dst, cap, obj, PySequence_Size(obj));
+}
+
+static size_t ix_test_dimnames_emit(PyObject *obj, uint8_t *dst, size_t cap) {
+  if (!PyTuple_CheckExact(obj) || PyTuple_GET_SIZE(obj) != 2) {
+    PyErr_SetString(PyExc_ValueError,
+                    "pymizu: dimnames canary expects (dimnames, axis_names)");
+    return 0;
+  }
+  PyObject *dimnames = PyTuple_GET_ITEM(obj, 0);
+  PyObject *axis = PyTuple_GET_ITEM(obj, 1);
+  return mizu_py_ix_dimnames(dst, cap, dimnames,
+                             axis == Py_None ? NULL : axis,
+                             (int) PySequence_Size(dimnames));
+}
+
+static size_t ix_test_frame_blob_emit(PyObject *obj, uint8_t *dst, size_t cap) {
+  if (!PyTuple_CheckExact(obj) || PyTuple_GET_SIZE(obj) > INT_MAX) {
+    PyErr_SetString(PyExc_ValueError,
+                    "pymizu: frame blob canary expects a tuple of names");
+    return 0;
+  }
+  const int ncols = (int) PyTuple_GET_SIZE(obj);
+  char **names = PyMem_Malloc((ncols != 0 ? (size_t) ncols : 1) *
+                              sizeof(*names));
+  if (names == NULL) {
+    PyErr_NoMemory();
+    return 0;
+  }
+  size_t used = 0;
+  for (int i = 0; i < ncols; i++) {
+    names[i] = (char *) PyUnicode_AsUTF8(PyTuple_GET_ITEM(obj, i));
+    if (names[i] == NULL) goto out;
+  }
+  used = mizu_py_blob_frame(dst, cap, names, ncols, 2, Py_None, NULL,
+                            MIZU_PY_CAPS);
+out:
+  PyMem_Free(names);
+  return used;
+}
+
+static PyObject *ix_test_canary(PyObject *obj, unsigned long long capacity,
+                                ix_test_emit_fn emit) {
+  const size_t n = emit(obj, NULL, 0);
+  if (n == 0) {
+    PyErr_Clear();
+    PyErr_SetString(PyExc_ValueError,
+                    "pymizu: interchange canary object is not writable");
+    return NULL;
+  }
+  if (capacity > n) {
+    PyErr_SetString(PyExc_ValueError,
+                    "pymizu: interchange canary capacity exceeds stream size");
+    return NULL;
+  }
+  if (n > SIZE_MAX - 2) return PyErr_NoMemory();
+  uint8_t *expected = PyMem_Malloc(n);
+  uint8_t *buf = PyMem_Malloc(n + 2);
+  if (expected == NULL || buf == NULL) {
+    PyMem_Free(expected);
+    PyMem_Free(buf);
+    return PyErr_NoMemory();
+  }
+  const size_t exact = emit(obj, expected, n);
+  memset(buf, 0xA5, n + 2);
+  const size_t used = emit(obj, buf + 1, (size_t) capacity);
+  int rc = exact == n && used == n ? 0 : -1;
+  const int intact = buf[0] == 0xA5 && buf[capacity + 1] == 0xA5;
+  if (rc == 0 && memcmp(buf + 1, expected, n) != 0) rc = -2;
+  PyErr_Clear();
+  PyMem_Free(expected);
+  PyMem_Free(buf);
+  if (!intact) {
+    PyErr_SetString(MizuError, "pymizu: interchange canary overwrite");
+    return NULL;
+  }
+  return Py_BuildValue("(iK)", rc, (unsigned long long) n);
+}
+
+PyObject *pymizu_test_ix_fill(PyObject *Py_UNUSED(module), PyObject *args) {
+  PyObject *obj;
+  unsigned long long capacity;
+  if (!PyArg_ParseTuple(args, "OK:_test_ix_fill", &obj, &capacity)) return NULL;
+  return ix_test_canary(obj, capacity, ix_test_stream_emit);
+}
+
+PyObject *pymizu_test_ix_runner_fill(PyObject *Py_UNUSED(module),
+                                     PyObject *args) {
+  PyObject *obj;
+  unsigned long long capacity;
+  if (!PyArg_ParseTuple(args, "OK:_test_ix_runner_fill", &obj, &capacity))
+    return NULL;
+  return ix_test_canary(obj, capacity, ix_test_runner_emit);
+}
+
+PyObject *pymizu_test_ix_attr_fill(PyObject *Py_UNUSED(module), PyObject *args) {
+  const char *kind;
+  PyObject *obj;
+  unsigned long long capacity;
+  if (!PyArg_ParseTuple(args, "sOK:_test_ix_attr_fill", &kind, &obj, &capacity))
+    return NULL;
+  ix_test_emit_fn emit = strcmp(kind, "labels") == 0 ? ix_test_labels_emit :
+    strcmp(kind, "dimnames") == 0 ? ix_test_dimnames_emit :
+    strcmp(kind, "frame") == 0 ? ix_test_frame_blob_emit : NULL;
+  if (emit == NULL) {
+    PyErr_SetString(PyExc_ValueError, "unknown interchange attribute canary");
+    return NULL;
+  }
+  return ix_test_canary(obj, capacity, emit);
+}
+
+PyObject *pymizu_test_ix_geometry(PyObject *Py_UNUSED(module), PyObject *args) {
+  unsigned long long n, width;
+  if (!PyArg_ParseTuple(args, "KK:_test_ix_geometry", &n, &width)) return NULL;
+  ixw w;
+  memset(&w, 0, sizeof(w));
+  size_t bytes;
+  if (width > SIZE_MAX || !ixe_body_size(&w, n, (size_t) width, &bytes))
+    return PyLong_FromLong(-1);
+  return PyLong_FromSize_t(bytes);
+}
+
+PyObject *pymizu_test_ix_nd_geometry(PyObject *Py_UNUSED(module),
+                                     PyObject *args) {
+  PyObject *shape;
+  unsigned long long w_in, w_out;
+  if (!PyArg_ParseTuple(args, "OKK:_test_ix_nd_geometry", &shape, &w_in, &w_out))
+    return NULL;
+  if (!PyTuple_CheckExact(shape) || PyTuple_GET_SIZE(shape) > 32 ||
+      w_in > UINT8_MAX || w_out > UINT8_MAX) {
+    PyErr_SetString(PyExc_ValueError, "invalid ND geometry canary arguments");
+    return NULL;
+  }
+  int64_t dims[32];
+  const int nd = (int) PyTuple_GET_SIZE(shape);
+  for (int i = 0; i < nd; i++) {
+    dims[i] = PyLong_AsLongLong(PyTuple_GET_ITEM(shape, i));
+    if (dims[i] == -1 && PyErr_Occurred()) return NULL;
+  }
+  cvt_row row;
+  memset(&row, 0, sizeof(row));
+  row.w_in = (uint8_t) w_in;
+  row.w_out = (uint8_t) w_out;
+  ixw w;
+  memset(&w, 0, sizeof(w));
+  uint64_t total;
+  size_t bytes;
+  if (!ixe_nd_geometry(&w, nd, dims, &row, &total, &bytes))
+    return PyLong_FromLong(-1);
+  return Py_BuildValue("(KK)", (unsigned long long) total,
+                       (unsigned long long) bytes);
+}
+
+PyObject *pymizu_test_ix_np_fill(PyObject *Py_UNUSED(module), PyObject *args) {
+  PyObject *arr;
+  unsigned long long n;
+  if (!PyArg_ParseTuple(args, "OK:_test_ix_np_fill", &arr, &n)) return NULL;
+  if (n > 16) {
+    PyErr_SetString(PyExc_ValueError, "invalid buffer-fill canary size");
+    return NULL;
+  }
+  uint8_t src[16] = {0};
+  if (ixr_np_fill(arr, NULL, NULL, src, (size_t) n) < 0) return NULL;
+  Py_RETURN_NONE;
+}
+
+PyObject *pymizu_test_fc_err_reraise(PyObject *Py_UNUSED(module),
+                                     PyObject *Py_UNUSED(args)) {
+  fc_err_reraise(NULL);
+  if (!PyErr_Occurred())
+    PyErr_SetString(PyExc_RuntimeError, "the missing-exception guard did not fire");
+  return NULL;
+}
+#endif
 
 /* The map descriptor read: list[task, x | nil] — the descriptor reader is
    the one other builder with a task case (DESIGN.md). Returns (kind,
@@ -7569,7 +7994,7 @@ int pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
     hdr->aux = MIZU_AUX_F_KEEPERLESS;
     return 0;
   }
-  uint8_t *dst = mizu_py_stage_reserve(n, hdr, payload, h);
+  uint8_t *dst = mizu_py_stage_reserve(n, hdr, payload, inline_max, h);
   if (dst == NULL) return 1;
   ixw w2;
   memcpy(&w2, &w, sizeof(w2));
@@ -7582,13 +8007,21 @@ int pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
   w2.limit = n;   /* exact: the deterministic write re-counts to n */
   memset(&w2.warn, 0, sizeof(w2.warn));
   ixw_stream(&w2, obj);
+#ifdef MIZU_TEST_HOOKS
+  pymizu_test_short_rewrite(&w2.total);
+#endif
   /* a write-pass decline (or any count disagreement) leaves the
      reservation's tail unwritten — stale bytes under the n-byte header */
-  if (w2.decline || w2.total != n) {
+  if (w2.overflow || w2.decline || w2.total != n) {
     PyErr_SetString(MizuError, "pymizu: interop write mismatch");
+    mizu_stage_rollback(h);
     return 1;
   }
-  return mizu_py_cvt_warn(&w2.warn, MIZU_LANG_R);
+  if (mizu_py_cvt_warn(&w2.warn, MIZU_LANG_R) != 0) {
+    mizu_stage_rollback(h);
+    return 1;
+  }
+  return 0;
 }
 
 PyObject *pymizu_ix_read(const uint8_t *src, size_t n, mizu_read_ctx *ctx) {

@@ -30,6 +30,12 @@ def identity(x):
     return x
 
 
+def batch_result(values):
+    from pymizu import _pymizu
+
+    return _pymizu._batch_result(values)
+
+
 def modules_loaded(names):
     """Which of `names` the worker has imported."""
     return sorted(n for n in names if n in sys.modules)

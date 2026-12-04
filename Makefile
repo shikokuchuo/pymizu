@@ -26,9 +26,9 @@ test-debug-hooks: ## build debug + hooks and run the full suite
 
 check-release-hooks: ## rebuild release and prove all hook symbols are absent
 	PYMIZU_DEBUG= PYMIZU_TEST_HOOKS= PYMIZU_SANITIZE= python setup.py build_ext --inplace --force
-	PYTHONPATH=python python -c "from pymizu import _pymizu as m; assert not any(hasattr(m, n) for n in ('_test_fail', '_test_fail_hits', '_test_r_attrs_early', '_test_assert_no_eval', '_test_assert_fail'))"
+	PYTHONPATH=python python -c "from pymizu import _pymizu as m; assert not any(hasattr(m, n) for n in ('_test_fail', '_test_fail_hits', '_test_r_attrs_early', '_test_assert_no_eval', '_test_assert_fail', '_test_codec_fill', '_test_task_frame_fill', '_test_mapres_fill', '_test_ix_fill', '_test_ix_runner_fill', '_test_ix_attr_fill', '_test_ix_geometry', '_test_ix_nd_geometry', '_test_ix_np_fill', '_test_fc_err_reraise', '_test_layout_tree_fill'))"
 	@so=$$(PYTHONPATH=python python -c "from pymizu import _pymizu as m; print(m.__file__)"); \
-	if nm "$$so" | grep -E 'pymizu_test_|mizu_pool_stop_test_hook|mizu_arrow_rows|mizu_assert|pymizu_assert' >/dev/null; then \
+	if nm "$$so" | grep -E 'pymizu_test_|mizu_stage_bytes_test_fail|mizu_pool_stop_test_hook|mizu_arrow_rows|mizu_assert|pymizu_assert' >/dev/null; then \
 		echo "release object contains test-hook or debug assertion symbols" >&2; exit 1; \
 	fi; \
 	arrow_obj=$$(python -c 'import sysconfig; print("build/temp.%s-cpython-%s/release/src/vendor/libmizu/arrow.o" % (sysconfig.get_platform(), sysconfig.get_python_version().replace(".", "")))'); \

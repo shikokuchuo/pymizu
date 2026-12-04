@@ -55,9 +55,9 @@ typedef struct {
    bit). The automatic c(NA, -n) form is the core's. dst NULL sizes, a
    real dst writes behind the size pass's count. 0 with an exception
    set on a malformed row_names or a caps-less peer. */
-size_t mizu_py_blob_frame(uint8_t *dst, char **names, int ncols, int64_t rows,
-                          PyObject *row_names, PyObject *r_attrs,
-                          uint32_t caps);
+size_t mizu_py_blob_frame(uint8_t *dst, size_t cap, char **names, int ncols,
+                          int64_t rows, PyObject *row_names,
+                          PyObject *r_attrs, uint32_t caps);
 
 // The Frame.from_arrow builder (interop.c's; interop_frame.c wraps) -----------
 

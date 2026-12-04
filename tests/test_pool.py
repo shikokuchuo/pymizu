@@ -1520,14 +1520,19 @@ def test_fork_guard(pool):
 @pytest.mark.skipif(os.name == "nt", reason="no fork on Windows")
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_fork_child_stop():
-    # the child's stop() detaches its own copy as a no-op, never stopping
-    # the parent's pool
+    # the child's stop() abandons only its own copy, never stopping the pool
     pool = pymizu.Pool.create(1)
+    hits = getattr(pymizu._pymizu, "_test_fail_hits", None)
+    before = hits("pool-abandon") if hits is not None else 0
     try:
         pid = os.fork()
         if pid == 0:
             try:
-                os._exit(0 if pool.stop() is True else 1)
+                if pool.stop() is not True:
+                    os._exit(1)
+                if hits is not None and hits("pool-abandon") != before + 1:
+                    os._exit(2)
+                os._exit(0)
             except Exception:
                 os._exit(1)
         _, status = os.waitpid(pid, 0)
@@ -1559,11 +1564,15 @@ def test_fork_child_dealloc():
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_fork_child_destroy():
     pool = pymizu.Pool.create(1)
+    hits = getattr(pymizu._pymizu, "_test_fail_hits", None)
+    before = hits("pool-abandon") if hits is not None else 0
     try:
         pid = os.fork()
         if pid == 0:
             # the child's destroy releases only its process-local copies
             pool.destroy()
+            if hits is not None and hits("pool-abandon") != before + 1:
+                os._exit(2)
             os._exit(0)
         _, status = os.waitpid(pid, 0)
         assert os.waitstatus_to_exitcode(status) == 0

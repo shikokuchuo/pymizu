@@ -316,6 +316,7 @@ def test_cvt_warning_raises_after_the_spilled_write():
         warnings.simplefilter("error")
         with pytest.raises(RuntimeWarning, match="beyond"):
             h.send(a)
+    assert p.recv(timeout=0) is pymizu.TIMEOUT
     assert h.send({"ok": 1}) is None
     assert p.recv(5) == {"ok": 1}
     with warnings.catch_warnings(record=True) as seen:
@@ -568,6 +569,17 @@ def test_timedelta_shapes():
         )
     )
     assert got == np.timedelta64(86430000500, "us")
+
+
+@pytest.mark.parametrize(
+    "micros", [-(1 << 63) + 1, -1, 0, (1 << 63) - 2, (1 << 63) - 1]
+)
+def test_stdlib_timedelta_int64_boundaries(micros):
+    delta = datetime.timedelta(microseconds=micros)
+    stream = _pymizu._write_stream(delta)
+    assert stream[12:20] == struct.pack("<d", float(micros) * 1e-6)
+    if abs(micros) <= 1:
+        assert _read(stream).view(np.int64) == micros
 
 
 def test_frame_scalar_int_column():
@@ -1508,9 +1520,10 @@ def test_stdlib_datetime_zone_forms():
         _pymizu._write_stream(datetime.datetime(2023, 11, 14, tzinfo=BadTZ()))
 
 
-def test_stdlib_timedelta_range_decline():
+@pytest.mark.parametrize("micros", [-(1 << 63) - 1, 1 << 63])
+def test_stdlib_timedelta_range_decline(micros):
     with pytest.raises(pymizu.DeclinedError, match="past the int64"):
-        _pymizu._write_stream(datetime.timedelta(days=200000))
+        _pymizu._write_stream(datetime.timedelta(microseconds=micros))
 
 
 def test_ref_marker_forms():
@@ -1956,13 +1969,16 @@ def test_overflow_dim_intv_body():
     # the dim attr's intv is the stream's last bytes: one shape in the
     # bracket straddles the inline limit with the nd body still fitting
     h, p = foreign_pair()
+    sizes = []
     try:
         for k in range(119, 124):
             a = np.arange(2 * k, dtype=np.int32).reshape(k, 2)
+            sizes.append(len(_pymizu._write_stream(a)))
             assert h.send(a) is None
             got = p.recv(5)
             assert got.shape == (k, 2)
             assert (got == a).all()
+        assert sizes[1] <= 1008 < sizes[2]
     finally:
         p.destroy()
         h.destroy()
