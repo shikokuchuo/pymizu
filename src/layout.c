@@ -1494,19 +1494,20 @@ static PyObject *pymizu_layout_tree_fill(PyObject *Py_UNUSED(m),
   }
   const size_t n = (size_t) total;
   uint8_t *expected = (uint8_t *) malloc(n);
-  uint8_t *buf = (uint8_t *) malloc(n + 2);
+  uint8_t *buf = (uint8_t *) malloc(n + 2 * sizeof(uint64_t));
   if (expected == NULL || buf == NULL) {
     free(expected);
     free(buf);
     return PyErr_NoMemory();
   }
+  uint8_t *base = buf + sizeof(uint64_t);
   memset(expected, 0xA5, n);
   const uint64_t exact = tree_node_write(expected, n, obj);
-  memset(buf, 0xA5, n + 2);
-  const uint64_t used = tree_node_write(buf + 1, (size_t) capacity, obj);
+  memset(buf, 0xA5, n + 2 * sizeof(uint64_t));
+  const uint64_t used = tree_node_write(base, (size_t) capacity, obj);
   int rc = exact == total && used == total ? 0 : -1;
-  const int intact = buf[0] == 0xA5 && buf[capacity + 1] == 0xA5;
-  if (rc == 0 && memcmp(buf + 1, expected, n) != 0) rc = -2;
+  const int intact = base[-1] == 0xA5 && base[capacity] == 0xA5;
+  if (rc == 0 && memcmp(base, expected, n) != 0) rc = -2;
   PyErr_Clear();
   free(expected);
   free(buf);
