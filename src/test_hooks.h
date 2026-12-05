@@ -14,6 +14,7 @@ void pymizu_test_record(const char *site);
 void pymizu_test_short_rewrite(size_t *total);
 void pymizu_test_stage_bytes_size(size_t *n);
 void pymizu_test_stage_bytes_done(int failed);
+void pymizu_test_pv_gate(void);
 void pymizu_test_codec_fill_begin(void);
 int pymizu_test_codec_walk_decline(void);
 void pymizu_test_codec_fill_end(uint8_t *dst, uint64_t *n);
@@ -23,6 +24,7 @@ PyObject *pymizu_test_r_attrs_finish(void);
 
 PyObject *pymizu_test_fail(PyObject *module, PyObject *arg);
 PyObject *pymizu_test_fail_hits(PyObject *module, PyObject *arg);
+PyObject *pymizu_test_pv_release(PyObject *module, PyObject *arg);
 PyObject *pymizu_test_r_attrs_early(PyObject *module, PyObject *arg);
 PyObject *pymizu_test_assert_no_eval(PyObject *module, PyObject *arg);
 PyObject *pymizu_test_assert_fail(PyObject *module, PyObject *arg);

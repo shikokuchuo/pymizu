@@ -185,3 +185,74 @@ def test_numpy_buffer_fill_checks_exact_capacity():
 def test_missing_frame_exception_has_a_defined_fallback():
     with pytest.raises(pymizu.MizuError, match="Frame.from_arrow: a failure"):
         _pymizu._test_fc_err_reraise()
+
+
+def test_provenance_unregister_during_remote_write_defers_teardown():
+    import gc
+    import threading
+    import time
+
+    pa = pytest.importorskip("pyarrow")
+    pl = pytest.importorskip("polars")
+    n = 20_003
+    vals = [f"s{k % 100}" for k in range(n)]
+    h1, p1 = foreign_pair(caps=23)
+    h2, p2 = foreign_pair(caps=23)
+    sender = None
+    armed = False
+    try:
+        h1.send(
+            pa.table(
+                {"i": pa.array(range(n), type=pa.int32()), "s": pa.array(vals)}
+            )
+        )
+        f = p1.recv(10)
+        src = f.to_dict()["i"].base
+        rc0 = src.refcount
+        imported = pl.DataFrame(f)
+        outgoing = imported.with_columns((pl.col("i") * 2).alias("i"))
+        before = _pymizu._test_fail_hits("pv-stage-gate")
+        deferred = _pymizu._test_fail_hits("pv-unregister-defer")
+        destroyed = _pymizu._test_fail_hits("pv-last-hit-destroy")
+        _pymizu._test_fail("pv-stage-gate")
+        armed = True
+        result = []
+
+        def send():
+            try:
+                result.append(h2.send(outgoing))
+            except BaseException as exc:
+                result.append(exc)
+
+        sender = threading.Thread(target=send)
+        sender.start()
+        deadline = time.monotonic() + 10
+        while _pymizu._test_fail_hits("pv-stage-gate") == before:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        del imported
+        gc.collect()
+        assert _pymizu._test_fail_hits("pv-unregister-defer") == deferred + 1
+        _pymizu._test_pv_release()
+        armed = False
+        sender.join(10)
+        assert not sender.is_alive()
+        assert result == [None]
+        assert _pymizu._test_fail_hits("pv-last-hit-destroy") == destroyed + 1
+        got = p2.recv(10)
+        assert got.to_dict()["s"] == vals
+        assert got.to_dict()["i"][1:4].tolist() == [2, 4, 6]
+        assert src.refcount == rc0 + 1
+        assert src.flags & 1 == 1
+        del got
+        gc.collect()
+        assert src.refcount == rc0
+    finally:
+        if armed:
+            _pymizu._test_pv_release()
+        if sender is not None:
+            sender.join(10)
+        p2.destroy()
+        h2.destroy()
+        p1.destroy()
+        h1.destroy()

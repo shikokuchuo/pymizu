@@ -197,6 +197,47 @@ def test_mizh_bytes_region_tier():
         h.destroy()
 
 
+@pytest.mark.parametrize("kind", ["mizs", "mizh", "mizl"])
+def test_layout_root_recycles_region_with_garbage_header(kind):
+    h, p = foreign_pair()
+    garbage = "x" * 400000
+    try:
+        assert h.send(garbage) is None
+        assert p.recv(5) == garbage
+        if kind == "mizs":
+            value = [f"item-{i}-{'x' * 20}" for i in range(10000)]
+        elif kind == "mizh":
+            value = np.arange(40000, dtype=np.float64).reshape(200, 200)
+        else:
+            value = {
+                "payload": b"x" * 320000,
+                "strings": ["x", "y"],
+                "nested": {"s": ["z"]},
+            }
+        assert h.send(value) is None
+        got = p.recv(10)
+        if kind == "mizs":
+            assert got.to_list() == value
+            owner = got
+        elif kind == "mizh":
+            assert np.array_equal(np.asarray(got), value)
+            owner = got
+            while not hasattr(owner, "refcount"):
+                owner = owner.base
+        else:
+            assert np.array_equal(
+                np.asarray(got["payload"]),
+                np.frombuffer(value["payload"], dtype=np.uint8),
+            )
+            assert got["strings"].to_list() == ["x", "y"]
+            assert got["nested"]["s"].to_list() == ["z"]
+            owner = got["strings"]
+        assert owner.flags == 0
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_mizl_tree_scalar_wire_types():
     # int32-range ints land INT, wider INT64; -2^63 keeps its int64 value
     # here (R reads the sentinel as NA_integer64_ — the crosslang pin)

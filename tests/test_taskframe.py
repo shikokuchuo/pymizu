@@ -195,6 +195,12 @@ def test_small_numpy_arg_is_a_writable_copy(pool):
     assert pool.submit(is_readonly, a).collect(timeout=5) is False
 
 
+def test_numpy_arg_recycles_region_with_garbage_header(pool):
+    assert pool.submit(len, {"x" * 400000}).collect(timeout=5) == 1
+    a = np.arange(40000, dtype=np.float64)
+    assert pool.submit(array_sum, a).collect(timeout=10) == a.sum()
+
+
 @pytest.mark.skipif(
     sys.version_info < (3, 12), reason="PEP 688 __buffer__ is CPython 3.12+"
 )

@@ -12,6 +12,9 @@
 #include <string.h>
 
 #include "pyshmframe.h"
+#ifdef MIZU_TEST_HOOKS
+#include "test_hooks.h"
+#endif
 
 #define PYMIZU_PV_MAX 256
 #define PV_NBUFS 4
@@ -29,10 +32,13 @@ typedef struct {
 
 typedef struct pv_entry {
   const void *owner;     /* the frame_export (the unregister key) */
-  mizu_shm *acq;         /* borrowed: the frame_export owns the mapping */
+  mizu_shm *acq;         /* the export acquisition, alive through the hits */
   long pid;              /* the fork guard */
   int ncols;
   pv_col *cols;
+  size_t hits;           /* distinct retained writes, under pv_lock */
+  int unregistered;      /* unlinked; teardown waits for hits == 0 */
+  void (*destroy)(const void *owner);
   struct pv_entry *next;
 } pv_entry;
 
@@ -52,13 +58,12 @@ mizu_shm *pymizu_shmframe_pv_acq(struct pv_entry const *e) {
    rest are O(1) compares, per frame send rather than per element, its
    provenance gate keeping the fresh-buffer failure modes off it. Entries
    unregister at the acquisition's last release, which runs in pure C on
-   any thread, so the table takes a lock. The lock is also load-bearing
-   for the scan's memory safety: an unregister runs before its mapping
-   closes, so the row reads through recorded pointers must hold it against
-   a concurrent teardown — that, not the scan's cost, is why verifying
-   outside the lock would need a refcount the registry doesn't have.
-   Registration is best-effort: a dropped record costs one layout write,
-   never data. */
+   any thread, so the table takes a lock. Verification reads the recorded
+   pointers under it; a successful per-column match retains the acquisition
+   beyond it. Unregister unlinks at once and defers the export's mapping
+   teardown until those hits release, whose final releases also run pure C
+   on any thread. Registration is best-effort: a dropped record costs one
+   layout write, never data. */
 
 static pv_entry *pv_head;
 static int pv_count;
@@ -121,22 +126,71 @@ drop:
   free(e);
 }
 
-void pymizu_shmframe_pv_unregister(const void *owner) {
-  if (pv_lock == NULL) return;
-  PyThread_acquire_lock(pv_lock, 1);
-  pv_entry **pp = &pv_head;
-  while (*pp != NULL) {
-    if ((*pp)->owner == owner) {
-      pv_entry *e = *pp;
-      *pp = e->next;
-      free(e->cols);
-      free(e);
-      pv_count--;
-      break;
+void pymizu_shmframe_pv_unregister(const void *owner,
+                                   void (*destroy)(const void *owner)) {
+  pv_entry *dead = NULL;
+  int found = 0;
+  if (pv_lock != NULL) {
+    PyThread_acquire_lock(pv_lock, 1);
+    pv_entry **pp = &pv_head;
+    while (*pp != NULL) {
+      if ((*pp)->owner == owner) {
+        pv_entry *e = *pp;
+        *pp = e->next;
+        pv_count--;
+        found = 1;
+        if (e->hits != 0) {
+          e->unregistered = 1;
+          e->destroy = destroy;
+#ifdef MIZU_TEST_HOOKS
+          pymizu_test_record("pv-unregister-defer");
+#endif
+        } else {
+          dead = e;
+        }
+        break;
+      }
+      pp = &(*pp)->next;
     }
-    pp = &(*pp)->next;
+    PyThread_release_lock(pv_lock);
+  }
+  if (dead != NULL) {
+    free(dead->cols);
+    free(dead);
+  }
+  if (!found || dead != NULL) destroy(owner);
+}
+
+void pymizu_shmframe_pv_hits_release(struct pv_entry const *const *hits,
+                                     int ncols) {
+  if (hits == NULL || pv_lock == NULL) return;
+  pv_entry *dead = NULL;
+  PyThread_acquire_lock(pv_lock, 1);
+  for (int i = 0; i < ncols; i++) {
+    pv_entry *e = (pv_entry *) hits[i];
+    if (e == NULL) continue;
+    int seen = 0;
+    for (int j = 0; j < i; j++) seen |= hits[j] == hits[i];
+    if (seen) continue;
+    PYMIZU_ASSERT(e->hits > 0);
+    if (--e->hits == 0 && e->unregistered) {
+      e->next = dead;
+      dead = e;
+    }
   }
   PyThread_release_lock(pv_lock);
+  while (dead != NULL) {
+    pv_entry *next = dead->next;
+    void (*destroy)(const void *) = dead->destroy;
+    const void *owner = dead->owner;
+    free(dead->cols);
+    free(dead);
+#ifdef MIZU_TEST_HOOKS
+    pymizu_test_record("pv-last-hit-destroy");
+#endif
+    destroy(owner);
+    dead = next;
+  }
 }
 
 /* The used bits of two n-row validity bitmaps, offset 0 on both sides; a
@@ -238,20 +292,6 @@ static int pv_col_match_strview(const pv_col *c, const ArrowArray *a) {
   return 1;
 }
 
-/* Whether a matched column pins its record: the per-column write pass
-   dereferences the entry after pv_lock drops, and only a column holding a
-   byte of the record's memory keeps the export (and the entry) alive for
-   it. The pointer-exact match pins by construction (every buffer is the
-   record's); a verified string column pins iff it carries a data buffer
-   (proven inside the recorded bytes by the match) — an all-inline `vu`
-   column's views, and any fresh validity bitmap, hold none of it. Call
-   only on a successful pv_col_match. */
-static int pv_col_pins(const pv_col *c, const ArrowSchema *sc,
-                       const ArrowArray *a) {
-  if (strcmp(sc->format, c->fmt) == 0) return 1;
-  return a->n_buffers > 3;
-}
-
 /* One column's match against a registered record: name, format, length,
    offset, null count, every buffer pointer, and the dictionary
    sub-record. A format mismatch on a string column dispatches to the
@@ -315,13 +355,8 @@ int pymizu_shmframe_pv_match(ixs *x, char **names, mizu_slot_hdr *hdr,
    the MIZL directory order, so a hit references that region's leaf at the
    position + 1 — and columns of one frame may match different
    acquisitions (a frame assembled from two imports, which the whole-frame
-   path cannot REF). The hits stay borrowed after the lock
-   drops: a column whose buffers alias the acquisition's keeps the export
-   alive through the stage. A verified string column can pin nothing (an
-   all-inline `vu` column references none of the record's buffers), so a
-   pinning match is preferred across entries, and a by-value hit stands
-   only on an entry another column of the frame pins — else it prunes to
-   a layout leaf. */
+   path cannot REF). Each distinct acquisition gains one hit before the
+   lock drops, independent of which buffers the outgoing column owns. */
 int pymizu_shmframe_pv_match_cols(ixs *x, char **names,
                                   struct pv_entry const **hits) {
   if (x->hold.nb != 1 || pv_lock == NULL) return 0;
@@ -330,41 +365,21 @@ int pymizu_shmframe_pv_match_cols(ixs *x, char **names,
   int n = 0;
   PyThread_acquire_lock(pv_lock, 1);
   for (int i = 0; i < x->ncols; i++) {
-    const pv_entry *byval = NULL;
     for (const pv_entry *e = pv_head; e != NULL; e = e->next) {
       if (e->pid != pid || i >= e->ncols) continue;
       if (!pv_col_match(&e->cols[i], names[i], x->schema.children[i],
                         root->children[i]))
         continue;
-      if (pv_col_pins(&e->cols[i], x->schema.children[i],
-                      root->children[i])) {
-        hits[i] = e;
-        break;
-      }
-      if (byval == NULL) byval = e;   /* prefer a pinning entry */
+      hits[i] = e;
+      n++;
+      break;
     }
-    if (hits[i] == NULL) hits[i] = byval;
-    n += hits[i] != NULL;
   }
-  /* the by-value prune (the comment above) */
   for (int i = 0; i < x->ncols; i++) {
-    if (hits[i] == NULL ||
-        pv_col_pins(&hits[i]->cols[i], x->schema.children[i],
-                    root->children[i]))
-      continue;
-    int pinned = 0;
-    for (int j = 0; j < x->ncols; j++) {
-      if (j != i && hits[j] == hits[i] &&
-          pv_col_pins(&hits[j]->cols[j], x->schema.children[j],
-                      root->children[j])) {
-        pinned = 1;
-        break;
-      }
-    }
-    if (!pinned) {
-      hits[i] = NULL;
-      n--;
-    }
+    if (hits[i] == NULL) continue;
+    int seen = 0;
+    for (int j = 0; j < i; j++) seen |= hits[j] == hits[i];
+    if (!seen) ((pv_entry *) hits[i])->hits++;
   }
   PyThread_release_lock(pv_lock);
   return n;
