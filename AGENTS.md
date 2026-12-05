@@ -216,7 +216,7 @@ finalizer — short-circuits to the released-pool answer instead).
 `CHAN_CALL` / `POOL_CALL` wrap direct expressions. Keep `zc_loan` guards on
 the stack except at the documented GIL-held and cleanup sites.
 `ixs_arrow_close()` closes and frees pulled Arrow state. Provenance hits hold
-distinct acquisitions under `pv_lock` through staging and REFHELD writes.
+their acquisitions under `pv_lock` through staging and REFHELD writes.
 Unregister defers mapping teardown until those hits release. Pure-C release
 does not take the GIL. Staged SHM_VEC roots use `mizu_stage_spill_get_zc()`
 and private no-clear writers. Direct writers keep the clearing contract.

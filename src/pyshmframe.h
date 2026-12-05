@@ -87,7 +87,7 @@ void pymizu_shmframe_pv_unregister(const void *owner,
 struct pv_entry;   /* shmframe.c's provenance record */
 int pymizu_shmframe_pv_match(ixs *x, char **names, mizu_slot_hdr *hdr,
                              uint8_t *payload, uint32_t inline_max);
-/* Each distinct acquisition in hits gains one reference under pv_lock.
+/* Each matched column gains one reference on its acquisition under pv_lock.
    Release after the write; pure C, callable on any thread without the GIL. */
 int pymizu_shmframe_pv_match_cols(ixs *x, char **names,
                                   struct pv_entry const **hits);

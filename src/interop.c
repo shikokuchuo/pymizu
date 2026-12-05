@@ -5653,25 +5653,29 @@ static int ixs_frame_prov(ixs *x, mizu_arrow *ar, char ***names,
                           struct pv_entry const ***hits_out) {
   *ref = 0;
   *hits_out = NULL;
+  if (x->hold.nb != 1) return 0;
   if (*names == NULL && (*names = ixs_names_collect(x)) == NULL) return -1;
   if (pymizu_shmframe_pv_match(x, *names, hdr, payload, inline_max) == 0) {
     *ref = 1;
     return 0;
   }
+  if ((x->caps & MIZU_CAP_MIZL_REF) == 0) return 0;
   struct pv_entry const **hits = calloc((size_t) x->ncols, sizeof(*hits));
   if (hits == NULL) {
     PyErr_NoMemory();
     return -1;
   }
   int nremote = pymizu_shmframe_pv_match_cols(x, *names, hits);
-  if (nremote != 0 && (x->caps & MIZU_CAP_MIZL_REF) != 0) {
-    for (int i = 0; i < x->ncols; i++) {
-      if (hits[i] == NULL) continue;
-      mizu_shm *acq = pymizu_shmframe_pv_acq(hits[i]);
-      /* a torn referenced tree: the column stays local */
-      (void) mizu_arrow_remote(ar, i, acq->name, (size_t) acq->name_len,
-                               mizu_shm_addr(acq), mizu_shm_size(acq), i);
-    }
+  if (nremote == 0) {
+    free(hits);
+    return 0;
+  }
+  for (int i = 0; i < x->ncols; i++) {
+    if (hits[i] == NULL) continue;
+    mizu_shm *acq = pymizu_shmframe_pv_acq(hits[i]);
+    /* a torn referenced tree: the column stays local */
+    (void) mizu_arrow_remote(ar, i, acq->name, (size_t) acq->name_len,
+                             mizu_shm_addr(acq), mizu_shm_size(acq), i);
   }
   *hits_out = hits;
   return 0;

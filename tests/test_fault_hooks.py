@@ -187,6 +187,64 @@ def test_missing_frame_exception_has_a_defined_fallback():
         _pymizu._test_fc_err_reraise()
 
 
+@pytest.mark.parametrize(
+    "case", ["multi_batch", "no_remote_cap", "no_matches"]
+)
+def test_provenance_skips_unusable_matching_and_empty_release(case):
+    pa = pytest.importorskip("pyarrow")
+    pl = pytest.importorskip("polars")
+    n = 20_003
+    vals = [f"s{k % 100}" for k in range(n)]
+    h1, p1 = foreign_pair(caps=23)
+    h2, p2 = foreign_pair(caps=7 if case == "no_remote_cap" else 23)
+    try:
+        h1.send(
+            pa.table(
+                {"i": pa.array(range(n), type=pa.int32()), "s": pa.array(vals)}
+            )
+        )
+        imported = pl.DataFrame(p1.recv(10))
+        if case == "multi_batch":
+            split = n // 2
+            outgoing = pa.table(
+                {
+                    "i": pa.chunked_array(
+                        [
+                            pa.array(range(split), type=pa.int32()),
+                            pa.array(range(split, n), type=pa.int32()),
+                        ]
+                    ),
+                    "s": pa.chunked_array([vals[:split], vals[split:]]),
+                }
+            )
+        elif case == "no_matches":
+            outgoing = imported.rename({"i": "j", "s": "t"})
+        else:
+            outgoing = imported.with_columns((pl.col("i") * 2).alias("i"))
+        matches = _pymizu._test_fail_hits("pv-match-cols")
+        releases = _pymizu._test_fail_hits("pv-hits-release")
+        h2.send(outgoing)
+        got = p2.recv(10)
+        assert _pymizu._test_fail_hits("pv-match-cols") == matches + (
+            case == "no_matches"
+        )
+        assert _pymizu._test_fail_hits("pv-hits-release") == releases
+        d = got.to_dict()
+        if case == "no_matches":
+            assert d["t"] == vals
+            assert d["j"][1:4].tolist() == [1, 2, 3]
+        else:
+            assert d["s"] == vals
+            assert d["i"][1:4].tolist() == (
+                [2, 4, 6] if case == "no_remote_cap" else [1, 2, 3]
+            )
+    finally:
+        p2.destroy()
+        h2.destroy()
+        p1.destroy()
+        h1.destroy()
+
+
 def test_provenance_unregister_during_remote_write_defers_teardown():
     import gc
     import threading
@@ -196,6 +254,7 @@ def test_provenance_unregister_during_remote_write_defers_teardown():
     pl = pytest.importorskip("polars")
     n = 20_003
     vals = [f"s{k % 100}" for k in range(n)]
+    other = [f"t{k % 100}" for k in range(n)]
     h1, p1 = foreign_pair(caps=23)
     h2, p2 = foreign_pair(caps=23)
     sender = None
@@ -203,7 +262,11 @@ def test_provenance_unregister_during_remote_write_defers_teardown():
     try:
         h1.send(
             pa.table(
-                {"i": pa.array(range(n), type=pa.int32()), "s": pa.array(vals)}
+                {
+                    "i": pa.array(range(n), type=pa.int32()),
+                    "s": pa.array(vals),
+                    "t": pa.array(other),
+                }
             )
         )
         f = p1.recv(10)
@@ -241,6 +304,7 @@ def test_provenance_unregister_during_remote_write_defers_teardown():
         assert _pymizu._test_fail_hits("pv-last-hit-destroy") == destroyed + 1
         got = p2.recv(10)
         assert got.to_dict()["s"] == vals
+        assert got.to_dict()["t"] == other
         assert got.to_dict()["i"][1:4].tolist() == [2, 4, 6]
         assert src.refcount == rc0 + 1
         assert src.flags & 1 == 1

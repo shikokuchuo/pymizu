@@ -36,7 +36,7 @@ typedef struct pv_entry {
   long pid;              /* the fork guard */
   int ncols;
   pv_col *cols;
-  size_t hits;           /* distinct retained writes, under pv_lock */
+  size_t hits;           /* matched-column references, under pv_lock */
   int unregistered;      /* unlinked; teardown waits for hits == 0 */
   void (*destroy)(const void *owner);
   struct pv_entry *next;
@@ -164,14 +164,14 @@ void pymizu_shmframe_pv_unregister(const void *owner,
 void pymizu_shmframe_pv_hits_release(struct pv_entry const *const *hits,
                                      int ncols) {
   if (hits == NULL || pv_lock == NULL) return;
+#ifdef MIZU_TEST_HOOKS
+  pymizu_test_record("pv-hits-release");
+#endif
   pv_entry *dead = NULL;
   PyThread_acquire_lock(pv_lock, 1);
   for (int i = 0; i < ncols; i++) {
     pv_entry *e = (pv_entry *) hits[i];
     if (e == NULL) continue;
-    int seen = 0;
-    for (int j = 0; j < i; j++) seen |= hits[j] == hits[i];
-    if (seen) continue;
     PYMIZU_ASSERT(e->hits > 0);
     if (--e->hits == 0 && e->unregistered) {
       e->next = dead;
@@ -355,31 +355,29 @@ int pymizu_shmframe_pv_match(ixs *x, char **names, mizu_slot_hdr *hdr,
    the MIZL directory order, so a hit references that region's leaf at the
    position + 1 — and columns of one frame may match different
    acquisitions (a frame assembled from two imports, which the whole-frame
-   path cannot REF). Each distinct acquisition gains one hit before the
-   lock drops, independent of which buffers the outgoing column owns. */
+   path cannot REF). Every match gains one hit before the lock drops,
+   independent of which buffers the outgoing column owns. */
 int pymizu_shmframe_pv_match_cols(ixs *x, char **names,
                                   struct pv_entry const **hits) {
+#ifdef MIZU_TEST_HOOKS
+  pymizu_test_record("pv-match-cols");
+#endif
   if (x->hold.nb != 1 || pv_lock == NULL) return 0;
   const ArrowArray *root = &x->hold.arrs[0];
   const long pid = mizu_self_pid();
   int n = 0;
   PyThread_acquire_lock(pv_lock, 1);
   for (int i = 0; i < x->ncols; i++) {
-    for (const pv_entry *e = pv_head; e != NULL; e = e->next) {
+    for (pv_entry *e = pv_head; e != NULL; e = e->next) {
       if (e->pid != pid || i >= e->ncols) continue;
       if (!pv_col_match(&e->cols[i], names[i], x->schema.children[i],
                         root->children[i]))
         continue;
       hits[i] = e;
+      e->hits++;
       n++;
       break;
     }
-  }
-  for (int i = 0; i < x->ncols; i++) {
-    if (hits[i] == NULL) continue;
-    int seen = 0;
-    for (int j = 0; j < i; j++) seen |= hits[j] == hits[i];
-    if (!seen) ((pv_entry *) hits[i])->hits++;
   }
   PyThread_release_lock(pv_lock);
   return n;

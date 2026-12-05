@@ -9,7 +9,8 @@ static const char *const sites[] = {
   "task-wrapper", "result-tuple", "frame-cols", "short-rewrite",
   "codec-walk-decline", "codec-short-fill", "channel-abandon", "pool-abandon",
   "stage-bytes-spill", "stage-alignment", "pv-stage-gate",
-  "pv-unregister-defer", "pv-last-hit-destroy"
+  "pv-unregister-defer", "pv-last-hit-destroy", "pv-match-cols",
+  "pv-hits-release"
 };
 extern int mizu_stage_bytes_test_fail;
 static int armed = -1;
