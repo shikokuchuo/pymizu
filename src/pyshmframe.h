@@ -79,15 +79,20 @@ struct frame_cols *ixs_frame_cols_build(PyObject *obj);
 void pymizu_shmframe_pv_register(mizu_shm *acq, int ncols, char **names,
                                  const ArrowSchema *col_s,
                                  const ArrowArray *col_a, const void *owner);
-void pymizu_shmframe_pv_unregister(const void *owner);
+/* Unlink the owner's record. destroy runs once, outside pv_lock, after any
+   retained hits release; it also runs directly when registration dropped. */
+void pymizu_shmframe_pv_unregister(const void *owner,
+                                   void (*destroy)(const void *owner));
 /* 0 staged (REF), -1 no whole-frame match (the caller writes MIZL). */
 struct pv_entry;   /* shmframe.c's provenance record */
 int pymizu_shmframe_pv_match(ixs *x, char **names, mizu_slot_hdr *hdr,
                              uint8_t *payload, uint32_t inline_max);
-/* The per-column match: hits filled with the matched entries (NULL
-   on a miss), the hit count returned. */
+/* Each matched column gains one reference on its acquisition under pv_lock.
+   Release after the write; pure C, callable on any thread without the GIL. */
 int pymizu_shmframe_pv_match_cols(ixs *x, char **names,
                                   struct pv_entry const **hits);
+void pymizu_shmframe_pv_hits_release(struct pv_entry const *const *hits,
+                                     int ncols);
 
 /* A matched entry's region (mizu_shm_addr / mizu_shm_size inputs to the
    core writer's mizu_arrow_remote) and its name span. */

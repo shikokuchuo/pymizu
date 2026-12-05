@@ -96,6 +96,23 @@ def test_mizl_frame_fixed_width():
     h.destroy()
 
 
+def test_mizl_frame_recycles_region_with_garbage_header():
+    h, p = foreign_pair(caps=CAPS_R)
+    garbage = "x" * 400000
+    values = np.arange(40000, dtype=np.float64)
+    try:
+        h.send(garbage)
+        assert p.recv(5) == garbage
+        h.send(pa.table({"x": values}))
+        f = p.recv(10)
+        d = f.to_dict()
+        assert np.array_equal(d["x"], values)
+        assert d["x"].base.flags == 0
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_mizl_foreign_frame_from_arrow_matches_table():
     n = 20000
     tbl = pa.table(
@@ -795,6 +812,37 @@ def test_provenance_remote_leaf_two_exports():
     h1.destroy()
 
 
+def test_provenance_validation_failure_releases_export():
+    n = 20000
+    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R33)
+    try:
+        h1.send(big_table(with_nulls=False).select(["i", "x"]))
+        f = p1.recv(10)
+        src = f.to_dict()["i"].base
+        rc0 = src.refcount
+        exported = pa.table(f)
+        assert src.refcount == rc0 + 1
+        outgoing = exported.append_column(
+            "u",
+            pa.array(
+                [None if k % 5 == 0 else k % 256 for k in range(n)],
+                type=pa.uint8(),
+            ),
+        )
+        with pytest.raises(pymizu.DeclinedError, match="uint8"):
+            h2.send(outgoing)
+        del outgoing, exported
+        gc.collect()
+        # A leaked provenance hit would defer the export's loan release.
+        assert src.refcount == rc0
+    finally:
+        p2.destroy()
+        h2.destroy()
+        p1.destroy()
+        h1.destroy()
+
+
 def test_provenance_remote_leaf_all_remote_with_nulls():
     # every column a remote leaf, matched from two acquisitions, with
     # null-carrying referenced columns: the header tallies no remote
@@ -1285,12 +1333,10 @@ print("OK")
 
 
 def test_provenance_polars_short_strings_by_value():
-    # an all-inline (<= 12B) string column verifies by value and pins
-    # nothing: its views hold no byte of the record. The whole-frame REF
-    # emits under the registry lock and accepts it; the per-column path
-    # keeps it only beside a pinning column of the same export, and
-    # prunes it otherwise (the write pass dereferences the entry after
-    # the lock drops).
+    # an all-inline (<= 12B) string column verifies by value and shares no
+    # buffer with its acquisition. Explicit hit retention keeps the export
+    # and mapping alive through the write, so whole and per-column REFs both
+    # accept it without relying on the outgoing columns to pin the record.
     pl = pytest.importorskip("polars")
     n = 20003
     vals = [f"s{k % 100}" for k in range(n)]
@@ -1320,7 +1366,7 @@ def test_provenance_polars_short_strings_by_value():
     p1.destroy()
     h1.destroy()
 
-    # per-column, beside the pinning i: the remote leaf stands
+    # per-column beside i: both hits retain one acquisition
     h1, p1, f, df = short_frame(CAPS_R33)
     df = df.with_columns((pl.col("i") + 1).alias("j")).select(["i", "s", "j"])
     src = f.to_dict()["i"].base
@@ -1341,10 +1387,9 @@ def test_provenance_polars_short_strings_by_value():
     p1.destroy()
     h1.destroy()
 
-    # per-column, alone on its export: i recomputed, so nothing in the
-    # outgoing frame pins the record (the import stays registered only
-    # because df0 is alive) — the by-value hit prunes to a layout write:
-    # no loan, no REFHELD
+    # per-column alone on its export: i recomputed, so only the by-value
+    # string matches. Its retained acquisition carries the remote write even
+    # though none of the outgoing columns shares the export's buffers.
     h1, p1, f, df0 = short_frame(CAPS_R33)
     df = df0.with_columns((pl.col("i") * 2).alias("i"))
     src = f.to_dict()["i"].base
@@ -1354,8 +1399,11 @@ def test_provenance_polars_short_strings_by_value():
     got = p2.recv(10)
     assert got.to_dict()["s"] == vals
     assert got.to_dict()["i"][1:4].tolist() == [2, 4, 6]
+    assert src.refcount == rc0 + 1
+    assert src.flags & 1 == 1
+    del got
+    gc.collect()
     assert src.refcount == rc0
-    assert src.flags & 1 == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()

@@ -3295,6 +3295,8 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
                     "leaf's referenced region is gone)");
     return -1;
   }
+  zc_loan open_loan = { NULL };
+  if (fresh) zc_loan_init(&open_loan, shm);
   const uint8_t *rbase = (const uint8_t *) mizu_shm_addr(shm);
   const size_t rsize = mizu_shm_size(shm);
   if (rsize < MIZU_HEADER_SIZE) goto corrupt_release;
@@ -3369,12 +3371,13 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
   if (rc != 0) goto release;   /* the fill's own error stands */
   if (c->hold == NULL) {
     if (fresh && frame_cols_hold_add(fc, name, shm) < 0) goto release;
+    if (fresh) zc_loan_disarm(&open_loan);
     c->hold = shm;   /* borrowed: the block's holds release the loan */
   } else if (fresh) {
     /* a chained reference: the column borrows the deeper region alone —
        this one serves nothing further (a cached hold stays: the deeper
        hold landed on the block too) */
-    mizu_zc_unref(shm);
+    zc_loan_drop(&open_loan);
     mizu_shm_close(shm, 0);
   }
   return 0;
@@ -3387,7 +3390,7 @@ corrupt_release:
                   "leaf's referenced region is corrupt)");
 release:
   if (fresh) {
-    mizu_zc_unref(shm);
+    zc_loan_drop(&open_loan);
     mizu_shm_close(shm, 0);
   }
   return -1;
@@ -5214,14 +5217,15 @@ static void ixw_zc_leaf(ixw *w, PyObject *obj) {
     ixw_decline(w, "the recorded zero-copy node is no longer eligible");
     return;
   }
-  if (mizu_stage_spill_get(w->h, MIZU_HEADER_SIZE + n, &shm) != MIZU_OK) {
+  if (mizu_stage_spill_get_zc(w->h, MIZU_HEADER_SIZE + n, &shm) != MIZU_OK) {
     PyBuffer_Release(&v);
     w->abandon = 1;
     w->decline = 1;
     return;
   }
   uint8_t *base = (uint8_t *) mizu_shm_addr(shm);
-  mizu_mizh_write(base, type, (int64_t) (n / mizu_type_elt_size(type)));
+  mizu_py_mizh_write_staged(base, type,
+                            (int64_t) (n / mizu_type_elt_size(type)));
   /* a Python buffer carries no NAs: known-NA-free (stage_raw's stamp) */
   mizu_mizh_validity_set(base, 0, -1);
   memcpy(base + MIZU_HEADER_SIZE, v.buf, n);
@@ -5544,14 +5548,23 @@ static int ixs_pull(ixs *x) {
   return 0;
 }
 
+typedef struct {
+  mizu_arrow *ar;
+  void *keep;
+} ixs_arrow;
+
+static void ixs_arrow_close(ixs_arrow *opened) {
+  if (opened->ar != NULL) mizu_arrow_close(opened->ar);
+  free(opened->keep);
+  opened->ar = NULL;
+  opened->keep = NULL;
+}
+
 /* The core's classify + vet + validate over the pulled batches (arrow.c;
-   its thread-local decline re-raised here by the caller). The batches
-   pointer array (and the single path's wrapper arrays) is caller-owned —
-   it must outlive the handle: keep takes the allocation, freed by the
-   caller after mizu_arrow_close. */
-static mizu_arrow *ixs_arrow_open(ixs *x, uint32_t peer_caps, void **keep,
-                                  int lazy) {
-  *keep = NULL;
+   its thread-local decline re-raised here by the caller). The result owns
+   the batch-pointer storage the core borrows until ixs_arrow_close. */
+static ixs_arrow ixs_arrow_open(ixs *x, uint32_t peer_caps, int lazy) {
+  ixs_arrow opened = { NULL, NULL };
   if (x->single) {
     /* the single path wrapped as a one-column struct: the same writer
        serves both (a non-struct child keeps its own schema; the name
@@ -5571,7 +5584,7 @@ static mizu_arrow *ixs_arrow_open(ixs *x, uint32_t peer_caps, void **keep,
                                 2 * sizeof(ArrowArray *)));
     if (blk == NULL) {
       PyErr_NoMemory();
-      return NULL;
+      return opened;
     }
     ArrowArray *wraps = (ArrowArray *) blk;
     ArrowArray **wkids = (ArrowArray **) (blk + nb * sizeof(ArrowArray));
@@ -5588,33 +5601,31 @@ static mizu_arrow *ixs_arrow_open(ixs *x, uint32_t peer_caps, void **keep,
       wraps[b].null_count = 0;
       batches[b] = &wraps[b];
     }
-    mizu_arrow *ar = NULL;
-    mizu_status st = mizu_arrow_open_vector(&ar, &root, batches, x->hold.nb,
-                                            peer_caps);
+    mizu_status st = mizu_arrow_open_vector(&opened.ar, &root, batches,
+                                            x->hold.nb, peer_caps);
     if (st != MIZU_OK) {
       free(blk);
-      return NULL;
+      return opened;
     }
-    *keep = blk;
-    return ar;
+    opened.keep = blk;
+    return opened;
   }
   const ArrowArray **batches = malloc((x->hold.nb != 0 ? x->hold.nb : 1) *
                                       sizeof(*batches));
   if (batches == NULL) {
     PyErr_NoMemory();
-    return NULL;
+    return opened;
   }
   for (size_t b = 0; b < x->hold.nb; b++) batches[b] = &x->hold.arrs[b];
-  mizu_arrow *ar = NULL;
   mizu_status st = lazy
-    ? mizu_arrow_open_lazy(&ar, &x->schema, batches, x->hold.nb, peer_caps)
-    : mizu_arrow_open(&ar, &x->schema, batches, x->hold.nb, peer_caps);
+    ? mizu_arrow_open_lazy(&opened.ar, &x->schema, batches, x->hold.nb, peer_caps)
+    : mizu_arrow_open(&opened.ar, &x->schema, batches, x->hold.nb, peer_caps);
   if (st != MIZU_OK) {
     free(batches);
-    return NULL;
+    return opened;
   }
-  *keep = (void *) batches;
-  return ar;
+  opened.keep = (void *) batches;
+  return opened;
 }
 
 /* The names array: the core's open already vetted present-and-unique. */
@@ -5638,29 +5649,35 @@ static char **ixs_names_collect(ixs *x) {
    not. -1 with the exception set on an allocation failure. */
 static int ixs_frame_prov(ixs *x, mizu_arrow *ar, char ***names,
                           mizu_slot_hdr *hdr, uint8_t *payload,
-                          uint32_t inline_max, int *ref) {
+                          uint32_t inline_max, int *ref,
+                          struct pv_entry const ***hits_out) {
   *ref = 0;
+  *hits_out = NULL;
+  if (x->hold.nb != 1) return 0;
   if (*names == NULL && (*names = ixs_names_collect(x)) == NULL) return -1;
   if (pymizu_shmframe_pv_match(x, *names, hdr, payload, inline_max) == 0) {
     *ref = 1;
     return 0;
   }
+  if ((x->caps & MIZU_CAP_MIZL_REF) == 0) return 0;
   struct pv_entry const **hits = calloc((size_t) x->ncols, sizeof(*hits));
   if (hits == NULL) {
     PyErr_NoMemory();
     return -1;
   }
   int nremote = pymizu_shmframe_pv_match_cols(x, *names, hits);
-  if (nremote != 0 && (x->caps & MIZU_CAP_MIZL_REF) != 0) {
-    for (int i = 0; i < x->ncols; i++) {
-      if (hits[i] == NULL) continue;
-      mizu_shm *acq = pymizu_shmframe_pv_acq(hits[i]);
-      /* a torn referenced tree: the column stays local */
-      (void) mizu_arrow_remote(ar, i, acq->name, (size_t) acq->name_len,
-                               mizu_shm_addr(acq), mizu_shm_size(acq), i);
-    }
+  if (nremote == 0) {
+    free(hits);
+    return 0;
   }
-  free(hits);
+  for (int i = 0; i < x->ncols; i++) {
+    if (hits[i] == NULL) continue;
+    mizu_shm *acq = pymizu_shmframe_pv_acq(hits[i]);
+    /* a torn referenced tree: the column stays local */
+    (void) mizu_arrow_remote(ar, i, acq->name, (size_t) acq->name_len,
+                             mizu_shm_addr(acq), mizu_shm_size(acq), i);
+  }
+  *hits_out = hits;
   return 0;
 }
 
@@ -5674,8 +5691,8 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
   if (!x->borrowed_hold && ixs_pull(x) < 0) return 1;
   /* the classification, batch vetting and dictionary validation are the
      core's (arrow.c), the TLS decline re-raised as this front-end's */
-  void *keep;
-  mizu_arrow *ar = ixs_arrow_open(x, x->caps, &keep, 1);
+  ixs_arrow opened = ixs_arrow_open(x, x->caps, 1);
+  mizu_arrow *ar = opened.ar;
   if (ar == NULL) {
     if (PyErr_Occurred() == NULL) ixs_decline(mizu_last_error_message());
     return 1;
@@ -5683,14 +5700,16 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
   int rc = 1;
   char **names = NULL;
   uint8_t *blob = NULL;
+  size_t bn = 0;
+  struct pv_entry const **hits = NULL;
   if (x->r_attrs != NULL ||
       (x->row_names != NULL && x->row_names != Py_None)) {
     /* an exact Frame's custom root metadata rides the region too. The
        core's inline writer has no root-blob override, so a copy-tier send
        returns -1 for the binding's original frame emitter. */
     if ((names = ixs_names_collect(x)) == NULL) goto done;
-    size_t bn = mizu_py_blob_frame(NULL, 0, names, x->ncols, x->hold.rows,
-                                   x->row_names, x->r_attrs, x->caps);
+    bn = mizu_py_blob_frame(NULL, 0, names, x->ncols, x->hold.rows,
+                            x->row_names, x->r_attrs, x->caps);
     if (bn == 0) goto done;
     blob = malloc(bn);
     if (blob == NULL) {
@@ -5707,7 +5726,6 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
         PyErr_SetString(MizuError, "pymizu: interop root blob write mismatch");
       goto done;
     }
-    mizu_arrow_root_blob(ar, blob, bn);
   }
   {
     /* the MIZL tier: past the zero-copy gate and no churn, the
@@ -5723,7 +5741,8 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     const int early = zc && mizu_arrow_size_floor(ar) > zc_gate;
     int ref = 0;
     if (early) {
-      if (ixs_frame_prov(x, ar, &names, hdr, payload, inline_max, &ref) < 0)
+      if (ixs_frame_prov(x, ar, &names, hdr, payload, inline_max, &ref,
+                           &hits) < 0)
         goto done;
       if (ref) {
         rc = 0;
@@ -5734,10 +5753,11 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
       ixs_decline(mizu_last_error_message());
       goto done;
     }
+    if (blob != NULL) mizu_arrow_root_blob(ar, blob, bn);
     if (zc && (early || mizu_arrow_size(ar) > zc_gate)) {
       if (!early) {
-        if (ixs_frame_prov(x, ar, &names, hdr, payload, inline_max,
-                           &ref) < 0)
+        if (ixs_frame_prov(x, ar, &names, hdr, payload, inline_max, &ref,
+                           &hits) < 0)
           goto done;
         if (ref) {
           rc = 0;
@@ -5745,6 +5765,9 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
         }
       }
       mizu_arrow_warn warn;
+#ifdef MIZU_TEST_HOOKS
+      pymizu_test_pv_gate();
+#endif
       if (mizu_arrow_stage(h, ar, hdr, payload, &warn) == MIZU_OK) {
         /* staged: the conversion warnings raise after the write half
            completed (a raise-as-error rolls the unpublished reservation
@@ -5782,8 +5805,9 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
 done:
   free(blob);
   free(names);
-  mizu_arrow_close(ar);
-  free(keep);
+  ixs_arrow_close(&opened);
+  pymizu_shmframe_pv_hits_release(hits, x->ncols);
+  free(hits);
   /* the write half completed: raise the accumulated conversion warnings
      (the MIZL paths raised their own and carry none here) */
   return rc == 0 && mizu_py_cvt_warn(&x->warn, x->lang) != 0 ? 1 : rc;
@@ -5804,8 +5828,8 @@ static int ixs_run_single(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
      its per-column writers. The peer's caps word serves the gated
      classify verdicts (the ordered dictionary's two-element class); the
      by-value writers convert regardless */
-  void *keep;
-  mizu_arrow *ar = ixs_arrow_open(x, x->caps, &keep, 0);
+  ixs_arrow opened = ixs_arrow_open(x, x->caps, 0);
+  mizu_arrow *ar = opened.ar;
   if (ar == NULL) {
     if (PyErr_Occurred() == NULL) ixs_decline(mizu_last_error_message());
     return 1;
@@ -5866,8 +5890,7 @@ static int ixs_run_single(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     rc = rc == 0 && mizu_py_cvt_warn(&x->warn, x->lang) != 0 ? 1 : rc;
   }
 done:
-  mizu_arrow_close(ar);
-  free(keep);
+  ixs_arrow_close(&opened);
   return rc;
 }
 
@@ -6036,8 +6059,8 @@ static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
                               uint32_t peer_caps) {
   char **names = NULL;
   uint8_t *blob = NULL;
+  ixs_arrow opened = { NULL, NULL };
   mizu_arrow *ar = NULL;
-  void *keep = NULL;
   int rc = -1;
   x->ncols = (int) x->schema.n_children;
   if (x->ncols < 1 || x->schema.children == NULL) goto out;
@@ -6045,7 +6068,8 @@ static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     calloc((size_t) x->ncols, sizeof(mizu_arrow_col));
   if (x->cols == NULL) goto out;
   /* the real peer caps word: the core stage's conjunction needs it */
-  ar = ixs_arrow_open(x, peer_caps, &keep, 0);
+  opened = ixs_arrow_open(x, peer_caps, 0);
+  ar = opened.ar;
   if (ar == NULL) goto out;
   for (int i = 0; i < x->ncols; i++)
     mizu_arrow_col_info(ar, i, &x->cols[i]);
@@ -6090,8 +6114,7 @@ static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
 out:
   free(blob);
   free(names);
-  if (ar != NULL) mizu_arrow_close(ar);
-  free(keep);
+  ixs_arrow_close(&opened);
   if (rc != 0) {
     PyErr_Clear();
     rc = -1;
@@ -6577,8 +6600,8 @@ frame_cols *ixs_frame_cols_build(PyObject *obj) {
   char **names = NULL;
   mizu_py_arrow_hold *hold = NULL;
   int *adopt = NULL;
+  ixs_arrow opened = { NULL, NULL };
   mizu_arrow *ar = NULL;   /* open across the column builds (the concats) */
-  void *keep = NULL;
   memset(&x.schema, 0, sizeof(x.schema));
   if (x.st->get_schema(x.st, &x.schema) != 0) {
     const char *e = x.st->get_last_error != NULL ?
@@ -6609,7 +6632,8 @@ frame_cols *ixs_frame_cols_build(PyObject *obj) {
   }
   /* the classification, batch vetting and dictionary validation are the
      core's (arrow.c); its TLS decline already names the column */
-  ar = ixs_arrow_open(&x, 0, &keep, 0);
+  opened = ixs_arrow_open(&x, 0, 0);
+  ar = opened.ar;
   if (ar == NULL) {
     if (PyErr_Occurred() == NULL)
       PyErr_Format(MizuError, "pymizu: Frame.from_arrow: %s",
@@ -6726,8 +6750,7 @@ frame_cols *ixs_frame_cols_build(PyObject *obj) {
 done_hold:
   if (hold != NULL) free(hold);   /* the batch never moved: ixs_free's */
 done:
-  if (ar != NULL) mizu_arrow_close(ar);
-  free(keep);
+  ixs_arrow_close(&opened);
   free(adopt);
   free(names);
   ixs_free(&x);

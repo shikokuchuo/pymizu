@@ -9,6 +9,10 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#ifdef Py_GIL_DISABLED
+#  error "pymizu requires a GIL-enabled CPython build"
+#endif
+
 #include "mizu.h"
 #include "mizu_ext.h"
 #include "pymizu_assert.h"
@@ -45,6 +49,42 @@ MIZU_STATIC_ASSERT(PYMIZU_IX_HEADER_SIZE == 2 &&
 static inline size_t mizu_py_zc_gate(uint32_t inline_max) {
   return (size_t) inline_max > MIZU_ZC_FLOOR ?
     (size_t) inline_max : MIZU_ZC_FLOOR;
+}
+
+/* spill_get_zc owns the reserved-band clear on the staged path. */
+static inline void mizu_py_mizh_write_staged(void *base, int wire_type,
+                                             int64_t n_elems) {
+  const uint32_t magic = MIZU_MAGIC_VEC;
+  const int32_t t32 = wire_type;
+  const int64_t zero64 = 0;
+  memcpy(base, &magic, 4);
+  memcpy((uint8_t *) base + MIZU_MIZH_TYPE_OFF, &t32, 4);
+  memcpy((uint8_t *) base + MIZU_MIZH_COUNT_OFF, &n_elems, 8);
+  memcpy((uint8_t *) base + MIZU_MIZH_ATTRS_OFF, &zero64, 8);
+}
+
+/* A counted acquisition's one-shot stack owner: disarm exactly when a
+   longer-lived owner takes the loan, otherwise drop it without a GIL. */
+typedef struct {
+  mizu_shm *shm;
+} zc_loan;
+
+static inline void zc_loan_init(zc_loan *loan, mizu_shm *shm) {
+  PYMIZU_ASSERT(shm != NULL);
+  PYMIZU_ASSERT(mizu_zc_refcount(shm) > 0);
+  loan->shm = shm;
+}
+
+static inline void zc_loan_disarm(zc_loan *loan) {
+  PYMIZU_ASSERT(loan->shm != NULL);
+  loan->shm = NULL;
+}
+
+static inline void zc_loan_drop(zc_loan *loan) {
+  if (loan->shm == NULL) return;
+  PYMIZU_ASSERT(mizu_zc_refcount(loan->shm) > 0);
+  mizu_zc_unref(loan->shm);
+  loan->shm = NULL;
 }
 
 /* The identity word's fields, MIZU_IDENT's packing (mizu_ext.h). */

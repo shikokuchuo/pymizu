@@ -1601,12 +1601,13 @@ static int frame_buf_write(uint8_t **p, const uint8_t *end, frame_plan *fp,
 #ifdef MIZU_DEBUG
     fp->ref_written = 1;
 #endif
-    if (mizu_stage_spill_get(h, MIZU_HEADER_SIZE + n, &shm) != MIZU_OK) {
+    if (mizu_stage_spill_get_zc(h, MIZU_HEADER_SIZE + n, &shm) != MIZU_OK) {
       rc = -1;
       goto out;
     }
     uint8_t *base = (uint8_t *) shm->addr;
-    mizu_mizh_write(base, type, (int64_t) (n / mizu_type_elt_size(type)));
+    mizu_py_mizh_write_staged(base, type,
+                              (int64_t) (n / mizu_type_elt_size(type)));
     /* a Python buffer carries no NAs: known-NA-free (stage_raw's stamp) */
     mizu_mizh_validity_set(base, 0, -1);
     memcpy(base + MIZU_HEADER_SIZE, v->buf, n);
@@ -2918,8 +2919,11 @@ static PyTypeObject MizuShmLoanType;
 
 static void loan_dealloc(MizuShmLoan *self) {
   if (self->owner != NULL) {
-    if (self->pid == mizu_self_pid())
-      mizu_zc_unref(self->owner->shm);   /* the tree's one loan */
+    if (self->pid == mizu_self_pid()) {
+      zc_loan loan;
+      zc_loan_init(&loan, self->owner->shm);   /* the tree's one loan */
+      zc_loan_drop(&loan);
+    }
     Py_DECREF(self->owner);
   }
   MizuShmLoanType.tp_free((PyObject *) self);
@@ -2995,7 +2999,9 @@ static void view_owner_release(MizuShmOwner *owner, PyObject *loan,
   if (loan != NULL) {
     Py_DECREF(loan);
   } else if (pid == mizu_self_pid()) {
-    mizu_zc_unref(owner->shm);
+    zc_loan loan;
+    zc_loan_init(&loan, owner->shm);
+    zc_loan_drop(&loan);
   }
   Py_DECREF(owner);
 }
@@ -3252,7 +3258,11 @@ void mizu_py_arrow_array_release(ArrowArray *a) {
   mizu_py_arrow_loan *loan = (mizu_py_arrow_loan *) a->private_data;
   if (loan != NULL) {
     mizu_py_debug_span_remove(mizu_shm_addr(loan->shm));
-    if (loan->zc && loan->pid == mizu_self_pid()) mizu_zc_unref(loan->shm);
+    if (loan->zc && loan->pid == mizu_self_pid()) {
+      zc_loan counted;
+      zc_loan_init(&counted, loan->shm);
+      zc_loan_drop(&counted);
+    }
     mizu_shm_close(loan->shm, 0);
     free(loan->bits);
     free(loan->valid);
@@ -3469,6 +3479,8 @@ static PyObject *view_arrow_c_array(PyObject *obj, PyObject *args,
     raise_tls();
     return NULL;
   }
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, shm);
   /* capsule-wrap each struct immediately, then attach at once: on any
      error the destructors clean up through release — the structs, the
      buffers array, the loan, the mapping, and the zc count are never
@@ -3480,11 +3492,12 @@ static PyObject *view_arrow_c_array(PyObject *obj, PyObject *args,
   PyObject *scap, *acap;
   if (mizu_py_arrow_export_alloc(2, shm, &schema, &array, &buffers,
                                  &loan, &scap, &acap) < 0) {
-    mizu_zc_unref(shm);
+    zc_loan_drop(&open_loan);
     mizu_shm_close(shm, 0);
     return NULL;
   }
   loan->zc = 1;
+  zc_loan_disarm(&open_loan);
   array->private_data = loan;
   array->buffers = buffers;
   array->release = mizu_py_arrow_array_release;
@@ -3861,6 +3874,8 @@ static PyObject *strview_arrow_c_array(PyObject *obj, PyObject *args,
     raise_tls();
     return NULL;
   }
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, shm);
   ArrowSchema *schema;
   ArrowArray *array;
   const void **buffers;
@@ -3868,11 +3883,12 @@ static PyObject *strview_arrow_c_array(PyObject *obj, PyObject *args,
   PyObject *scap, *acap;
   if (mizu_py_arrow_export_alloc(3, shm, &schema, &array, &buffers,
                                  &loan, &scap, &acap) < 0) {
-    mizu_zc_unref(shm);
+    zc_loan_drop(&open_loan);
     mizu_shm_close(shm, 0);
     return NULL;
   }
   loan->zc = 1;
+  zc_loan_disarm(&open_loan);
   mizu_mizs_geom g = mizu_mizs_geometry(sv->n);
   const uint8_t *block =
     (const uint8_t *) mizu_shm_addr(shm) + MIZU_HEADER_SIZE;
@@ -4066,18 +4082,21 @@ PyObject *mizu_py_view_borrow_remote(mizu_shm *hold, uint8_t *values,
                  hold->name);
     return NULL;
   }
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, shm);
   PyObject *owner = (PyObject *) owner_new(shm);
   if (owner == NULL) {
-    mizu_zc_unref(shm);
+    zc_loan_drop(&open_loan);
     mizu_shm_close(shm, 0);
     return NULL;
   }
   PyObject *loan = loan_new((MizuShmOwner *) owner);
   if (loan == NULL) {
-    mizu_zc_unref(shm);
+    zc_loan_drop(&open_loan);
     Py_DECREF(owner);
     return NULL;
   }
+  zc_loan_disarm(&open_loan);
   uint8_t *rbase = (uint8_t *) mizu_shm_addr(shm);
   const uint8_t *hbase = (const uint8_t *) mizu_shm_addr(hold);
   const uint8_t *rvalid = valid != NULL ? rbase + (valid - hbase) : NULL;
@@ -4160,7 +4179,8 @@ static PyObject *view_to_object(PyObject *view, int type) {
    aux != 0 cross-checks the staged type (VECSXP) and bounds the used
    byte count. On failure the loan anchor's dealloc subs the open's
    counted add; NULL with an exception. */
-static PyObject *tree_wrap_region(MizuShmOwner *owner, uint64_t aux) {
+static PyObject *tree_wrap_region(MizuShmOwner *owner, uint64_t aux,
+                                  zc_loan *open_loan) {
   mizu_shm *shm = owner->shm;
   const uint8_t *base = (const uint8_t *) mizu_shm_addr(shm);
   size_t size = mizu_shm_size(shm);
@@ -4174,7 +4194,7 @@ static PyObject *tree_wrap_region(MizuShmOwner *owner, uint64_t aux) {
   uint32_t flags;
   memcpy(&flags, base + MIZU_HDR_FLAGS_OFF, 4);
   if (flags & MIZU_HDR_FLAG_S4) {
-    mizu_zc_unref(shm);
+    zc_loan_drop(open_loan);
     PyErr_SetString(MizuError,
                     "pymizu: R S4 list trees do not cross the view tier");
     return NULL;
@@ -4184,16 +4204,17 @@ static PyObject *tree_wrap_region(MizuShmOwner *owner, uint64_t aux) {
      view_wrap_region must not sub again for this branch */
   PyObject *loan = loan_new(owner);
   if (loan == NULL) {
-    mizu_zc_unref(shm);
+    zc_loan_drop(open_loan);
     return NULL;
   }
+  zc_loan_disarm(open_loan);
   PyObject *out =
     pymizu_tree_wrap((PyObject *) owner, loan, base, size, n,
                      attrs_off, attrs_size);
   Py_DECREF(loan);
   return out;
 corrupt:
-  mizu_zc_unref(shm);
+  zc_loan_drop(open_loan);
   PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
   return NULL;
 }
@@ -4206,6 +4227,8 @@ corrupt:
    (subbed on failure); the owner reference stays the caller's throughout. */
 static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
   mizu_shm *shm = owner->shm;
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, shm);
   uint8_t *base = (uint8_t *) mizu_shm_addr(shm);
   int64_t size = (int64_t) mizu_shm_size(shm);
   int type = 0;
@@ -4216,14 +4239,14 @@ static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
     memcpy(&magic, base, 4);
     if (magic == MIZU_MAGIC_STR) {
       PyObject *sv = strview_wrap(owner, aux);
-      if (sv == NULL) mizu_zc_unref(shm);
+      if (sv != NULL)
+        zc_loan_disarm(&open_loan);
+      else
+        zc_loan_drop(&open_loan);
       return sv;
     }
-    if (magic == MIZU_MAGIC_LIST) {
-      /* tree_wrap_region owns the loan discipline for the list branch
-         (its loan anchor subs on failure) — no unref here */
-      return tree_wrap_region(owner, aux);
-    }
+    if (magic == MIZU_MAGIC_LIST)
+      return tree_wrap_region(owner, aux, &open_loan);
     if (magic != MIZU_MAGIC_VEC) {
       err = "pymizu: unsupported shared-payload layout (R list views "
             "cannot cross to Python)";
@@ -4256,9 +4279,10 @@ static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
          copy lets the anchor lapse */
       PyObject *loan = loan_new(owner);
       if (loan == NULL) {
-        mizu_zc_unref(shm);
+        zc_loan_drop(&open_loan);
         return NULL;
       }
+      zc_loan_disarm(&open_loan);
       PyObject *out = mizu_py_atomic_home(
         (PyObject *) owner, loan, type, base + MIZU_HEADER_SIZE, length,
         valid[0] > 0 ? base + valid[0] : NULL, valid[1],
@@ -4279,12 +4303,13 @@ static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
     v->valid = NULL;
     v->valid_nulls = 0;
     v->pid = mizu_self_pid();
+    zc_loan_disarm(&open_loan);
     return view_to_object((PyObject *) v, type);
   }
 corrupt:
   err = "pymizu: corrupt payload slot";
 fail:
-  mizu_zc_unref(shm);
+  zc_loan_drop(&open_loan);
   if (err == NULL) return PyErr_NoMemory();  /* the tp_alloc failure path */
   PyErr_SetString(MizuError, err);
   return NULL;
@@ -4319,13 +4344,16 @@ static MizuShmOwner *open_region_owner(const uint8_t *name, uint32_t name_len,
       }
       return NULL;
     }
+    zc_loan open_loan;
+    zc_loan_init(&open_loan, shm);
     owner = owner_new(shm);
     if (owner == NULL) {
-      mizu_zc_unref(shm);
+      zc_loan_drop(&open_loan);
       mizu_shm_close(shm, 0);
       return NULL;
     }
     if (vc != NULL) view_cache_insert(vc, buf, owner);
+    zc_loan_disarm(&open_loan);
   }
   return owner;
 }
@@ -4489,10 +4517,12 @@ static MizuShmOwner *resolve_open(const char *id, size_t id_len,
   MizuShmOwner *owner =
     open_region_owner((const uint8_t *) id, (uint32_t) name_len, ctx);
   if (owner == NULL) return NULL;
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, owner->shm);
   *pp = NULL;
   if (name_len < id_len) {
     if (id_len - name_len >= 128) {
-      mizu_zc_unref(owner->shm);
+      zc_loan_drop(&open_loan);
       Py_DECREF(owner);
       PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
       return NULL;
@@ -4501,6 +4531,7 @@ static MizuShmOwner *resolve_open(const char *id, size_t id_len,
     path[id_len - name_len] = '\0';
     *pp = path;
   }
+  zc_loan_disarm(&open_loan);
   return owner;
 }
 
@@ -4510,17 +4541,21 @@ static MizuShmOwner *resolve_open(const char *id, size_t id_len,
    reference either way. */
 static PyObject *resolve_wrap(MizuShmOwner *owner, const char *pp,
                               unsigned depth) {
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, owner->shm);
   if (pp == NULL) {
+    zc_loan_disarm(&open_loan);
     PyObject *out = view_wrap_region(owner, 0);
     Py_DECREF(owner);
     return out;
   }
   PyObject *loan = loan_new(owner);
   if (loan == NULL) {
-    mizu_zc_unref(owner->shm);
+    zc_loan_drop(&open_loan);
     Py_DECREF(owner);
     return NULL;
   }
+  zc_loan_disarm(&open_loan);
   PyObject *out = pymizu_tree_walk_path_depth(
     (PyObject *) owner, loan, (const uint8_t *) mizu_shm_addr(owner->shm),
     mizu_shm_size(owner->shm), pp, depth);
@@ -4552,15 +4587,18 @@ PyObject *mizu_py_view_resolve_checked_depth(const char *id, size_t id_len,
   const char *pp;
   MizuShmOwner *owner = resolve_open(id, id_len, ctx, path, &pp);
   if (owner == NULL) return NULL;
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, owner->shm);
   leaf_desc d;
   if (leaf_descriptor(owner, pp, &d) != 0 || d.length != length ||
       d.attrs_size != attrs_size || (na_claim && !d.na_free)) {
-    mizu_zc_unref(owner->shm);
+    zc_loan_drop(&open_loan);
     Py_DECREF(owner);
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region (a remote "
                     "leaf's claims do not match the referenced region)");
     return NULL;
   }
+  zc_loan_disarm(&open_loan);
   return resolve_wrap(owner, pp, depth);
 }
 
@@ -6560,6 +6598,8 @@ static PyObject *status_or_sentinel(mizu_status st, PyObject *on_ok) {
    with the count at zero — no core call can be inside, and chan_get
    fails every later one. */
 static void chan_teardown(MizuChannel *self, mizu_channel *c) {
+  PYMIZU_ASSERT(c != NULL);
+  PYMIZU_ASSERT(self->in_flight == 0);
   if (notify_cb_active != NULL && self->notify != NULL &&
       self->notify == notify_cb_active &&
       deferred_teardown(&self->notify, &self->vcache, c, 0))
@@ -6598,6 +6638,7 @@ static void chan_in_flight_done(MizuChannel *self) {
    set. */
 static int chan_call_done(MizuChannel *self, mizu_channel *c,
                           mizu_status st) {
+  PYMIZU_ASSERT(PyGILState_Check());
   if (st == MIZU_ERR) raise_handle(c);
   chan_in_flight_done(self);
   return st == MIZU_ERR;
@@ -6613,9 +6654,22 @@ static int chan_call_done(MizuChannel *self, mizu_channel *c,
    unmap under an in-flight call is a segv). The GIL itself serializes the
    count, and the matching chan_call_done must run once the GIL is back. */
 #define CHAN_ALLOW_THREADS(self) \
+  PYMIZU_ASSERT(PyGILState_Check()); \
+  PYMIZU_ASSERT((self)->in_flight < UINT_MAX); \
   (self)->in_flight++; \
   PyThreadState *_save = PyEval_SaveThread()
-#define CHAN_RESUME() PyEval_RestoreThread(_save)
+#define CHAN_RESUME() \
+  do { \
+    PyEval_RestoreThread(_save); \
+    PYMIZU_ASSERT(PyGILState_Check()); \
+  } while (0)
+#define CHAN_CALL(self, c, st, expr, err) \
+  do { \
+    CHAN_ALLOW_THREADS(self); \
+    (st) = (expr); \
+    CHAN_RESUME(); \
+    (err) = chan_call_done((self), (c), (st)); \
+  } while (0)
 
 /* seconds (None waits indefinitely) to the core's timeout_ms; the
    double conversion itself is the core's mizu_timeout_ms. */
@@ -6738,10 +6792,8 @@ static PyObject *Channel_send(MizuChannel *self, PyObject *arg) {
   if (c == NULL) return NULL;
   if (role_enter(&self->verb_active, chan_concurrent_msg)) return NULL;
   mizu_status st;
-  CHAN_ALLOW_THREADS(self);
-  st = mizu_channel_send(c, (void *) arg);
-  CHAN_RESUME();
-  int err = chan_call_done(self, c, st);
+  int err;
+  CHAN_CALL(self, c, st, mizu_channel_send(c, (void *) arg), err);
   role_leave(&self->verb_active);
   if (err) return NULL;
   return status_or_sentinel(st, Py_None);
@@ -6869,13 +6921,8 @@ static PyObject *Channel_recv(MizuChannel *self, PyObject *const *args,
      only st and self may be consulted. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    CHAN_ALLOW_THREADS(self);
-    st = mizu_channel_recv(c, &obj, slice);
-    CHAN_RESUME();
-    if (chan_call_done(self, c, st)) {
-      err = 1;
-      break;
-    }
+    CHAN_CALL(self, c, st, mizu_channel_recv(c, &obj, slice), err);
+    if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || self->core == NULL) break;
   }
   role_leave(&self->verb_active);
@@ -6929,6 +6976,8 @@ static PyObject *Channel_recv_burst(MizuChannel *self, PyObject *arg) {
     return NULL;
   }
   size_t count = 0;
+  PYMIZU_ASSERT(PyGILState_Check());
+  PYMIZU_ASSERT(self->in_flight < UINT_MAX);
   self->in_flight++;   /* the destroy pin, as recv_batch (GIL held) */
   mizu_status st = mizu_channel_recv_batch_fn(c, (size_t) cap, &count,
                                               list_sink, out, 0);
@@ -7016,14 +7065,10 @@ static PyObject *Channel_recv_batch(MizuChannel *self, PyObject *const *args,
      timed-out slice consumed nothing and re-entry is clean. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    CHAN_ALLOW_THREADS(self);
-    st = mizu_channel_recv_batch_fn(c, (size_t) n, &count, list_sink, out,
-                                    slice);
-    CHAN_RESUME();
-    if (chan_call_done(self, c, st)) {
-      err = 1;
-      break;
-    }
+    CHAN_CALL(self, c, st,
+              mizu_channel_recv_batch_fn(c, (size_t) n, &count, list_sink, out,
+                                         slice), err);
+    if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || self->core == NULL) break;
   }
   role_leave(&self->verb_active);
@@ -7508,11 +7553,23 @@ typedef struct {
    segv): the GIL itself serializes the count, and the matching
    pool_call_done must run once the GIL is back. */
 #define POOL_ALLOW_THREADS(self) \
+  PYMIZU_ASSERT(PyGILState_Check()); \
+  PYMIZU_ASSERT((self)->in_flight < UINT_MAX); \
   (self)->in_flight++; \
   PyThreadState *_save = \
     (self)->role == MIZU_ROLE_WORKER ? NULL : PyEval_SaveThread()
 #define POOL_RESUME() \
-  if (_save != NULL) PyEval_RestoreThread(_save)
+  do { \
+    if (_save != NULL) PyEval_RestoreThread(_save); \
+    PYMIZU_ASSERT(PyGILState_Check()); \
+  } while (0)
+#define POOL_CALL(self, p, st, expr, err) \
+  do { \
+    POOL_ALLOW_THREADS(self); \
+    (st) = (expr); \
+    POOL_RESUME(); \
+    (err) = pool_call_done((self), (p), (st)); \
+  } while (0)
 
 static void pool_binding(mizu_binding *b, int worker) {
   mizu_binding_init(b);
@@ -7651,6 +7708,8 @@ static int deferred_teardown(MizuNotify **notify_slot,
 }
 
 static void pool_teardown(MizuPool *self, mizu_pool *p) {
+  PYMIZU_ASSERT(p != NULL);
+  PYMIZU_ASSERT(self->in_flight == 0);
   if (notify_cb_active != NULL && self->notify != NULL &&
       self->notify == notify_cb_active &&
       deferred_teardown(&self->notify, &self->vcache, p, 1))
@@ -7681,6 +7740,7 @@ static void pool_in_flight_done(MizuPool *self) {
 }
 
 static int pool_call_done(MizuPool *self, mizu_pool *p, mizu_status st) {
+  PYMIZU_ASSERT(PyGILState_Check());
   if (st == MIZU_ERR) pool_raise(p);
   pool_in_flight_done(self);
   return st == MIZU_ERR;
@@ -8260,13 +8320,9 @@ static PyObject *Pool_exec_submit(MizuPool *self, PyObject *const *args,
   int err = 0;
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    POOL_ALLOW_THREADS(self);
-    st = mizu_pool_submit_flags(p, (void *) payload, 0, &t, slice);
-    POOL_RESUME();
-    if (pool_call_done(self, p, st)) {
-      err = 1;
-      break;
-    }
+    POOL_CALL(self, p, st,
+              mizu_pool_submit_flags(p, (void *) payload, 0, &t, slice), err);
+    if (err) break;
     if (st != MIZU_FULL || ms >= 0 || self->core == NULL) break;
   }
   role_leave(&self->producer_active);
@@ -8454,13 +8510,9 @@ static PyObject *pool_submit_impl(MizuPool *self, PyObject *const *args,
      clean. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    POOL_ALLOW_THREADS(self);
-    st = mizu_pool_submit_flags(p, (void *) payload, flags, &t, slice);
-    POOL_RESUME();
-    if (pool_call_done(self, p, st)) {
-      err = 1;
-      break;
-    }
+    POOL_CALL(self, p, st,
+              mizu_pool_submit_flags(p, (void *) payload, flags, &t, slice), err);
+    if (err) break;
     if (st != MIZU_FULL || ms >= 0 || self->core == NULL) break;
   }
   role_leave(&self->producer_active);
@@ -8579,11 +8631,10 @@ static PyObject *Pool_submit_batch(MizuPool *self, PyObject *const *args,
     PyMem_Free(ts);
     goto wrap_fail;
   }
-  POOL_ALLOW_THREADS(self);
-  st = mizu_pool_submit_batch(p, (void **) PySequence_Fast_ITEMS(frames),
-                              (size_t) n, ts, &done, ms);
-  POOL_RESUME();
-  int err = pool_call_done(self, p, st);
+  int err;
+  POOL_CALL(self, p, st,
+            mizu_pool_submit_batch(p, (void **) PySequence_Fast_ITEMS(frames),
+                                   (size_t) n, ts, &done, ms), err);
   role_leave(&self->producer_active);
   Py_DECREF(frames);
   Py_DECREF(fast);
@@ -8676,13 +8727,8 @@ static PyObject *Pool_collect_any(MizuPool *self, PyObject *const *args,
   }
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    POOL_ALLOW_THREADS(self);
-    st = mizu_pool_collect_any(p, ts, n, &idx, &v, slice);
-    POOL_RESUME();
-    if (pool_call_done(self, p, st)) {
-      err = 1;
-      break;
-    }
+    POOL_CALL(self, p, st, mizu_pool_collect_any(p, ts, n, &idx, &v, slice), err);
+    if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || self->core == NULL) break;
   }
   if (parks) role_leave(&self->waiter_active);
@@ -8754,14 +8800,10 @@ static PyObject *Pool_collect_all(MizuPool *self, PyObject *const *args,
      the only prefix consumer is the terminal error path below. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    POOL_ALLOW_THREADS(self);
-    st = mizu_pool_collect_all_fn(p, ts, n, list_sink, out, &err_idx,
-                                  &consumed, slice);
-    POOL_RESUME();
-    if (pool_call_done(self, p, st)) {
-      err = 1;
-      break;
-    }
+    POOL_CALL(self, p, st,
+              mizu_pool_collect_all_fn(p, ts, n, list_sink, out, &err_idx,
+                                       &consumed, slice), err);
+    if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || self->core == NULL) break;
   }
   if (parks) role_leave(&self->waiter_active);
@@ -8868,13 +8910,8 @@ static PyObject *Pool_ready_wait(MizuPool *self, PyObject *const *args,
   }
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    POOL_ALLOW_THREADS(self);
-    st = mizu_pool_ready_wait(p, slots, (size_t) n, slice);
-    POOL_RESUME();
-    if (pool_call_done(self, p, st)) {
-      err = 1;
-      break;
-    }
+    POOL_CALL(self, p, st, mizu_pool_ready_wait(p, slots, (size_t) n, slice), err);
+    if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || self->core == NULL) break;
   }
   if (parks) role_leave(&self->waiter_active);
@@ -9005,6 +9042,8 @@ static PyObject *Pool_run(MizuPool *self, PyObject *Py_UNUSED(args)) {
     PyErr_SetString(MizuError, "pymizu: not a worker handle");
     return NULL;
   }
+  PYMIZU_ASSERT(PyGILState_Check());
+  PYMIZU_ASSERT(self->in_flight < UINT_MAX);
   self->in_flight++;
   mizu_worker_exit ex = mizu_pool_worker_run(p);
   if (pool_call_done(self, p, ex == MIZU_EXIT_ERROR ? MIZU_ERR : MIZU_OK))
@@ -9890,13 +9929,8 @@ static PyObject *Task_collect(MizuTask *self, PyObject *const *args,
      and pool may be consulted. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
-    POOL_ALLOW_THREADS(pool);
-    st = mizu_pool_collect(p, &t, &v, slice);
-    POOL_RESUME();
-    if (pool_call_done(pool, p, st)) {
-      err = 1;
-      break;
-    }
+    POOL_CALL(pool, p, st, mizu_pool_collect(p, &t, &v, slice), err);
+    if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || pool->core == NULL) break;
   }
   if (parks) role_leave(&pool->waiter_active);
@@ -11100,6 +11134,7 @@ static PyMethodDef pymizu_methods[] = {
 #ifdef MIZU_TEST_HOOKS
   {"_test_fail", pymizu_test_fail, METH_O, NULL},
   {"_test_fail_hits", pymizu_test_fail_hits, METH_O, NULL},
+  {"_test_pv_release", pymizu_test_pv_release, METH_NOARGS, NULL},
   {"_test_r_attrs_early", pymizu_test_r_attrs_early, METH_O, NULL},
   {"_test_assert_no_eval", pymizu_test_assert_no_eval, METH_NOARGS, NULL},
   {"_test_assert_fail", pymizu_test_assert_fail, METH_NOARGS, NULL},

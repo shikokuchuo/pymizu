@@ -52,7 +52,11 @@ void frame_cols_decref(frame_cols *fc) {
     return;
   for (int i = 0; i < fc->ncols; i++) fcol_free(&fc->cols[i]);
   for (size_t i = 0; i < fc->nholds; i++) {
-    if (fc->holds_pid == mizu_self_pid()) mizu_zc_unref(fc->holds[i]);
+    if (fc->holds_pid == mizu_self_pid()) {
+      zc_loan loan;
+      zc_loan_init(&loan, fc->holds[i]);
+      zc_loan_drop(&loan);
+    }
     mizu_shm_close(fc->holds[i], 0);
   }
   free(fc->holds);
@@ -749,18 +753,27 @@ typedef struct frame_export {
    the stream struct is the capsule's and freed by the destructor alone. */
 
 
-static void frame_export_decref(frame_export *ex) {
-  if (atomic_fetch_sub_explicit(&ex->refs, 1, memory_order_acq_rel) != 1)
-    return;
-  pymizu_shmframe_pv_unregister(ex);   /* before the mapping closes */
+static void frame_export_destroy(const void *owner) {
+  frame_export *ex = (frame_export *) owner;
+  PYMIZU_ASSERT(atomic_load_explicit(&ex->refs, memory_order_acquire) == 0);
   if (ex->acq != NULL) {
     mizu_py_debug_span_remove(mizu_shm_addr(ex->acq));
-    if (ex->acq_pid == mizu_self_pid()) mizu_zc_unref(ex->acq);
+    if (ex->acq_pid == mizu_self_pid()) {
+      zc_loan loan;
+      zc_loan_init(&loan, ex->acq);
+      zc_loan_drop(&loan);
+    }
     mizu_shm_close(ex->acq, 0);
   }
   frame_cols_decref(ex->fc);
   free(ex->cv.col_s);   /* the carved block's anchor (every per-column array) */
   free(ex);
+}
+
+static void frame_export_decref(frame_export *ex) {
+  if (atomic_fetch_sub_explicit(&ex->refs, 1, memory_order_acq_rel) != 1)
+    return;
+  pymizu_shmframe_pv_unregister(ex, frame_export_destroy);
 }
 
 /* The C Data Interface's release discipline: the consumer releases the

@@ -505,6 +505,16 @@ def test_spec_big_arg_crosses_by_reference():
         assert t.collect(timeout=30) == 200_000
 
 
+def test_spec_big_arg_recycles_region_with_garbage_header():
+    import numpy as np
+
+    with pymizu.Pool.create(1) as pool:
+        assert pool.submit(len, {"x" * 400000}).collect(timeout=10) == 1
+        a = np.arange(40000, dtype=np.float64)
+        t = pool.submit(pymizu.call("numpy.size", a))
+        assert t.collect(timeout=30) == 40000
+
+
 def test_spec_rewrite_when_no_candidate_fits():
     # two candidates whose refs leave the stream over budget: the by-value
     # rewrite rides the reservation

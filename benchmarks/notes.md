@@ -2290,3 +2290,30 @@ stays. The map-result row is the unchanged-writer control.
 
 Status: focused debug+hooks capacity/fault tests 55 pass; release capacity
 tests 11 pass, 44 hook-only skips; release symbol proof green.
+
+## 2026-12-05 — Phase 2 zc checkout and provenance ownership (working tree)
+
+A/B isolation, log only: `6e24923` against the Phase 2 working tree. Python
+3.14.8, Apple clang 21 with the project's release `-O3 -flto`, M4 Pro; fresh
+wheel builds with identical flags and no debug or test hooks. Twelve
+alternating AB/BA pairs per initial row, two warmups per arm, using
+single-measurement channel harnesses with setup outside the timer. The first
+Arrow row was followed by 24 pairs and 500 sends per sample to resolve its
+spread. No best-known update.
+
+| row | baseline median | candidate median | paired difference median (IQR) | paired ratio median (IQR) |
+|---|---:|---:|---:|---:|
+| `raw-shm-vec` (s) | 0.001862 | 0.001730 | -0.000096 (0.000253) | 0.950 (0.138) |
+| `arrow-stage` initial (s) | 0.008816 | 0.009233 | +0.000356 (0.000462) | 1.038 (0.056) |
+| `arrow-stage` confirmation (s) | 0.022665 | 0.022456 | -0.000038 (0.001122) | 0.998 (0.049) |
+| `arrow-provenance` (s) | 0.007838 | 0.007876 | +0.000025 (0.000360) | 1.003 (0.045) |
+| `pool-tiny-call` (s) | 0.002135 | 0.002125 | -0.000118 (0.000515) | 0.944 (0.208) |
+
+The provenance row forces per-column matches against two distinct acquisitions,
+so it measures the new acquisition-backed hit references rather than the
+whole-frame REF fast path. Its delta is neutral; the longer Arrow confirmation
+shows the initial positive delta was run-to-run noise. The tiny pool row is
+likewise inside its spread.
+
+Status: full release suite 1241 pass / 60 expected skips; debug+hooks suite
+1299 pass / 2 skips; ruff, format, pyrefly, release-symbol and vendor checks green.

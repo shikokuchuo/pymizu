@@ -886,6 +886,22 @@ def test_shm_vec_bytes(echo):
     assert _exporter(b) is not None
 
 
+def test_shm_vec_recycles_region_with_garbage_header():
+    h, p = chan_pair()
+    garbage = {"x" * 400000}
+    try:
+        assert h.send(garbage) is None
+        assert p.recv(timeout=5) == garbage
+        a = np.arange(40000, dtype=np.float64)
+        assert h.send(a) is None
+        b = p.recv(timeout=5)
+        assert _exporter(b).flags == 0
+        assert np.array_equal(b, a)
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_shm_vec_refcount(echo):
     a = np.arange(100000, dtype=np.float64)
     assert echo.send(a) is None

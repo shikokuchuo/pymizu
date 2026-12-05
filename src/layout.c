@@ -180,7 +180,7 @@ static int mizs_root(PyObject *obj, uint64_t block, mizu_slot_hdr *hdr,
   /* the churn read behind the size gate (the single-read discipline) */
   if (block < zc_gate || mizu_handle_churn(h)) return -1;
   mizu_shm *shm;
-  if (mizu_stage_spill_get(h, (size_t) total, &shm) != MIZU_OK)
+  if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
     return -1;   /* the copy tier is the fallback (the BUFREF precedent) */
   uint8_t *base = (uint8_t *) shm->addr;
   size_t used = 0;
@@ -196,14 +196,13 @@ static int mizs_root(PyObject *obj, uint64_t block, mizu_slot_hdr *hdr,
     mizu_stage_rollback(h);
     return layout_fail();
   }
-  /* the header last, mizs_write's discipline: the full 64 bytes zeroed
-     first (a recycled region carries stale bytes), the fields over it —
-     attrs_size / flags / reserved stay zero — then retain_zc stores the
-     producer loan over the zeroed refcount word */
+  /* the header last, mizs_write's discipline: the prefix zeroed first,
+     the fields over it; spill_get_zc cleared [24, 64), then retain_zc
+     stores the producer loan over the zeroed refcount word */
   const uint32_t magic = MIZU_MAGIC_STR;
   const int64_t n64 = (int64_t) n;
   const int64_t sd = (int64_t) block;
-  if (!layout_memset(base, MIZU_HEADER_SIZE, 0, 0, MIZU_HEADER_SIZE) ||
+  if (!layout_memset(base, MIZU_HEADER_SIZE, 0, 0, MIZU_ZC_REFCOUNT_OFF) ||
       !layout_memcpy(base, MIZU_HEADER_SIZE, 0, &magic, 4) ||
       !layout_memcpy(base, MIZU_HEADER_SIZE, MIZU_MIZS_COUNT_OFF, &n64, 8) ||
       !layout_memcpy(base, MIZU_HEADER_SIZE, MIZU_MIZS_STR_SIZE_OFF, &sd, 8)) {
@@ -668,7 +667,7 @@ static int mizh_root(pymizu_leaf *lf, uint64_t body, uint64_t blob,
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
   if (extent < zc_gate || mizu_handle_churn(h)) return -1;
   mizu_shm *shm;
-  if (mizu_stage_spill_get(h, (size_t) total, &shm) != MIZU_OK)
+  if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
     return -1;
   uint8_t *base = (uint8_t *) shm->addr;
   const int type = lf->temporal ? MIZU_TYPE_REAL : lf->type;
@@ -676,7 +675,7 @@ static int mizh_root(pymizu_leaf *lf, uint64_t body, uint64_t blob,
     mizu_stage_rollback(h);
     return layout_fail();
   }
-  mizu_mizh_write(base, type, (int64_t) lf->total);
+  mizu_py_mizh_write_staged(base, type, (int64_t) lf->total);
   if (mizh_leaf_write(base + MIZU_HEADER_SIZE, (size_t) extent, lf, body,
                       blob) != 0) {
     mizu_stage_rollback(h);
@@ -981,8 +980,10 @@ static int tree_cur_add(uint64_t *cur, uint64_t n) {
 static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
                           PyObject *elt, int8_t *claim);
 
-/* returns the subtree's total bytes (never < 64), 0 with MizuError set */
-static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj);
+/* returns the subtree's total bytes (never < 64), 0 with MizuError set;
+   clear_band is off only for the staged root, whose checkout cleared it */
+static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
+                                int clear_band);
 
 static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
                           PyObject *elt, int8_t *claim) {
@@ -1082,7 +1083,7 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
   }
   if (PyList_CheckExact(elt) || PyTuple_CheckExact(elt) ||
       PyDict_CheckExact(elt)) {
-    const uint64_t written = tree_node_write(dst, cap - off, elt);
+    const uint64_t written = tree_node_write(dst, cap - off, elt, 1);
     if (written == 0) return 1;
     if (written > (uint64_t) cap - off) return layout_fail();
     ent->sexptype = MIZU_TYPE_VEC;
@@ -1153,7 +1154,8 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
   return 0;
 }
 
-static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj) {
+static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
+                                int clear_band) {
   const int dict = PyDict_CheckExact(obj);
   const Py_ssize_t n = dict ? PyDict_Size(obj) :
     PyList_CheckExact(obj) ? PyList_GET_SIZE(obj) : PyTuple_GET_SIZE(obj);
@@ -1165,11 +1167,12 @@ static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj) {
       !layout_add(MIZU_HEADER_SIZE, bytes, &bytes) ||
       !layout_align(bytes, &cur) || cur > (uint64_t) cap)
     goto fail;
-  /* the reserved band zeroed (a recycled region carries stale bytes):
-     refcount / flags (S4 never set) / the validity pair — {0, 0} absent,
-     the tree's leaves carrying NA in-band — / reserved */
-  memset(base + MIZU_ZC_REFCOUNT_OFF, 0,
-         MIZU_HEADER_SIZE - MIZU_ZC_REFCOUNT_OFF);
+  /* Nested nodes own their reserved-band clear; a staged root's checkout
+     already did it. flags (S4 never set) / the validity pair — {0, 0}
+     absent, the tree's leaves carrying NA in-band — / reserved stay zero. */
+  if (clear_band)
+    memset(base + MIZU_ZC_REFCOUNT_OFF, 0,
+           MIZU_HEADER_SIZE - MIZU_ZC_REFCOUNT_OFF);
   /* the per-element validity claims recorded by the element writes —
      allocated on the first nonzero claim (a remote leaf resolving
      known-NA-free), so a remote-free node never pays for it */
@@ -1284,10 +1287,10 @@ static int mizl_root(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
   if (total < zc_gate || mizu_handle_churn(h)) return -1;
   mizu_shm *shm;
-  if (mizu_stage_spill_get(h, (size_t) total, &shm) != MIZU_OK)
+  if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
     return -1;
   uint8_t *base = (uint8_t *) shm->addr;
-  const uint64_t used = tree_node_write(base, (size_t) total, obj);
+  const uint64_t used = tree_node_write(base, (size_t) total, obj, 0);
   if (used == 0) {
     mizu_stage_rollback(h);
     return 1;
@@ -1502,9 +1505,9 @@ static PyObject *pymizu_layout_tree_fill(PyObject *Py_UNUSED(m),
   }
   uint8_t *base = buf + sizeof(uint64_t);
   memset(expected, 0xA5, n);
-  const uint64_t exact = tree_node_write(expected, n, obj);
+  const uint64_t exact = tree_node_write(expected, n, obj, 1);
   memset(buf, 0xA5, n + 2 * sizeof(uint64_t));
-  const uint64_t used = tree_node_write(base, (size_t) capacity, obj);
+  const uint64_t used = tree_node_write(base, (size_t) capacity, obj, 1);
   int rc = exact == total && used == total ? 0 : -1;
   const int intact = base[-1] == 0xA5 && base[capacity] == 0xA5;
   if (rc == 0 && memcmp(base, expected, n) != 0) rc = -2;

@@ -213,6 +213,15 @@ finalizer — short-circuits to the released-pool answer instead).
 
 ## Conventions
 
+`CHAN_CALL` / `POOL_CALL` wrap direct expressions. Keep `zc_loan` guards on
+the stack except at the documented GIL-held and cleanup sites.
+`ixs_arrow_close()` closes and frees pulled Arrow state. Provenance hits hold
+their acquisitions under `pv_lock` through staging and REFHELD writes.
+Unregister defers mapping teardown until those hits release. Pure-C release
+does not take the GIL. Staged SHM_VEC roots use `mizu_stage_spill_get_zc()`
+and private no-clear writers. Direct writers keep the clearing contract.
+Install custom Arrow root metadata only after `mizu_arrow_validate()`.
+
 - Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
   1. `None` -> NIL.
   2. Exact-type `str` within the inline budget -> STR1 (UTF-8 payload,
@@ -688,6 +697,8 @@ finalizer — short-circuits to the released-pool answer instead).
 
 ## Testing
 
+- Run pytest from the repository root so spawned workers can import
+  `tests.helpers`.
 - Task callables used in pool tests live in `tests/helpers.py`, not the
   test modules: pickle sends them by reference, so spawned workers must
   import them. The root `conftest.py` puts the repo root on `sys.path`,

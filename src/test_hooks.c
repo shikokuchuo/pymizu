@@ -2,17 +2,21 @@
 
 #include "test_hooks.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 static const char *const sites[] = {
   "task-wrapper", "result-tuple", "frame-cols", "short-rewrite",
   "codec-walk-decline", "codec-short-fill", "channel-abandon", "pool-abandon",
-  "stage-bytes-spill", "stage-alignment"
+  "stage-bytes-spill", "stage-alignment", "pv-stage-gate",
+  "pv-unregister-defer", "pv-last-hit-destroy", "pv-match-cols",
+  "pv-hits-release"
 };
 extern int mizu_stage_bytes_test_fail;
 static int armed = -1;
 static unsigned hits[sizeof(sites) / sizeof(sites[0])];
 static int codec_fill_active;
+static atomic_int pv_gate;
 static int observe_r_attrs;
 static PyObject *observed_r_attrs;
 
@@ -105,6 +109,23 @@ void pymizu_test_stage_bytes_done(int failed) {
   if (armed != id) return;
   armed = -1;
   if (failed) hits[id]++;
+}
+
+void pymizu_test_pv_gate(void) {
+  const int id = site_id_c("pv-stage-gate");
+  if (armed != id) return;
+  armed = -1;
+  hits[id]++;
+  atomic_store_explicit(&pv_gate, 1, memory_order_release);
+  PyThreadState *save = PyEval_SaveThread();
+  while (atomic_load_explicit(&pv_gate, memory_order_acquire)) {}
+  PyEval_RestoreThread(save);
+}
+
+PyObject *pymizu_test_pv_release(PyObject *Py_UNUSED(module),
+                                 PyObject *Py_UNUSED(arg)) {
+  atomic_store_explicit(&pv_gate, 0, memory_order_release);
+  Py_RETURN_NONE;
 }
 
 void pymizu_test_r_attrs_arm(void) {
