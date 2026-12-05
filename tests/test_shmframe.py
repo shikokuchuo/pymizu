@@ -96,6 +96,23 @@ def test_mizl_frame_fixed_width():
     h.destroy()
 
 
+def test_mizl_frame_recycles_region_with_garbage_header():
+    h, p = foreign_pair(caps=CAPS_R)
+    garbage = "x" * 400000
+    values = np.arange(40000, dtype=np.float64)
+    try:
+        h.send(garbage)
+        assert p.recv(5) == garbage
+        h.send(pa.table({"x": values}))
+        f = p.recv(10)
+        d = f.to_dict()
+        assert np.array_equal(d["x"], values)
+        assert d["x"].base.flags == 0
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_mizl_foreign_frame_from_arrow_matches_table():
     n = 20000
     tbl = pa.table(
@@ -793,6 +810,37 @@ def test_provenance_remote_leaf_two_exports():
     h1b.destroy()
     p1.destroy()
     h1.destroy()
+
+
+def test_provenance_validation_failure_releases_export():
+    n = 20000
+    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R33)
+    try:
+        h1.send(big_table(with_nulls=False).select(["i", "x"]))
+        f = p1.recv(10)
+        src = f.to_dict()["i"].base
+        rc0 = src.refcount
+        exported = pa.table(f)
+        assert src.refcount == rc0 + 1
+        outgoing = exported.append_column(
+            "u",
+            pa.array(
+                [None if k % 5 == 0 else k % 256 for k in range(n)],
+                type=pa.uint8(),
+            ),
+        )
+        with pytest.raises(pymizu.DeclinedError, match="uint8"):
+            h2.send(outgoing)
+        del outgoing, exported
+        gc.collect()
+        # A leaked provenance hit would defer the export's loan release.
+        assert src.refcount == rc0
+    finally:
+        p2.destroy()
+        h2.destroy()
+        p1.destroy()
+        h1.destroy()
 
 
 def test_provenance_remote_leaf_all_remote_with_nulls():

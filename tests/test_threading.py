@@ -62,6 +62,13 @@ class _SlowStage:
         return (int, (1,))
 
 
+class _FailingStage(_SlowStage):
+    def __reduce__(self):
+        self.entered.set()
+        self.release.wait(5)
+        raise RuntimeError("stage failed")
+
+
 def test_channel_concurrent_sends_raise():
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     p, _ = _pymizu._channel_attach(h.token)
@@ -76,6 +83,29 @@ def test_channel_concurrent_sends_raise():
         assert not sender.is_alive()
         assert p.recv(timeout=5) == 1  # the slow send landed intact
     finally:
+        h.destroy()
+        p.destroy()
+
+
+def test_channel_destroy_while_stage_error_in_flight():
+    h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
+    p, _ = _pymizu._channel_attach(h.token)
+    stage = _FailingStage()
+    sender, outcome = parked_thread(lambda: h.send(stage))
+    try:
+        assert stage.entered.wait(5)
+        h.destroy()
+        stage.release.set()
+        sender.join(timeout=5)
+        assert not sender.is_alive()
+        assert isinstance(outcome[0], RuntimeError)
+        assert str(outcome[0]) == "stage failed"
+        with pytest.raises(ValueError, match="channel handle is closed"):
+            h.send(1)
+        assert p.recv(timeout=5) is pymizu.CLOSED
+    finally:
+        stage.release.set()
+        sender.join(timeout=5)
         h.destroy()
         p.destroy()
 
@@ -137,6 +167,26 @@ def test_pool_stop_while_submit_in_flight_raises():
         parked.join(timeout=5)
     assert not parked.is_alive()
     assert blocked == ["closed"]
+
+
+def test_pool_destroy_while_stage_error_in_flight():
+    pool = _pymizu._pool_new(1, 1, 2, 8, 64, 512)
+    stage = _FailingStage()
+    sender, outcome = parked_thread(lambda: pool.submit(stage))
+    try:
+        assert stage.entered.wait(5)
+        pool.destroy()
+        stage.release.set()
+        sender.join(timeout=5)
+        assert not sender.is_alive()
+        assert isinstance(outcome[0], RuntimeError)
+        assert str(outcome[0]) == "stage failed"
+        with pytest.raises(ValueError, match="pool handle is closed"):
+            pool.submit(None)
+    finally:
+        stage.release.set()
+        sender.join(timeout=5)
+        pool.destroy()
 
 
 def test_pool_concurrent_submit_collect_stays_loud_and_exact():
