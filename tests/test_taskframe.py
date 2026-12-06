@@ -25,6 +25,8 @@ from tests.helpers import (
     frames_report,
     is_readonly,
     make_frame,
+    past_floor,
+    raw_pool,
     slow,
     square,
     sum_dict,
@@ -108,7 +110,7 @@ def test_fn_resolve_picks_up_rebind(monkeypatch):
     # resolution is fresh per task off the worker's imported modules: a
     # mid-process rebind is picked up on the next submission
     fn = helpers.identity
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         loop = threading.Thread(
@@ -144,7 +146,7 @@ def test_fn_resolve_miss_then_success(monkeypatch):
     late.__module__ = "dynmod_phase3"
     late.__qualname__ = "late"
     mod.late = late
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         loop = threading.Thread(
@@ -182,7 +184,7 @@ def test_bytes_and_memoryview_args(pool):
 def test_numpy_arg_zero_copy_view(pool):
     # past the zero-copy floor a buffer argument crosses as a read-only
     # view over shared pages (BUFREF), not a writable copy
-    a = np.arange(1000000, dtype=np.float64)
+    a = np.arange(past_floor(np.float64), dtype=np.float64)
     assert pool.submit(array_sum, a).collect(timeout=10) == a.sum()
     assert pool.submit(is_readonly, a).collect(timeout=10) is True
     # and again: the region recycled back to the free list
@@ -197,7 +199,7 @@ def test_small_numpy_arg_is_a_writable_copy(pool):
 
 def test_numpy_arg_recycles_region_with_garbage_header(pool):
     assert pool.submit(len, {"x" * 400000}).collect(timeout=5) == 1
-    a = np.arange(40000, dtype=np.float64)
+    a = np.arange(past_floor(np.float64), dtype=np.float64)
     assert pool.submit(array_sum, a).collect(timeout=10) == a.sum()
 
 
@@ -209,10 +211,11 @@ def test_size_pass_view_carried_into_write(pool):
     # negotiation per leaf, so an exporter refusing a second export still
     # stages as buffer leaves: big by reference (a read-only view), small
     # a writable copy.
-    big = np.full(16000, 1.0)  # 125 KiB: past the zero-copy floor
+    big = np.full(past_floor(np.float64), 1.0)
+    assert big.nbytes > _pymizu.MIZU_ZC_FLOOR
     flaky = BufferFailAfterFirst(np.full(10, 2.0))
     out = pool.submit(two_buffers, big, flaky).collect(timeout=15)
-    assert out == (True, False, 16000.0, 20.0)
+    assert out == (True, False, float(len(big)), 20.0)
     assert flaky.calls == 1
 
 
@@ -222,10 +225,11 @@ def test_container_with_buffer_leaves(pool):
 
 
 def test_many_buffer_leaves(pool):
-    # six buffer leaves: past the stack-seeded view array (4), the frame
-    # plan grows to the heap — values stay exact
-    xs = [np.full(4, float(i)) for i in range(1, 7)]
-    assert pool.submit(sum_list, xs).collect(timeout=5) == 84.0
+    # past the stack-seeded view array, the frame plan grows to the heap
+    n = _pymizu.PYMIZU_TF_VIEWS_SEED + 2
+    xs = [np.full(4, float(i)) for i in range(1, n + 1)]
+    expected = 4 * sum(range(1, n + 1))
+    assert pool.submit(sum_list, xs).collect(timeout=5) == expected
 
 
 def test_dict_arg_non_str_key_pickles(pool):
@@ -247,6 +251,7 @@ def test_vanished_bufref_region_does_not_wedge_pool(pool):
     # a submitter stages a BUFREF task and dies before the worker resolves
     # the region: the failed resolve publishes DIED to a slot nobody
     # collects, and the worker's drain continues
+    n = past_floor(np.float64)
     child = subprocess.Popen(
         [
             sys.executable,
@@ -255,7 +260,7 @@ def test_vanished_bufref_region_does_not_wedge_pool(pool):
             "import numpy as np\n"
             "from tests.helpers import array_sum\n"
             "p = pymizu.Pool.attach(sys.argv[1])\n"
-            "p.submit(array_sum, np.arange(1000000, dtype=np.float64))\n"
+            f"p.submit(array_sum, np.arange({n}, dtype=np.float64))\n"
             "os._exit(0)\n",
             pool.token,
         ],
@@ -269,9 +274,14 @@ def test_vanished_bufref_region_does_not_wedge_pool(pool):
 # The FRAMEREF leaf: a Frame argument past the zero-copy floor --------------
 
 
-def big_frame(n=20000, with_nulls=True):
-    """A Frame past the 32 KiB zero-copy floor: int32 / float64 / string
-    columns, every tenth value null."""
+def big_frame(n=None, with_nulls=True):
+    """A Frame past the zero-copy floor by default: int32 / float64 /
+    string columns, every tenth value null."""
+    if n is None:
+        n = max(
+            20000, 4 * _pymizu.MIZU_ZC_FLOOR // np.dtype(np.int32).itemsize
+        )
+        assert n * np.dtype(np.int32).itemsize > _pymizu.MIZU_ZC_FLOOR
 
     def maybe(vals, k):
         return None if with_nulls and k % 10 == 0 else vals
@@ -289,6 +299,7 @@ def big_frame(n=20000, with_nulls=True):
 
 def dict_frame(n=24000):
     """A Frame with a factor (dict) column, past the zero-copy floor."""
+    assert n * np.dtype(np.int32).itemsize > _pymizu.MIZU_ZC_FLOOR
     codes = [None if k % 10 == 0 else k % 2 for k in range(n)]
     return _frame_rebuild(["d"], [("d", codes, ["x", "y"])], None)
 
@@ -364,16 +375,16 @@ def test_large_string_frame_arg(pool):
 def test_two_buffer_leaves_one_region_budget(pool):
     # a second region-sized buffer leaf inside a flat container declines:
     # the whole task tuple pickles, values exact on the copies
-    a = np.arange(20000, dtype=np.float64)
-    b = np.arange(20000, dtype=np.float64) * 2
+    a = np.arange(past_floor(np.float64), dtype=np.float64)
+    b = np.arange(past_floor(np.float64), dtype=np.float64) * 2
     out = pool.submit(sum_pair, [a, b]).collect(timeout=10)
     assert out == float(a.sum() + b.sum())
 
 
 def test_two_buffer_leaves_dict_one_region_budget(pool):
     # the dict container arm of the same size-pass decline
-    a = np.arange(20000, dtype=np.float64)
-    b = np.arange(20000, dtype=np.float64) * 2
+    a = np.arange(past_floor(np.float64), dtype=np.float64)
+    b = np.arange(past_floor(np.float64), dtype=np.float64) * 2
     out = pool.submit(sum_dict, {"a": a, "b": b}).collect(timeout=10)
     assert out == float(a.sum() + b.sum())
 
@@ -382,11 +393,11 @@ def test_container_leaf_buffer_decline_pickles(pool):
     # a container element whose buffer export fails at the size pass:
     # the whole task tuple pickles, values exact (buffer declines are
     # size-pass only — the write pass consumes the open views)
-    a = np.full(16000, 1.0)
+    a = np.full(past_floor(np.float64), 1.0)
     refusing = BufferFailAfterFirst(np.full(10, 2.0), fail_after=0)
     out = pool.submit(sum_pair_flaky, [a, refusing]).collect(timeout=10)
-    assert out == 16020.0
-    a = np.arange(1000000, dtype=np.float64)
+    assert out == len(a) + 20.0
+    a = np.arange(past_floor(np.float64), dtype=np.float64)
     (backing, head), writable, total = pool.submit(
         frame_and_buffer, big_frame(), a
     ).collect(timeout=10)
@@ -400,7 +411,7 @@ def test_frame_arg_from_arrow_adopted(pool):
     # export pins its columns through the MIZL write, so the worker's frame
     # is exact even after the producer table is gone
     pa = pytest.importorskip("pyarrow")
-    n = 20000
+    n = past_floor(np.int32)
     tbl = pa.table(
         {
             "i": pa.array(
@@ -425,7 +436,7 @@ def test_frame_arg_from_arrow_adopted(pool):
 def test_frame_arg_complex_column_pickles(pool):
     # a complex column has no Arrow export: the FRAMEREF write declines
     # and the whole task tuple pickles — a copy-backed Frame, values exact
-    n = 4096  # past the floor at the size gate (64 KiB of complex128)
+    n = past_floor(np.complex128)
     f = _frame_rebuild(
         ["z", "i"],
         [("Z", [complex(k, -k) for k in range(n)]), ("i", list(range(n)))],
@@ -452,14 +463,15 @@ def test_region_frame_args_cross_by_name(pool):
     # a region-backed Frame (a collected result) crosses by its region's
     # name: no staging checkout, so two of them — and a big buffer beside
     # them, which takes the one checkout — all arrive zero-copy
-    f = pool.submit(make_frame, 20000).collect(timeout=10)
-    g = pool.submit(make_frame, 20000).collect(timeout=10)
+    frame_n = past_floor(np.int32)
+    f = pool.submit(make_frame, frame_n).collect(timeout=10)
+    g = pool.submit(make_frame, frame_n).collect(timeout=10)
     assert type(f.to_dict()["i"].base).__name__ == "_ShmView"
     r1, r2 = pool.submit(frames_report, f, g).collect(timeout=10)
     for backing, head in (r1, r2):
         assert backing == {"i": "_ShmView", "x": "_ShmView"}
         assert head == {"i": [0, 1, 2], "x": [0.0, 0.5, 1.0]}
-    a = np.arange(100_000, dtype=np.float64)
+    a = np.arange(past_floor(np.float64), dtype=np.float64)
     report, readonly, total = pool.submit(frame_and_buffer, f, a).collect(
         timeout=10
     )
@@ -481,7 +493,7 @@ def test_region_frame_arg_outlives_the_submitters_frame():
     # release the region under the name in flight
     p = pymizu.Pool.create(1)
     try:
-        f = p.submit(make_frame, 20000).collect(timeout=10)
+        f = p.submit(make_frame, past_floor(np.int32)).collect(timeout=10)
         busy_task = p.submit(slow, 0)
         t = p.submit(frames_report, f)
         del f
@@ -500,6 +512,7 @@ def test_vanished_frameref_region_does_not_wedge_pool(pool):
     # a submitter stages a FRAMEREF task and dies before the worker
     # resolves the region: the failed resolve publishes DIED to a slot
     # nobody collects, and the worker's drain continues
+    n = past_floor(np.int32)
     child = subprocess.Popen(
         [
             sys.executable,
@@ -508,7 +521,7 @@ def test_vanished_frameref_region_does_not_wedge_pool(pool):
             "from pymizu import Pool\n"
             "from pymizu._pymizu import _frame_rebuild\n"
             "from tests.helpers import frames_report\n"
-            "f = _frame_rebuild(['i'], [('i', list(range(20000)))], None)\n"
+            f"f = _frame_rebuild(['i'], [('i', list(range({n})))], None)\n"
             "p = Pool.attach(sys.argv[1])\n"
             "p.submit(frames_report, f)\n"
             "os._exit(0)\n",
@@ -744,11 +757,12 @@ def test_codec_stream_containers():
         + b"i"
         + (2).to_bytes(8, "little")
     )
-    # the cap is inclusive: 64 elements ride, and the writer round-trips
-    assert _codec_stream([0] * 64) == (
+    # the cap is inclusive, and the writer round-trips
+    codec_cap = _pymizu.PYMIZU_CODEC_CAP
+    assert _codec_stream([0] * codec_cap) == (
         b"Pl"
-        + (64).to_bytes(4, "little")
-        + (b"i" + (0).to_bytes(8, "little")) * 64
+        + codec_cap.to_bytes(4, "little")
+        + (b"i" + (0).to_bytes(8, "little")) * codec_cap
     )
     assert _read_stream(_codec_stream([1, "a", 2.5, None, True])) == (
         [1, "a", 2.5, None, True]
@@ -761,20 +775,24 @@ def test_codec_stream_declines():
     # a value outside the subset declines: the send path pickles
     assert _codec_stream(2**63) is None  # an int past int64
     assert _codec_stream("\ud800") is None  # a lone surrogate
-    assert _codec_stream([0] * 65) is None  # past the 64-element cap
-    assert _codec_stream({i: i for i in range(65)}) is None
+    assert _codec_stream([0] * (_pymizu.PYMIZU_CODEC_CAP + 1)) is None
+    assert (
+        _codec_stream({i: i for i in range(_pymizu.PYMIZU_CODEC_CAP + 1)})
+        is None
+    )
     assert _codec_stream({1}) is None  # a set has no codec row
     assert _codec_stream(object()) is None
     assert _codec_stream(bytearray(1)) is None  # not an exact codec type
     x = []
     assert _codec_stream([x, x]) is None  # an aliased container
-    assert _codec_stream([[i] for i in range(40)] * 2) is None
+    alias_n = 2 * _pymizu.PYMIZU_CODEC_SEEN_INLINE + 8
+    assert _codec_stream([[i] for i in range(alias_n)] * 2) is None
     t = (1, "a", None)
     assert _codec_stream([t, t]) == _codec_stream([(1, "a", None)] * 2)
-    assert _codec_stream([[[i] for i in range(40)]]) is not None
+    assert _codec_stream([[[i] for i in range(alias_n)]]) is not None
     # the depth bound: the writer's deepest stream is the reader's deepest
     deep = []
-    for _ in range(499):
+    for _ in range(_pymizu.PYMIZU_CODEC_MAXDEPTH - 1):
         deep = [deep]
     assert _read_stream(_codec_stream(deep)) == deep
     assert _codec_stream([deep]) is None
@@ -860,9 +878,9 @@ def test_read_stream_task_frame_bad_leaves():
 
 # -- the map-result codec (tag 'm') -------------------------------------------
 
-_REAL = 14
-_CPLX = 15
-_INT64 = 32
+_REAL = _pymizu.MIZU_TYPE_REAL
+_CPLX = _pymizu.MIZU_TYPE_CPLX
+_INT64 = _pymizu.MIZU_TYPE_INT64
 
 
 def _leaf(type_, np_, shape, m, body):
@@ -978,7 +996,10 @@ def test_read_stream_map_result_corrupt():
     with pytest.raises(pymizu.MizuError, match="corrupt"):
         _read_stream(b"Pm\x00" + bad)
     # a wire type with no element size (STR)
-    bad = _leaf(16, 0, 0, 1, (1).to_bytes(8, "little")) + b"12345678"
+    bad = (
+        _leaf(_pymizu.MIZU_TYPE_STR, 0, 0, 1, (1).to_bytes(8, "little"))
+        + b"12345678"
+    )
     with pytest.raises(pymizu.MizuError, match="corrupt"):
         _read_stream(b"Pm\x00" + bad)
     # a truncated hist

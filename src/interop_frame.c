@@ -1005,7 +1005,8 @@ PyObject *Frame_arrow_c_stream(MizuFrame *self, PyObject *args,
   st->get_last_error = fx_get_last_error;
   st->release = fx_stream_release;
   st->private_data = ex;
-  if (ex->acq != NULL)
+  /* a nested Frame's acquisition is the outer tree, not a frame region */
+  if (ex->acq != NULL && self->loan_root)
     pymizu_shmframe_pv_register(ex->acq, ncols, fc->cname_ptrs, ex->cv.col_s,
                                 ex->cv.col_a, ex);
   PyObject *cap = PyCapsule_New(st, "arrow_array_stream", fx_capsule_free);

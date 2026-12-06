@@ -5,7 +5,7 @@ from functools import partial
 
 import numpy as np
 import pytest
-from tests.helpers import batch_result, chan_pair, echo
+from tests.helpers import batch_result, chan_pair, echo, raw_pool
 
 import pymizu
 from pymizu import _pymizu
@@ -26,7 +26,7 @@ def check_canaries(fill, *args):
 
 @pytest.mark.parametrize("fn", [pow, partial(pow, 2)])
 def test_task_frame_fill_capacity_canaries(fn):
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         frame = _pymizu._task_frame(fn, (2, "canary", b"x"), {"flag": True})
         check_canaries(_pymizu._test_task_frame_fill, h, frame)
@@ -77,7 +77,7 @@ def test_mapres_later_pickle_cannot_overwrite_an_earlier_batch():
     "payload", [b"x", b"x" * 2000], ids=["inline", "spill"]
 )
 def test_task_underwrite_is_unpublished_and_next_submit_succeeds(payload):
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         frame = _pymizu._task_frame(abs, (payload,), {})
         before = _pymizu._test_fail_hits("short-rewrite")
@@ -97,7 +97,7 @@ def test_task_underwrite_is_unpublished_and_next_submit_succeeds(payload):
 
 @pytest.mark.parametrize("n", [2, 2000], ids=["inline", "spill"])
 def test_mapres_underwrite_fails_result_and_next_task_succeeds(n):
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     worker = _pymizu._pool_worker_join(h.token, 0)
     pool = pymizu.Pool._wrap(h)
     loop = None
@@ -143,7 +143,7 @@ def test_reference_underwrite_is_unpublished_and_next_submit_succeeds(kind):
             ch.destroy()
     args = (value, "p" * 100_000) if kind == "spilled-named" else (value,)
     frame = _pymizu._task_frame(echo, args, {})
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         before = _pymizu._test_fail_hits("short-rewrite")
         _pymizu._test_fail("short-rewrite")
@@ -161,7 +161,7 @@ def test_reference_underwrite_is_unpublished_and_next_submit_succeeds(kind):
 
 
 def test_inline_bufref_publishes_only_bytes_written():
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         worker = _pymizu._pool_worker_join(h.token, 0)
         loop = threading.Thread(

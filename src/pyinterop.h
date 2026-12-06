@@ -442,8 +442,8 @@ int pymizu_ix_stage_arrow(PyObject *obj, mizu_slot_hdr *hdr,
 
 /* The foreign exact-Frame branch: the cached Arrow export feeds the core
    frame writer (region past the zero-copy floor, the 'I' frame form below
-   it). 0 staged, 1 error, -1 use the binding's by-value frame emitter (a
-   complex column or custom root metadata on a copy-tier send). */
+   it, custom root metadata included). 0 staged, 1 error, -1 use the
+   binding's by-value frame emitter (a complex column). */
 int pymizu_frame_stage_foreign(PyObject *obj, mizu_slot_hdr *hdr,
                                uint8_t *payload, uint32_t inline_max,
                                mizu_handle *h, uint32_t peer_lang,

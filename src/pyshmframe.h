@@ -8,6 +8,8 @@
 
 #include "pyinterop.h"
 
+#define PYMIZU_PV_MAX 256
+
 // The pulled-batch stream state (interop.c's driver fills) --------------------
 
 /* The held batches of a producer stream (single-consumption: pulled once,

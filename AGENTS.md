@@ -188,7 +188,9 @@ FFI half of `mizu_ext.h` — TUs inline their own copies from the header) —
 nothing references either's symbols — into `src/vendor/libmizu/`,
 with a VENDOR shasum record and a self-grep gate for stray sora/mori
 remnants. The manifest covers every copied source, header, and interop
-fixture. `tools/verify_vendor.py` verifies it without regenerating, resolves
+fixture: `cases.txt`, `corpus.txt`, `layout.txt`, `policy-parity.txt`, and
+`attribute-shapes.txt`. `tools/verify_vendor.py` verifies it without
+regenerating, resolves
 paths from its recorded repository base regardless of CWD, and rejects
 modified, missing, and unrecorded generated files. A dirty local re-vendor
 requires explicit opt-in and records a content-sensitive `-dirty-<digest>`
@@ -254,8 +256,8 @@ Install custom Arrow root metadata only after `mizu_arrow_validate()`.
   5. Foreign handles (an R peer), the pinned order ahead of the codec
      and pickle: an exact `Frame` through its cached stage export into
      the core frame writer (a region past the zc floor, the core's 'I'
-     frame form below it; a complex column or custom root metadata on a
-     copy-tier send keeps the binding's by-value frame emitter), then the
+     frame form below it, custom root metadata included; a complex column
+     keeps the binding's by-value frame emitter), then the
      Arrow front-end (`__arrow_c_array__` first, a struct pair crossing as
      a one-batch frame, then `__arrow_c_stream__` for stream-only
      producers), then the layout tiers past the zc floor
@@ -471,6 +473,16 @@ Install custom Arrow root metadata only after `mizu_arrow_validate()`.
   full name; the C verbs and child/worker argv stay strict
   (`^[0-9a-f]+_[0-9a-f]+$`); children prepend their compiled-in
   `/mizu_` prefix.
+- Private constants: `_pymizu` exposes the canonical `MIZU_*` and
+  `PYMIZU_*` integer constants (plus `MIZU_MORSEL_T_TARGET`) used by the
+  binding's tests and import-time production caches; `_pymizu.pyi` carries
+  the same complete set. They stay private — no top-level re-exports or
+  alias spellings. `tests/test_constants.py` pins every value independently,
+  while literal wire and corpus expectations stay hand-authored rather than
+  being computed from those constants. The vendored `layout.txt`,
+  `policy-parity.txt`, and `attribute-shapes.txt` fixtures drive the
+  standalone layout, scheduling-policy, and attribute-read-gate conformance
+  tests without R or a sibling checkout.
 - GIL policy (per handle kind): submitter handles release the GIL around
   every park/wait and reacquire it in the `check` hook for
   `PyErr_CheckSignals()`; worker (exec-capable) handles hold the GIL
@@ -708,6 +720,11 @@ Install custom Arrow root metadata only after `mizu_arrow_validate()`.
   import them. The root `conftest.py` puts the repo root on `sys.path`,
   making `tests.helpers` importable to the test process and the workers
   (whose `sys.path[0]` is the repo root).
+- `tests/ix_notation.py` loads the vendored corpus and the hand-authored
+  `attribute-shapes.txt` verdict table. `tests/test_interop.py` consumes every
+  attribute table ID exactly once through `_read_stream`: accepted rows match
+  the independently parsed notation home, rejected rows raise `MizuError`,
+  and intentional mizu/pymizu verdict asymmetries stay fixture-driven.
 - A worker's outcome that no spawned worker can produce on cue runs on an
   in-process worker instead: `_pool_worker_join(token, slot)` on a
   `_pool_new` pool, `run()` + `leave()` in a daemon thread (the `leave()`

@@ -5704,9 +5704,8 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
   struct pv_entry const **hits = NULL;
   if (x->r_attrs != NULL ||
       (x->row_names != NULL && x->row_names != Py_None)) {
-    /* an exact Frame's custom root metadata rides the region too. The
-       core's inline writer has no root-blob override, so a copy-tier send
-       returns -1 for the binding's original frame emitter. */
+    /* an exact Frame's custom root metadata rides the region and inline
+       writers through the core's root-blob override. */
     if ((names = ixs_names_collect(x)) == NULL) goto done;
     bn = mizu_py_blob_frame(NULL, 0, names, x->ncols, x->hold.rows,
                             x->row_names, x->r_attrs, x->caps);
@@ -5776,13 +5775,10 @@ static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
         goto done;
       }
     }
-    if (blob != NULL) {
-      rc = -1;
-      goto done;
-    }
     /* the by-value 'I' form: one core write straight off the Arrow
        buffers (dst NULL sizes), inline within the budget, else into the
-       reservation — no scratch copy */
+       reservation — no scratch copy. The region stores the complete root
+       blob; the inline writer splices its dict after the frame's header. */
     const size_t n = mizu_arrow_write_ix(ar, NULL, 0, &x->warn);
     if (n == 0 || n == SIZE_MAX) {
       PyErr_SetString(MizuError, "pymizu: Arrow interchange write mismatch");

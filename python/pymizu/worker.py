@@ -14,7 +14,7 @@ import traceback
 import pymizu
 from pymizu import _TOKEN_RE, _pymizu
 
-_EXIT_RETIRED = 2
+_EXIT_RETIRED = _pymizu.MIZU_EXIT_RETIRED
 
 
 def main() -> int:

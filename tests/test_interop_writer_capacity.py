@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from tests.helpers import foreign_pair
+from tests.helpers import foreign_pair, raw_pool
 
 import pymizu
 from pymizu import _pymizu
@@ -195,7 +195,7 @@ def test_frame_root_blob_underwrite_is_unpublished_and_next_send_succeeds():
 
 
 def test_runner_underwrite_is_unpublished_and_next_submit_succeeds():
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     worker = None
     try:
         worker = _pymizu._pool_worker_join(h.token, 0)

@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-PIN="3cc32868f773ca064eb9b44cd397961dd7fbdab7"  # libmizu: Add ABI manifest and named wire constants (#24)
+PIN="751b32ed6b31d5c5077ddd7f7be444ebc20f4b73"  # libmizu: Add shared fixtures and inline Arrow root metadata (#25)
 REF="${1:-$PIN}"
 REPO="${LIBMIZU_REPO:-https://github.com/shikokuchuo/libmizu}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -81,13 +81,16 @@ for f in "$src_root"/src/*.c; do
   cp "$f" "$DEST/"
 done
 
-# The golden interop corpus rides the same pin as the core: a spec change
-# and its fixtures arrive in one re-vendor.
+# The interop corpus and hand-authored layout/policy/attribute fixtures ride
+# the same pin as the core: a spec change and its fixtures arrive together.
 FIXDEST="$ROOT/tests/interop-corpus"
 mkdir -p "$FIXDEST"
 find "$FIXDEST" -type f -delete
 cp "$src_root/tests/interop/cases.txt" "$FIXDEST/cases.txt"
 cp "$src_root/tests/interop/corpus.txt" "$FIXDEST/corpus.txt"
+cp "$src_root/tests/interop/attribute-shapes.txt" "$FIXDEST/attribute-shapes.txt"
+cp "$src_root/tests/interop/layout.txt" "$FIXDEST/layout.txt"
+cp "$src_root/tests/interop/policy-parity.txt" "$FIXDEST/policy-parity.txt"
 
 # The gate: the core is language-agnostic — no binding-side remnants.
 if grep -rnE 'sora|SORA|mori_|MORI_|MORH|MORS[^E]|MORL|rei_|REI_|\brei\b|0x524549' "$DEST"; then
@@ -103,7 +106,9 @@ fi
 
 digests="$(cd "$ROOT" && "${sha256[@]}" \
   src/vendor/libmizu/*.c src/vendor/libmizu/*.h \
-  tests/interop-corpus/cases.txt tests/interop-corpus/corpus.txt)"
+  tests/interop-corpus/cases.txt tests/interop-corpus/corpus.txt \
+  tests/interop-corpus/attribute-shapes.txt \
+  tests/interop-corpus/layout.txt tests/interop-corpus/policy-parity.txt)"
 if [ "$dirty" = 1 ]; then
   content_digest="$(printf '%s\n' "$digests" | "${sha256[@]}" | awk '{print $1}')"
   commit="$commit-dirty-$content_digest"

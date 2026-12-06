@@ -16,7 +16,6 @@
 #include "test_hooks.h"
 #endif
 
-#define PYMIZU_PV_MAX 256
 #define PV_NBUFS 4
 
 typedef struct {

@@ -7,12 +7,13 @@
 
 import numpy as np
 import pytest
-from helpers import foreign_pair
+from helpers import CAPS_R_TASKREF, foreign_pair
 
 import pymizu
 from pymizu import _pymizu
 
-LABELED = 1 << 7
+LABELED = _pymizu.MIZU_CAP_LABELED
+STRIDED_LAYOUT_CAPS = CAPS_R_TASKREF
 
 
 def _dimarray(a):
@@ -104,7 +105,7 @@ def test_strided_leaf_tier_parity():
     # a big one (the MIZL layout tier — the peer's caps mask has it engage)
     # reads back identical values
     leaf = np.arange(12, dtype=np.int32).reshape(3, 4)[:, ::-1]
-    h, p = foreign_pair(caps=31)
+    h, p = foreign_pair(caps=STRIDED_LAYOUT_CAPS)
     try:
         assert h.send({"k": leaf, "pad": 0}) is None
         small = p.recv(10)

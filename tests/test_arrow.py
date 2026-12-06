@@ -18,6 +18,7 @@ from tests.helpers import (
     na_int,
     na_int64,
     pair_up,
+    past_floor,
     ret_arrow_nulls,
     ret_int64_array,
     scalar_cplx,
@@ -29,6 +30,12 @@ import pymizu
 
 np = pytest.importorskip("numpy", reason="numpy not installed")
 pa = pytest.importorskip("pyarrow", reason="pyarrow not installed")
+
+CAPS_U64_LESS = pymizu._pymizu.MIZU_PY_CAPS & ~(
+    pymizu._pymizu.MIZU_CAP_MIZL_U64V
+    | pymizu._pymizu.MIZU_CAP_LABELED
+    | pymizu._pymizu.MIZU_CAP_ORDERED
+)
 
 ECHO_PEER = """
 import pymizu
@@ -492,7 +499,7 @@ def test_record_batch_foreign():
 
 
 def test_record_batch_foreign_region():
-    h, p = foreign_pair(caps=63)
+    h, p = foreign_pair(caps=CAPS_U64_LESS)
     try:
         values = np.arange(100_000, dtype=np.int32)
         batch = pa.record_batch([pa.array(values)], names=["x"])
@@ -796,7 +803,7 @@ def test_mid_size_frame_spills_by_value():
             "y": pa.array([k * 0.5 for k in range(n)]),
         }
     )
-    for caps in (0, 63):
+    for caps in (0, CAPS_U64_LESS):
         h, p = foreign_pair(caps=caps)
         try:
             assert h.send(t) is None
@@ -927,28 +934,45 @@ mizu::mizu_send(ch, if (isTRUE(ok)) "OK" else ok)
 
 
 def test_export_roundtrip(echo):
-    a = np.arange(100000, dtype=np.float64)  # past the zc floor: a view
+    n = past_floor(np.float64, pymizu._pymizu.MIZU_ZC_FLOOR_RAW)
+    a = np.arange(n, dtype=np.float64)
     assert echo.send(a) is None
     b = echo.recv(timeout=5)
     view = _exporter(b)
     assert view is not None
     arr = pa.array(view)  # pyarrow consumes the dunder
     assert arr.type == pa.float64()
-    assert len(arr) == 100000
+    assert len(arr) == n
     assert arr.null_count == 0
-    assert arr[0].as_py() == 0.0 and arr[-1].as_py() == 99999.0
+    assert arr[0].as_py() == 0.0 and arr[-1].as_py() == float(n - 1)
 
 
 def test_export_types(echo):
     # one Arrow representation per wire type
     cases = [
-        (np.arange(100000, dtype=np.float64), pa.float64()),
-        (np.arange(100000, dtype=np.int32), pa.int32()),
-        (bytes(range(256)) * 2000, pa.uint8()),  # past the channel raw floor
+        (
+            np.arange(
+                past_floor(np.float64, pymizu._pymizu.MIZU_ZC_FLOOR_RAW),
+                dtype=np.float64,
+            ),
+            pa.float64(),
+        ),
+        (
+            np.arange(
+                past_floor(np.int32, pymizu._pymizu.MIZU_ZC_FLOOR_RAW),
+                dtype=np.int32,
+            ),
+            pa.int32(),
+        ),
+        (
+            bytes(range(256)) * (pymizu._pymizu.MIZU_ZC_FLOOR_RAW // 256 + 1),
+            pa.uint8(),
+        ),  # past the channel raw floor
     ]
     for payload, ptype in cases:
         assert echo.send(payload) is None
         view = _exporter(echo.recv(timeout=5))
+        assert view is not None
         arr = pa.array(view)
         assert arr.type == ptype
         assert len(arr) * arr.type.bit_width // 8 == len(
@@ -1250,7 +1274,7 @@ def test_int64_frame_column_genuine_sentinel_warns_foreign():
     # the send-side int64 collision count (the masked walk's, genuine
     # int64 columns only): a valid INT64_MIN lane in a masked column
     # reads as NA_integer64_ in R — warned once, for the R peer
-    h, p = foreign_pair(caps=63)
+    h, p = foreign_pair(caps=CAPS_U64_LESS)
     t = pa.table({"l": pa.array([-(2**63), None] * 10000, type=pa.int64())})
     with pytest.warns(RuntimeWarning, match="NA_integer64_ in R"):
         assert h.send(t) is None
@@ -1261,7 +1285,7 @@ def test_int64_frame_column_genuine_sentinel_warns_foreign():
 def test_int64_frame_column_sentinel_warn_as_error():
     # warnings-as-error: the masked walk's int64 collision warning raises
     # out of the send (the conversion verdict declines the write)
-    h, p = foreign_pair(caps=63)
+    h, p = foreign_pair(caps=CAPS_U64_LESS)
     t = pa.table({"l": pa.array([-(2**63), None] * 10000, type=pa.int64())})
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -1448,6 +1472,7 @@ import sys
 sys.modules["numpy"] = None   # the import probe fails, the view stays bare
 import pymizu
 
+n = pymizu._pymizu.MIZU_ZC_FLOOR_RAW + 256
 ch = pymizu.Channel.create('''
 import pymizu
 while True:
@@ -1456,14 +1481,16 @@ while True:
         break
     ch.send(x)
 ''')
-ch.send(bytes(range(256)) * 2000)   # past the raw floor: a view crosses
+ch.send(
+    bytes(range(256)) * (pymizu._pymizu.MIZU_ZC_FLOOR_RAW // 256 + 1)
+)  # past the raw floor: a view crosses
 v = ch.recv(timeout=30)
 assert type(v).__name__ == "_ShmView", type(v)
 mv = memoryview(v)                  # buffer-compatible
-assert len(mv) == 512000 and mv[0] == 0 and mv[-1] == 255
+assert len(mv) == n and mv[0] == 0 and mv[-1] == 255
 import pyarrow as pa
 arr = pa.array(v)                   # the dunder is reachable without numpy
-assert arr.type == pa.uint8() and len(arr) == 512000
+assert arr.type == pa.uint8() and len(arr) == n
 ch.close()
 print("OK")
 """

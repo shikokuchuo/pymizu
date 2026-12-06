@@ -16,7 +16,12 @@ import warnings
 
 import pytest
 from tests import ix_notation as ixn
-from tests.helpers import BufferFailAfterFirst, foreign_pair
+from tests.helpers import (
+    FOREIGN_ARENA,
+    FOREIGN_SLOT,
+    BufferFailAfterFirst,
+    foreign_pair,
+)
 
 import pymizu
 from pymizu import _pymizu
@@ -27,6 +32,10 @@ pa = pytest.importorskip("pyarrow", reason="pyarrow not installed")
 CORPUS_DIR = pathlib.Path(__file__).parent / "interop-corpus"
 CASES = ixn.load_cases(CORPUS_DIR / "cases.txt")
 CORPUS = ixn.load_corpus(CORPUS_DIR / "corpus.txt")
+ATTRIBUTE_SHAPES = ixn.load_attribute_shapes(
+    CORPUS_DIR / "attribute-shapes.txt"
+)
+INLINE_MAX = FOREIGN_SLOT - _pymizu.MIZU_SLOT_HDR_SIZE
 
 WARN_ON_READ = {"i64v-na", "list-i64-na"}  # the sentinel-carrying reads
 SKIP_WRITE_DECLINE = {"wd-dup-names"}  # a Python dict dedupes by
@@ -138,6 +147,26 @@ def test_golden_corpus():
             assert _write(home) == CORPUS[cid], cid
         else:
             raise AssertionError(f"unknown kind {kind}")
+
+
+def test_attribute_shape_inventory():
+    case_ids = [case["id"] for case in CASES if case["id"].startswith("attr-")]
+    shape_ids = [row["id"] for row in ATTRIBUTE_SHAPES]
+    assert sorted(case_ids) == sorted(shape_ids)
+    assert set(shape_ids) <= set(CORPUS)
+
+
+@pytest.mark.parametrize("row", ATTRIBUTE_SHAPES, ids=lambda row: row["id"])
+def test_attribute_shape_read_gates(row):
+    cid = row["id"]
+    case = next(case for case in CASES if case["id"] == cid)
+    if row["pymizu"] == "reject":
+        with pytest.raises(pymizu.MizuError):
+            _read(CORPUS[cid])
+        return
+    got = _read(CORPUS[cid])
+    home = ixn.parse(case["value"].split(" => ", 1)[-1])
+    assert ixn.ix_same(got, home), cid
 
 
 def test_str_list_writes_strv():
@@ -283,20 +312,20 @@ def test_spilled_streams_roundtrip_on_each_carrier():
     # (_write_stream is the two-pass oracle); these rows pin each
     # carrier's delivery — inline (one walk), an arena chunk, an SHM_RAW
     # region, and the n == inline_max boundary staying INLINE
-    h, p = foreign_pair()  # slot_size 1024 (inline budget 1008), 64 KB arena
-    INLINE_MAX = 1024 - 16
+    h, p = foreign_pair()
+    assert h.info()["inline_max"] == INLINE_MAX
     boundary = "x" * (INLINE_MAX - len(_pymizu._write_stream("")))
     assert len(_pymizu._write_stream(boundary)) == INLINE_MAX
     cases = [
         ({"a": [1, "x", [True, None]], "b": {"z": 2.5}}, INLINE_MAX),
         (boundary, INLINE_MAX),
-        (_tree(60), 1 << 16),
+        (_tree(60), FOREIGN_ARENA),
         (_tree(1000), None),
     ]
     for x, band in cases:
         size = len(_pymizu._write_stream(x))
         if band is None:
-            assert size > (1 << 16)
+            assert size > FOREIGN_ARENA
         else:
             assert size <= band
         assert h.send(x) is None
@@ -311,8 +340,8 @@ def test_arena_pressure_forces_the_region_carrier():
     h, p = foreign_pair()
     x = {"vals": list(range(3000))}
     size = len(_pymizu._write_stream(x))
-    assert size < (1 << 16)
-    n = (1 << 16) // size + 4  # cumulatively past the arena
+    assert size < FOREIGN_ARENA
+    n = FOREIGN_ARENA // size + 4  # cumulatively past the arena
     for _ in range(n):
         assert h.send(x) is None
     for _ in range(n):
@@ -326,7 +355,7 @@ def test_decline_mid_write_leaves_the_slot_unwedged():
     # are scratch — nothing commits and the channel stages on
     h, p = foreign_pair()
     bad = [{"id": i} for i in range(100)] + [object()]
-    assert len(_pymizu._write_stream(bad[:-1])) > 1024 - 16
+    assert len(_pymizu._write_stream(bad[:-1])) > INLINE_MAX
     with pytest.raises(pymizu.DeclinedError) as ei:
         h.send(bad)
     assert ei.value.path == "x[100]"
@@ -345,7 +374,7 @@ def test_cvt_warning_raises_after_the_spilled_write():
     h, p = foreign_pair()
     a = (np.arange(4000, dtype=np.uint64) + 2**63)[::2]
     with pytest.warns(RuntimeWarning, match="beyond"):
-        assert len(_pymizu._write_stream(a)) > 1024 - 16
+        assert len(_pymizu._write_stream(a)) > INLINE_MAX
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with pytest.raises(RuntimeWarning, match="beyond"):
@@ -763,7 +792,9 @@ def test_polars_series_and_categorical():
     assert p.recv(5) == ["x", "yy", None]
     h.send(pl.Series("c", ["u", "v", "u"], dtype=pl.Categorical))
     assert p.recv(5) == ["u", "v", "u"]
-    with pytest.raises(pymizu.DeclinedError, match="pl.Categorical"):
+    with pytest.raises(
+        pymizu.DeclinedError, match="ordered factor capability"
+    ):
         h.send(pl.Series("e", ["a"], dtype=pl.Enum(["a", "b"])))
     p.destroy()
     h.destroy()
@@ -820,7 +851,10 @@ def test_region_frame_with_strings_resends():
     s = ["x" * 10] * 8000
     s[17] = None
     tbl = pa.table({"s": s, "v": np.arange(8000.0)})
-    h1, p1 = foreign_pair(7)  # MIZS | ATTRS | MIZL: the frame arrives
+    caps = (
+        _pymizu.MIZU_CAP_MIZS | _pymizu.MIZU_CAP_ATTRS | _pymizu.MIZU_CAP_MIZL
+    )
+    h1, p1 = foreign_pair(caps)  # the frame arrives
     h2, p2 = foreign_pair()  # region-backed; caps-0: the 'I' writer path
     try:
         assert h1.send(tbl) is None
@@ -896,11 +930,11 @@ def test_random_corrupt_streams():
 
 def test_depth_cap():
     x = None
-    for _ in range(64):
+    for _ in range(_pymizu.MIZU_IX_DEPTH_MAX):
         x = [x]
     assert _read(_pymizu._write_stream(x)) == x
     x = None
-    for _ in range(65):
+    for _ in range(_pymizu.MIZU_IX_DEPTH_MAX + 1):
         x = [x]
     with pytest.raises(pymizu.DeclinedError, match="depth cap"):
         _pymizu._write_stream(x)
@@ -952,9 +986,10 @@ def test_a_declined_write_pass_fails_the_send():
 def test_attr_shapes_decline_at_the_depth_cap():
     # the attr shapes count their cursor frames: a value the reader would
     # reject declines at the send instead. The dim shape is attr +
-    # dict, two frames (its intv is a leaf), so 62 enclosing lists land
-    # exactly on the cap and 63 cross it.
-    for depth in (61, 62):
+    # dict, two frames (its intv is a leaf), so cap - 2 enclosing lists land
+    # exactly on the cap and cap - 1 cross it.
+    depth_max = _pymizu.MIZU_IX_DEPTH_MAX
+    for depth in (depth_max - 3, depth_max - 2):
         x = np.zeros((2, 2))
         for _ in range(depth):
             x = [x]
@@ -965,7 +1000,7 @@ def test_attr_shapes_decline_at_the_depth_cap():
         assert isinstance(got, np.ndarray)
         assert np.array_equal(got, np.zeros((2, 2)))
     y = np.zeros((2, 2))
-    for _ in range(63):
+    for _ in range(depth_max - 1):
         y = [y]
     with pytest.raises(pymizu.DeclinedError, match="depth cap"):
         _pymizu._write_stream(y)
@@ -2028,7 +2063,7 @@ def test_overflow_dim_intv_body():
             got = p.recv(5)
             assert got.shape == (k, 2)
             assert (got == a).all()
-        assert sizes[1] <= 1008 < sizes[2]
+        assert sizes[1] <= INLINE_MAX < sizes[2]
     finally:
         p.destroy()
         h.destroy()

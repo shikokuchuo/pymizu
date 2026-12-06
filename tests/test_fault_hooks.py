@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 import pytest
-from tests.helpers import chan_pair, foreign_pair
+from tests.helpers import chan_pair, foreign_pair, raw_pool
 
 import pymizu
 from pymizu import _pymizu
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def new_pool():
-    return _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    return raw_pool()
 
 
 @pytest.mark.parametrize("site", ["task-wrapper", "result-tuple"])
@@ -307,7 +307,7 @@ def test_provenance_unregister_during_remote_write_defers_teardown():
         assert got.to_dict()["t"] == other
         assert got.to_dict()["i"][1:4].tolist() == [2, 4, 6]
         assert src.refcount == rc0 + 1
-        assert src.flags & 1 == 1
+        assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD
         del got
         gc.collect()
         assert src.refcount == rc0

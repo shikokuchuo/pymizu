@@ -12,13 +12,16 @@ import struct
 import warnings
 
 import pytest
-from tests.helpers import RawArrowStream
+from tests.helpers import CAPS_R, CAPS_R_TASKREF, RawArrowStream
 
 import pymizu
 from pymizu import _pymizu
 
 pa = pytest.importorskip("pyarrow", reason="pyarrow not installed")
 np = pytest.importorskip("numpy", reason="numpy not installed")
+
+CAPS_TSNLESS = CAPS_R_TASKREF
+CAPS_U64_LESS = CAPS_TSNLESS | _pymizu.MIZU_CAP_MIZL_TSN
 
 
 def same_pair():
@@ -29,9 +32,14 @@ def same_pair():
     return h, p
 
 
-def big_table(n=20000):
-    """One column per adopted kind, every tenth value null, past the 32 KiB
-    zero-copy floor."""
+def big_table(n=None):
+    """One column per adopted kind, every tenth value null, past the
+    zero-copy floor by default."""
+    if n is None:
+        n = max(
+            20000, 4 * _pymizu.MIZU_ZC_FLOOR // np.dtype(np.float64).itemsize
+        )
+        assert n * np.dtype(np.float64).itemsize > _pymizu.MIZU_ZC_FLOOR
 
     def maybe(vals, k):
         return None if k % 10 == 0 else vals
@@ -199,9 +207,7 @@ def test_from_arrow_masked_columns_foreign_send():
             "dur": pa.array([1000, None, 1002], type=pa.duration("us")),
         }
     )
-    h, p = foreign_pair(
-        caps=7
-    )  # MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL
+    h, p = foreign_pair(caps=CAPS_R)
     assert h.send(pymizu.Frame.from_arrow(t)) is None
     with pytest.warns(RuntimeWarning, match="NA_integer64_"):
         d = p.recv(30).to_dict()
@@ -253,6 +259,7 @@ def test_from_arrow_producer_death():
     h, p = same_pair()
     h.send(f)
     g = p.recv(10)
+    assert type(g.to_dict()["x"].base).__name__ == "_ShmView"
     assert pa.table(g).column("i").null_count == 2000
     assert pa.table(f).column("s").null_count == 2000
     p.destroy()
@@ -332,6 +339,7 @@ while True:
     with pymizu.Channel.create(peer) as ch:
         ch.send(f)
         g = ch.recv(timeout=10)
+        assert type(g.to_dict()["x"].base).__name__ == "_ShmView"
         out = pa.table(g)
         assert out.column("i").null_count == 2000
         assert out.column("i").slice(0, 3).to_pylist() == [None, 1, 2]
@@ -344,6 +352,8 @@ def test_from_arrow_double_send():
     g1 = p.recv(10)
     h.send(f)
     g2 = p.recv(10)
+    assert type(g1.to_dict()["x"].base).__name__ == "_ShmView"
+    assert type(g2.to_dict()["x"].base).__name__ == "_ShmView"
     assert pa.table(g1).column("i").null_count == 2000
     assert pa.table(g2).column("i").null_count == 2000
     p.destroy()
@@ -521,6 +531,7 @@ def test_copy_backed_strings_export_large_string():
 
 def ns_table(n=20000):
     """Sub-µs-fraction ns columns past the zero-copy floor."""
+    assert n * np.dtype(np.int64).itemsize > _pymizu.MIZU_ZC_FLOOR
     return pa.table(
         {
             "t": pa.array(
@@ -612,7 +623,9 @@ def test_from_arrow_ns_skew_fallback():
     # µs-rounded values, no error
     f = pymizu.Frame.from_arrow(ns_table())
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(3, 31))
+    p, _ = _pymizu._channel_attach(
+        h.token, _ident=(_pymizu.MIZU_LANG_PYTHON, CAPS_TSNLESS)
+    )
     p.ready_set()
     assert h.ready_wait(10)
     assert h.send(f) is None
@@ -736,7 +749,7 @@ def test_from_arrow_uint64_conversion_boundary():
     t = pa.table({"u": pa.array([2**53 + 1] * 20000, type=pa.uint64())})
     f = pymizu.Frame.from_arrow(t)
     assert f.to_dict()["u"].tolist() == [2**53 + 1] * 20000
-    h, p = foreign_pair(caps=63)
+    h, p = foreign_pair(caps=CAPS_U64_LESS)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert h.send(t) is None

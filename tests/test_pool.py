@@ -22,6 +22,7 @@ from tests.helpers import (
     fail_indexed,
     fanout,
     fanout_with_thread,
+    fill_ring,
     identity,
     large_args_integrity,
     make_fail_on_unpickle,
@@ -36,6 +37,8 @@ from tests.helpers import (
     raise_unprintable,
     raise_with_nonint_map_index,
     raise_with_surrogate_message,
+    raw_pool,
+    result_inline_budget,
     takes_timeout,
     trace_to_file,
     wait_guard_held,
@@ -131,7 +134,7 @@ def test_destroy_defers_to_in_flight_collect(pool):
 def test_destroy_defers_to_worker_run():
     # an idle worker's run() parks with the GIL dropped by the park hook:
     # destroying the worker handle defers teardown to run()'s return
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         th, got = parked_thread(wk.run)
@@ -142,7 +145,7 @@ def test_destroy_defers_to_worker_run():
         wk.destroy()
         h.destroy()  # the worker observes the shutdown broadcast and exits
         th.join(timeout=5)
-        assert got == [0]  # MIZU_EXIT_SHUTDOWN
+        assert got == [_pymizu.MIZU_EXIT_SHUTDOWN]
         with pytest.raises(ValueError, match="pool handle is closed"):
             wk.run()
         wk.destroy()  # idempotent
@@ -195,12 +198,10 @@ def test_destroy_breaks_indefinite_collect_any(pool):
 def test_destroy_breaks_indefinite_submit():
     # an indefinite submit parked on ring space slices like collect: a
     # destroy breaks it out with the closed-handle error
-    h = _pymizu._pool_new(1, 1, 64, 64, 128, 512)
+    h = raw_pool(max_submitters=1, result_slots=128)
     try:
         frame = _pymizu._task_frame(len, (1,), {})
-        with pytest.raises(pymizu.SubmitTimeoutError):
-            for _ in range(128):
-                h.submit(frame, 0)  # fill the injection ring (no workers)
+        fill_ring(h, frame)
         got = []
 
         def sub():
@@ -240,7 +241,7 @@ def test_destroy_breaks_indefinite_collect_all(pool):
 
 
 def test_destroy_breaks_indefinite_ready_wait():
-    h = _pymizu._pool_new(1, 1, 64, 64, 128, 512)
+    h = raw_pool(max_submitters=1, result_slots=128)
     try:
         th, got = parked_thread(lambda: h.ready_wait([0], None))
         wait_guard_held(lambda: h.ready_wait([0], 0.05))  # the wait is parked
@@ -278,9 +279,14 @@ def test_submit_rawspill_result(pool):
     # a bytes result between the inline budget and the zero-copy floor
     # spills a bare-bytes region (RAWSPILL): read back as a uint8 array
     np = pytest.importorskip("numpy")
-    out = pool.submit(identity, b"x" * 10000).collect(timeout=10)
+    budget = result_inline_budget(pool)
+    n = (budget + _pymizu.MIZU_ZC_FLOOR) // 2
+    assert budget < n < _pymizu.MIZU_ZC_FLOOR
+    payload = b"x" * n
+    out = pool.submit(identity, payload).collect(timeout=10)
     assert isinstance(out, np.ndarray)
-    assert out.tobytes() == b"x" * 10000
+    assert out.tobytes() == payload
+    assert any(s["spills"] > 0 for s in pool.dump()["submitters"])
 
 
 def test_collect_timeout(pool):
@@ -333,10 +339,10 @@ def test_task_error_envelope_is_bounded(pool):
         t.collect(timeout=10)
     exc = exc_info.value
     assert exc.remote_type == "ValueError"
-    # the envelope truncates to the result slot's inline budget (240 bytes
-    # at the default 256-byte slot size)
-    assert len(str(exc)) < 1000
-    assert len(exc.detail) < 1000
+    # the envelope truncates to the result slot's inline budget
+    budget = result_inline_budget(pool)
+    assert len(str(exc).encode()) <= budget
+    assert len(exc.detail.encode()) <= budget
 
 
 def test_task_error_envelope_sheds_traceback_first(pool):
@@ -385,7 +391,9 @@ def test_task_error_truncate_noop_at_the_half_budget(pool):
     # budget: a no-op, and the fallback still follows (the type name
     # alone is too long)
     with pytest.raises(pymizu.TaskError, match="untransportable"):
-        pool.submit(raise_long_named_short_message).collect(timeout=10)
+        pool.submit(
+            raise_long_named_short_message, result_inline_budget(pool) // 2
+        ).collect(timeout=10)
 
 
 def test_task_error_surrogate_message_blanks(pool):
@@ -718,10 +726,10 @@ def test_task_lost():
     # the claimant's own gone verdict (no death) collects as TaskLostError,
     # distinct from WorkerDiedError; the _exec_fail(2) arm stands in
     # for the gone read — the real trigger is a transient open failure
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
-        wk._exec_fail(2)
+        wk._exec_fail(_pymizu.PYMIZU_EXEC_FAIL_GONE)
         loop = threading.Thread(
             target=lambda: (wk.run(), wk.leave()), daemon=True
         )
@@ -737,7 +745,7 @@ def test_task_lost():
         ):
             t.collect(timeout=10)
         # the worker lives on: a later task runs once the arm clears
-        wk._exec_fail(0)
+        wk._exec_fail(_pymizu.PYMIZU_EXEC_FAIL_NONE)
         assert pool.submit(identity, 2).collect(timeout=10) == 2
         pool.stop()
         loop.join(timeout=10)
@@ -763,6 +771,7 @@ def test_sweep_hook_error_is_unraisable():
                 import pymizu
                 import pymizu._map
                 from pymizu import _pymizu
+                from tests.helpers import raw_pool
 
                 fired = threading.Event()
 
@@ -774,7 +783,7 @@ def test_sweep_hook_error_is_unraisable():
 
                 pymizu._map._sweep_ctx_cache = boom
 
-                h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+                h = raw_pool()
                 try:
                     wk = _pymizu._pool_worker_join(h.token, 0)
                     loop = threading.Thread(
@@ -819,13 +828,14 @@ import threading
 
 import pymizu
 from pymizu import _pymizu
+from tests.helpers import raw_pool
 
 
 def fail():
     raise ValueError("boom")
 
 
-h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+h = raw_pool()
 try:
     wk = _pymizu._pool_worker_join(h.token, 0)
     loop = threading.Thread(
@@ -915,7 +925,7 @@ def test_task_lost_on_a_transient_region_open_failure():
                 pass
         return n
 
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         pool = pymizu.Pool._wrap(h)
         # the worker joins (mapping its regions) and the tasks stage ahead
@@ -975,7 +985,7 @@ def test_create_and_stage_under_fd_starvation():
                 pass
         return n
 
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         pool = pymizu.Pool._wrap(h)
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -992,7 +1002,7 @@ def test_create_and_stage_under_fd_starvation():
             if not armed:
                 pytest.skip("fd starvation not effective on this platform")
             with pytest.raises(pymizu.MizuError):
-                _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+                raw_pool()
             with pytest.raises(pymizu.MizuError):
                 _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
             # the BUFREF leaf's spill checkout fails, then pickle's
@@ -1017,10 +1027,10 @@ def test_create_and_stage_under_fd_starvation():
 def test_task_decode_failure_is_the_task_error():
     # the _exec_fail(1) arm stands in for a corrupt task payload: the
     # decode failure publishes as the task's ERR, and the worker lives on
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
-        wk._exec_fail(1)
+        wk._exec_fail(_pymizu.PYMIZU_EXEC_FAIL_DECODE)
         loop = threading.Thread(
             target=lambda: (wk.run(), wk.leave()), daemon=True
         )
@@ -1029,7 +1039,7 @@ def test_task_decode_failure_is_the_task_error():
         t = pool.submit(identity, 1)
         with pytest.raises(pymizu.TaskError, match="corrupt task payload"):
             t.collect(timeout=10)
-        wk._exec_fail(0)
+        wk._exec_fail(_pymizu.PYMIZU_EXEC_FAIL_NONE)
         assert pool.submit(identity, 2).collect(timeout=10) == 2
         pool.stop()
         loop.join(timeout=10)
@@ -1041,7 +1051,7 @@ def test_task_decode_failure_is_the_task_error():
 def test_task_corrupt_shape_is_the_task_error():
     # a payload that decodes but is no (fn, args, kwargs) triple fails the
     # shape check and publishes as the task's ERR; the worker lives on
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         loop = threading.Thread(
@@ -1065,7 +1075,7 @@ def _phantom_fn():
 
 
 def test_task_fn_reference_module_gone():
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         pool = pymizu.Pool._wrap(h)
@@ -1090,7 +1100,7 @@ def test_task_fn_reference_module_gone():
 
 def test_task_fn_reference_attr_gone():
     # the module imports on the worker but the qualname's attribute is gone
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         pool = pymizu.Pool._wrap(h)
@@ -1415,7 +1425,7 @@ def test_submit_batch_on_a_stopped_pool():
 
 
 def test_pool_stop_default_timeout():
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         assert h.stop() is True
         with pytest.raises(TypeError):
@@ -1653,7 +1663,7 @@ def test_view_argument_returned_whole_is_a_ref(pool):
     a = np.arange(200000, dtype=np.float64)
     b = pool.submit(identity, a).collect(timeout=15)
     assert np.array_equal(b, a)
-    assert b.base.flags & 1
+    assert b.base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD
     d = pool.dump()
     assert all(s["spills"] == 0 for s in d["submitters"])
 

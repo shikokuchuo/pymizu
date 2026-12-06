@@ -19,6 +19,7 @@ from tests.helpers import (
     StrSubclass,
     UnprintableError,
     chan_pair,
+    err_detail_budget,
     parked_thread,
     wait_guard_held,
 )
@@ -78,6 +79,7 @@ def test_send_return_contract(echo):
 
 
 def test_codec_roundtrip(echo):
+    codec_cap = pymizu._pymizu.PYMIZU_CODEC_CAP
     payloads = [
         True,
         False,
@@ -96,7 +98,7 @@ def test_codec_roundtrip(echo):
         {},
         [1, -2, 3],
         (True, 1, 2.5, "x", b"y"),
-        ["a"] * 64,  # at the container cap
+        ["a"] * codec_cap,  # at the container cap
         {"k": 1, 2: "v", 3.5: (b"z",)[0]},
         [None, 1],
         [1, [2]],
@@ -139,7 +141,7 @@ def test_codec_fallback(echo):
     payloads = [
         None,
         2**63,  # past int64
-        list(range(65)),  # over the container cap
+        list(range(pymizu._pymizu.PYMIZU_CODEC_CAP + 1)),
         "\ud800",  # lone surrogate: no UTF-8 encoding
     ]
     for x in payloads:
@@ -182,7 +184,7 @@ def test_codec_nested_roundtrip(echo):
 
 def test_codec_nested_fallback(echo):
     # an over-cap inner container declines the codec: the tree rides pickle
-    x = [[0] * 65]
+    x = [[0] * (pymizu._pymizu.PYMIZU_CODEC_CAP + 1)]
     assert echo.send(x) is None
     assert echo.recv(timeout=5) == x
     # a cyclic graph declines at the first revisit: pickle, the cycle intact
@@ -202,7 +204,8 @@ def test_codec_nested_aliasing(echo):
         assert out == [x, x]
         assert out[0] is out[1]
     # past the alias guard's inline table
-    xs = [[i] for i in range(40)]
+    alias_n = 2 * pymizu._pymizu.PYMIZU_CODEC_SEEN_INLINE + 8
+    xs = [[i] for i in range(alias_n)]
     assert echo.send([xs, {"k": xs}]) is None
     out = echo.recv(timeout=5)
     assert out[0] == xs
@@ -565,8 +568,8 @@ def test_unhashable_scalar_subclass_declines_the_buffer_gate():
     sys.version_info < (3, 12), reason="PEP 688 __buffer__ is CPython 3.12+"
 )
 def test_view_behind_hop_cap_re_sends_by_value():
-    # a .base chain that does not reach the view inside 8 hops declines
-    # the REF probe; the buffer crosses by value
+    # a .base chain past PYMIZU_REF_HOPS declines the REF probe; the buffer
+    # crosses by value
     np = pytest.importorskip("numpy")
     from pymizu import _pymizu
 
@@ -589,7 +592,7 @@ def test_view_behind_hop_cap_re_sends_by_value():
         assert h.send(a) is None
         view = p.recv(10)
         link = view
-        for _ in range(9):
+        for _ in range(_pymizu.PYMIZU_REF_HOPS + 1):
             link = Link(link)
         assert p.send(link) is None
         back = h.recv(10)
@@ -868,18 +871,25 @@ def test_shm_vec_roundtrip(echo):
     # past MIZU_ZC_FLOOR_RAW the copy tiers give way to a zero-copy view —
     # the gate rejects subclasses only, so an exact ndarray arrives as a
     # view over the shared pages
-    a = np.arange(100000, dtype=np.float64)  # 800 KB
+    itemsize = np.dtype(np.float64).itemsize
+    floor = max(
+        pymizu._pymizu.MIZU_ZC_FLOOR,
+        pymizu._pymizu.MIZU_ZC_FLOOR_RAW,
+    )
+    n = floor // itemsize + 1
+    a = np.arange(n, dtype=np.float64)
     assert echo.send(a) is None
     b = echo.recv(timeout=5)
     assert type(b) is np.ndarray
     assert b.dtype == np.float64
     assert np.array_equal(b, a)
     assert not b.flags.writeable
+    assert pymizu._pymizu._view_check(b)
     assert _exporter(b) is not None  # a view over the shared pages, not a copy
 
 
 def test_shm_vec_bytes(echo):
-    a = bytes(range(256)) * 2000  # 512 KB
+    a = bytes(range(256)) * (pymizu._pymizu.MIZU_ZC_FLOOR_RAW // 256 + 1)
     assert echo.send(a) is None
     b = echo.recv(timeout=5)
     assert bytes(b) == a
@@ -916,10 +926,13 @@ def test_shm_vec_refcount(echo):
 
 
 def test_shm_vec_small_stays_copy(echo):
-    a = np.arange(1000, dtype=np.float64)  # 8 KB: below the zc floor
+    itemsize = np.dtype(np.float64).itemsize
+    n = pymizu._pymizu.MIZU_ZC_FLOOR // itemsize - 1
+    a = np.arange(n, dtype=np.float64)
     assert echo.send(a) is None
     b = echo.recv(timeout=5)
     assert np.array_equal(b, a)
+    assert not pymizu._pymizu._view_check(b)
     assert _exporter(b) is None
 
 
@@ -944,7 +957,7 @@ def test_view_echo_crosses_by_reference(echo):
     b = echo.recv(timeout=5)
     exp = _exporter(b)
     assert exp is not None
-    assert exp.flags & 1
+    assert exp.flags & pymizu._pymizu.MIZU_ZC_FLAG_REFHELD
     assert np.array_equal(b, a)
 
 
@@ -961,9 +974,9 @@ def test_view_slice_and_dtype_view_go_by_value():
         assert np.array_equal(whole, a)
         # the copies land in fresh regions of the peer's own; only the
         # whole re-send names the sent region, now REFHELD
-        assert not (_exporter(sl).flags & 1)
-        assert not (_exporter(dv).flags & 1)
-        assert _exporter(whole).flags & 1
+        assert not (_exporter(sl).flags & pymizu._pymizu.MIZU_ZC_FLAG_REFHELD)
+        assert not (_exporter(dv).flags & pymizu._pymizu.MIZU_ZC_FLAG_REFHELD)
+        assert _exporter(whole).flags & pymizu._pymizu.MIZU_ZC_FLAG_REFHELD
     finally:
         ch.close()
 
@@ -985,9 +998,12 @@ def test_view_cache_recycled_name(echo):
 
 
 def test_view_cache_eviction_with_live_views(echo):
-    # more distinct live regions than MIZU_OPEN_CACHE_MAX (16): evicted
-    # owners keep their mappings until the last view is gone
-    xs = [np.full(100000, i, dtype=np.float64) for i in range(20)]
+    # more distinct live regions than MIZU_OPEN_CACHE_MAX: evicted owners
+    # keep their mappings until the last view is gone
+    xs = [
+        np.full(100000, i, dtype=np.float64)
+        for i in range(pymizu._pymizu.MIZU_OPEN_CACHE_MAX + 4)
+    ]
     views = []
     for a in xs:
         assert echo.send(a) is None
@@ -1043,12 +1059,13 @@ def test_codec_nested_stream_dispatch():
 
 
 def test_codec_deep_stream_is_corrupt():
-    # nesting past PYMIZU_CODEC_MAXDEPTH (500) fails the depth bound: the
+    # nesting past PYMIZU_CODEC_MAXDEPTH fails the depth bound: the
     # corrupt-slot error, which is also an old build's answer to a nested
     # stream
     stream = (
         b"P"
-        + (b"l" + (1).to_bytes(4, "little")) * 501
+        + (b"l" + (1).to_bytes(4, "little"))
+        * (pymizu._pymizu.PYMIZU_CODEC_MAXDEPTH + 1)
         + b"l"
         + (0).to_bytes(4, "little")
     )
@@ -1329,7 +1346,10 @@ def test_peer_error_sends_an_err_stream_before_exit():
         assert str(v) == "ValueError: boom"
         # the traceback truncates to its share of the inline budget
         assert v.detail.startswith("Traceback (most recent call last):")
-        assert len(v.detail.encode()) <= 201
+        detail_budget = err_detail_budget(
+            ch.info()["inline_max"], v.remote_type, "boom"
+        )
+        assert len(v.detail.encode()) <= detail_budget
         assert ch.recv(timeout=10) is pymizu.CLOSED
     finally:
         ch.close()

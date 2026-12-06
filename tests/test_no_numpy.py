@@ -458,7 +458,9 @@ def test_interop_temporal_frame_without_numpy(tmp_path):
 
         # a POSIXct column frame from an Arrow stream (the front-end)
         h = _pymizu._channel_new(64, 1024, 65536, False, b"")
-        p, _ = _pymizu._channel_attach(h.token, _ident=(2, 0))
+        p, _ = _pymizu._channel_attach(
+            h.token, _ident=(_pymizu.MIZU_LANG_R, 0)
+        )
         p.ready_set()
         assert h.ready_wait(10)
         # a frame with a POSIXct column: to_dict() on the temporal
