@@ -1486,12 +1486,15 @@ def test_collect_any_async(pool, tmp_path):
         ]
         idx, val = await pool.collect_any_async(tasks)
         assert (idx, val) == (0, 4)
+        wait_until(lambda: all(t.state == "running" for t in tasks[1:]))
         for task in tasks[1:]:
             task.cancel()
-        marker.write_text("")
-        for task in tasks[1:]:
-            with pytest.raises(pymizu.CancelledError):
-                task.collect(timeout=5)
+        try:
+            for task in tasks[1:]:
+                with pytest.raises(pymizu.CancelledError):
+                    task.collect(timeout=5)
+        finally:
+            marker.write_text("")
 
     asyncio.run(main())
 

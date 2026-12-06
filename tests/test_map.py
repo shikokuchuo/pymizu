@@ -419,6 +419,7 @@ def test_map_fail_fast(pool, tmp_path):
     import numpy as np
 
     marker = tmp_path / "executed"
+    marker.mkdir()
     with pytest.raises(pymizu.TaskError):
         pool.map(
             fail_or_sleep,
@@ -429,7 +430,7 @@ def test_map_fail_fast(pool, tmp_path):
         ).collect()
     # collection returns while a peer is inside its slow element; wait it out
     assert pool.stop(timeout=10) is True
-    executed = marker.read_text().splitlines()
+    executed = os.listdir(marker)
     assert "0" in executed
     assert len(executed) <= 2
 

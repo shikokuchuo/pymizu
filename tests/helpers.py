@@ -559,8 +559,8 @@ def nested_map(n):
 
 
 def fail_or_sleep(i, bad, t, marker):
-    with open(marker, "a") as f:
-        f.write(f"{i}\n")
+    with open(os.path.join(marker, str(i)), "w"):
+        pass
     if i == bad:
         raise ValueError(f"element {i}")
     time.sleep(t)
