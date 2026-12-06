@@ -2465,7 +2465,7 @@ mizu::mizu_send(ch, df)
 
 def test_crosslang_frame_relay_through_export(r_mizu):
     # a data.frame relayed R -> Python -> R through the received Frame's
-    # own export: factor columns and row names included, identical()
+    # own export: factor columns, row names and extended attributes included
     src = r"""
 relay <- function(df) {
   mizu::mizu_send(ch, df)
@@ -2477,6 +2477,10 @@ relay <- function(df) {
 relay(data.frame(n = c(1.5, 2.5), f = factor(c("a", "b"))))
 relay(data.frame(x = 1:3, row.names = c("a", "b", "c")))
 relay(data.frame(x = 1:3, row.names = c(10L, 20L, 30L)))
+extended <- data.frame(x = 1:3, row.names = c("a", "b", "c"))
+class(extended) <- c("tbl_df", "tbl", "data.frame")
+attr(extended, "note") <- "hello"
+relay(extended)
 relay(data.frame(d = as.Date("2020-01-01") + 0:2,
                  t = .POSIXct(c(1700000000, 1700000001, 1700000002),
                               tz = "UTC")))

@@ -41,7 +41,10 @@ def test_mizs_literal_leaf_writer_and_reader_geometry():
     assert blob == b""
     assert expected[0] == 0x53 and expected[64] == 0x03
     assert body[0] == 0xFF
-    assert body[1:] == expected[65:]
+    # alignment gaps are unwritten; only the addressed sections are wire data
+    assert body[64:88] == expected[128:152]
+    assert body[128:130] == expected[192:194]
+    assert body[192:] == expected[256:]
     if hasattr(_pymizu, "_test_layout_check"):
         assert _pymizu._test_layout_check(expected) == (2, 195, 0)
 
