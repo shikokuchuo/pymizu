@@ -143,19 +143,18 @@ def test_idle_worker_defers_map_module():
     # the import would land on the first park and stall the first task
     _run(
         """
-        import time
         import pymizu
-        from tests.helpers import modules_loaded, square
+        from tests.helpers import modules_loaded, square, wait_worker_parked
 
         with pymizu.Pool.create(1) as pool:
             names = ["pymizu._map"]
             first = pool.submit(modules_loaded, names).collect(timeout=10)
-            time.sleep(0.2)  # the worker parks, and its sweep hook fires
+            wait_worker_parked(pool)
             idle = pool.submit(modules_loaded, names).collect(timeout=10)
             assert first == [] and idle == [], (first, idle)
             # a map loads the module, and the sweep then finds it
             assert pool.map(square, [1, 2]).collect(timeout=10) == [1, 4]
-            time.sleep(0.2)
+            wait_worker_parked(pool)
             after = pool.submit(modules_loaded, names).collect(timeout=10)
             assert after == names
         """

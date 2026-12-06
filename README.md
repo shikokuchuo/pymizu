@@ -156,7 +156,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the repository layout and contributor
 ## License
 
 MIT.
-[`LICENSE.note`](LICENSE.note) has the RngStreams attribution for the vendored libmizu core.
 
 ------------------------------------------------------------------------
 

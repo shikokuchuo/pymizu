@@ -171,30 +171,32 @@ static int mizs_leaf_write(uint8_t *dst, size_t cap, PyObject *obj,
    into a spill region, the region name as the payload. -1 declines to
    the 'I' writer's 0x0b copy; 0 staged; 1 the defensive raise past the
    checkout (the abandoned checkout rolls back at the next verb entry). */
-static int mizs_root(PyObject *obj, uint64_t block, mizu_slot_hdr *hdr,
-                     uint8_t *payload, uint32_t inline_max, mizu_handle *h) {
+static mizu_py_stage_rc mizs_root(PyObject *obj, uint64_t block,
+                                  mizu_slot_hdr *hdr, uint8_t *payload,
+                                  uint32_t inline_max, mizu_handle *h) {
   const Py_ssize_t n = PyList_GET_SIZE(obj);
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
   uint64_t total;
-  if (!layout_add(MIZU_HEADER_SIZE, block, &total)) return -1;
+  if (!layout_add(MIZU_HEADER_SIZE, block, &total)) return PY_STAGE_DECLINE;
   /* the churn read behind the size gate (the single-read discipline) */
-  if (block < zc_gate || mizu_handle_churn(h)) return -1;
+  if (block < zc_gate || mizu_handle_churn(h)) return PY_STAGE_DECLINE;
   mizu_shm *shm;
   if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
-    return -1;   /* the copy tier is the fallback (the BUFREF precedent) */
+    return PY_STAGE_DECLINE;
   uint8_t *base = (uint8_t *) shm->addr;
   size_t used = 0;
   if (mizs_leaf_write(base + MIZU_HEADER_SIZE, (size_t) block, obj, block,
                       &used) != 0) {
     mizu_stage_rollback(h);
-    return 1;
+    return PY_STAGE_RAISED;
   }
 #ifdef MIZU_TEST_HOOKS
   pymizu_test_short_rewrite(&used);
 #endif
   if (used != (size_t) block) {
     mizu_stage_rollback(h);
-    return layout_fail();
+    (void) layout_fail();
+    return PY_STAGE_RAISED;
   }
   /* the header last, mizs_write's discipline: the prefix zeroed first,
      the fields over it; spill_get_zc cleared [24, 64), then retain_zc
@@ -207,12 +209,13 @@ static int mizs_root(PyObject *obj, uint64_t block, mizu_slot_hdr *hdr,
       !layout_memcpy(base, MIZU_HEADER_SIZE, MIZU_MIZS_COUNT_OFF, &n64, 8) ||
       !layout_memcpy(base, MIZU_HEADER_SIZE, MIZU_MIZS_STR_SIZE_OFF, &sd, 8)) {
     mizu_stage_rollback(h);
-    return layout_fail();
+    (void) layout_fail();
+    return PY_STAGE_RAISED;
   }
   const int rc = layout_shm_vec_commit(h, shm, hdr, payload, inline_max,
                                        MIZU_TYPE_STR, total);
   if (rc != 0) mizu_stage_rollback(h);
-  return rc;
+  return rc == 0 ? PY_STAGE_OK : PY_STAGE_RAISED;
 }
 
 // The MIZH leaf ------------------------------------------------------------------
@@ -223,16 +226,20 @@ static int mizs_root(PyObject *obj, uint64_t block, mizu_slot_hdr *hdr,
    timedelta64 array or scalar (the 'I' writer's unit whitelist, at most
    1-D). The temporal probe runs ahead of any buffer acquisition —
    numpy refuses the buffer protocol for temporal dtypes. */
+enum { PYMIZU_LEAF_ND_MAX = 32 };
+MIZU_STATIC_ASSERT(PYMIZU_LEAF_ND_MAX == IX_NDIM_MAX,
+                   "layout and interop readers share the axis bound");
+
 typedef struct {
   Py_buffer v;          /* identity: the acquired view (held) */
   const cvt_row *row;   /* identity: the dtype's identity row */
   int type;             /* identity: the wire type */
-  int temporal;         /* 0 not, 1 datetime64, 2 timedelta64 */
-  int unit;             /* temporal: the TU_* unit */
+  mizu_py_np_temporal_kind temporal;
+  mizu_py_tunit unit;
   int nd;
-  int32_t dims[32];     /* the {dim} blob's intv form */
-  int64_t shape[32];
-  int64_t strides[32];  /* bytes */
+  int32_t dims[PYMIZU_LEAF_ND_MAX];     /* the {dim} blob's intv form */
+  int64_t shape[PYMIZU_LEAF_ND_MAX];
+  int64_t strides[PYMIZU_LEAF_ND_MAX];  /* bytes */
   uint64_t total;
   int f_contig;         /* the F-order verdict (length-1 axes exempt) */
   /* the label stash (MIZU_CAP_LABELED): a DimArray's, validated */
@@ -260,7 +267,7 @@ static void leaf_release(pymizu_leaf *lf) {
     lf->labeled = 0;
   }
   lf->type = 0;
-  lf->temporal = 0;
+  lf->temporal = NP_TEMPORAL_NONE;
 }
 
 /* The int64 counts behind a temporal array or scalar (the shared probe).
@@ -280,8 +287,8 @@ static int temporal_counts(PyObject *obj, pymizu_leaf *lf) {
    0 not layout material (no error). */
 static int leaf_classify(PyObject *obj, pymizu_leaf *lf) {
   memset(lf, 0, sizeof *lf);
-  int unit = TU_NONE, delta = 0;
-  lf->temporal = mizu_py_np_temporal_unit(obj, &unit, &delta);
+  mizu_py_tunit unit = TU_NONE;
+  lf->temporal = mizu_py_np_temporal_unit(obj, &unit);
   if (lf->temporal) {
     if (unit == TU_CAL || unit == TU_SUB || unit == TU_NONE) return 0;
     /* a labeled temporal has no labeled shape (a named Date / POSIXct
@@ -303,8 +310,8 @@ static int leaf_classify(PyObject *obj, pymizu_leaf *lf) {
   }
   const int nd = lf->v.ndim;
   const int type = mizu_py_wire_type_of_fmt(lf->v.format, lf->v.itemsize);
-  if (lf->v.suboffsets != NULL || nd < 1 || nd > 32 || type == 0 ||
-      lf->v.len < 0)
+  if (lf->v.suboffsets != NULL || nd < 1 || nd > PYMIZU_LEAF_ND_MAX ||
+      type == 0 || lf->v.len < 0)
     goto fail;
   const uint64_t elt = (uint64_t) mizu_type_elt_size(type);
   if ((uint64_t) lf->v.len % elt != 0) goto fail;  /* exporter padding */
@@ -497,7 +504,7 @@ static void blob_temporal(layout_blob *w, const pymizu_leaf *lf) {
                                   MIZU_IX_CLASS_POSIXT };
   static const char *diff[1] = { MIZU_IX_CLASS_DIFFTIME };
   LAYOUT_BLOB_PUT(w, mizu_ix_put_header(blob_at(w->dst, w->used)));
-  if (lf->temporal == 2) {
+  if (lf->temporal == NP_TEMPORAL_TIMEDELTA) {
     LAYOUT_BLOB_PUT(w, mizu_ix_put_dict_begin(blob_at(w->dst, w->used), 2));
     LAYOUT_BLOB_PUT(w, mizu_ix_put_key(blob_at(w->dst, w->used),
                                        MIZU_IX_ATTR_CLASS,
@@ -599,7 +606,7 @@ static int mizh_leaf_body_write(uint8_t *dst, size_t cap, pymizu_leaf *lf) {
   if (!layout_span(cap, 0, body)) return layout_fail();
   if (lf->temporal) {
     double scale;
-    if (lf->temporal == 2)   /* a difftime's counts to seconds */
+    if (lf->temporal == NP_TEMPORAL_TIMEDELTA)
       scale = mizu_py_difftime_scale(lf->unit);
     else if (lf->unit == TU_DAY || lf->unit == TU_WEEK)
       scale = lf->unit == TU_WEEK ? 7.0 : 1.0;   /* Date days */
@@ -655,31 +662,33 @@ static int mizh_leaf_write(uint8_t *dst, size_t cap, pymizu_leaf *lf,
    layout write plus the attrs blob tail — the peer wraps a matrix view
    (no copy, no transpose) or a POSIXct / Date / difftime view. -1
    declines to the 'I' writer's value-exact copy; 0 staged. */
-static int mizh_root(pymizu_leaf *lf, uint64_t body, uint64_t blob,
-                     mizu_slot_hdr *hdr, uint8_t *payload,
-                     uint32_t inline_max, mizu_handle *h) {
+static mizu_py_stage_rc mizh_root(pymizu_leaf *lf, uint64_t body,
+                                  uint64_t blob, mizu_slot_hdr *hdr,
+                                  uint8_t *payload, uint32_t inline_max,
+                                  mizu_handle *h) {
   uint64_t extent, total;
   if (!layout_add(body, blob, &extent) ||
       !layout_add(MIZU_HEADER_SIZE, extent, &total)) {
     PyErr_Clear();
-    return -1;
+    return PY_STAGE_DECLINE;
   }
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
-  if (extent < zc_gate || mizu_handle_churn(h)) return -1;
+  if (extent < zc_gate || mizu_handle_churn(h)) return PY_STAGE_DECLINE;
   mizu_shm *shm;
   if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
-    return -1;
+    return PY_STAGE_DECLINE;
   uint8_t *base = (uint8_t *) shm->addr;
   const int type = lf->temporal ? MIZU_TYPE_REAL : lf->type;
   if (!layout_span((size_t) total, 0, MIZU_HEADER_SIZE)) {
     mizu_stage_rollback(h);
-    return layout_fail();
+    (void) layout_fail();
+    return PY_STAGE_RAISED;
   }
   mizu_py_mizh_write_staged(base, type, (int64_t) lf->total);
   if (mizh_leaf_write(base + MIZU_HEADER_SIZE, (size_t) extent, lf, body,
                       blob) != 0) {
     mizu_stage_rollback(h);
-    return 1;
+    return PY_STAGE_RAISED;
   }
   /* the validity stamp (roots only): an identity buffer carries no NAs
      (stage_raw's stamp, mizu's type != RAWSXP exclusion); a temporal
@@ -690,12 +699,13 @@ static int mizh_root(pymizu_leaf *lf, uint64_t body, uint64_t blob,
   const int64_t asz = (int64_t) blob;
   if (!layout_memcpy(base, (size_t) total, MIZU_MIZH_ATTRS_OFF, &asz, 8)) {
     mizu_stage_rollback(h);
-    return layout_fail();
+    (void) layout_fail();
+    return PY_STAGE_RAISED;
   }
   const int rc = layout_shm_vec_commit(h, shm, hdr, payload, inline_max, type,
                                        total);
   if (rc != 0) mizu_stage_rollback(h);
-  return rc;
+  return rc == 0 ? PY_STAGE_OK : PY_STAGE_RAISED;
 }
 
 // The MIZL tree ------------------------------------------------------------------
@@ -1277,23 +1287,23 @@ fail_no_claims:
    value-exact copy (the whitelist veto, a below-floor tree, a short
    peer, churn, a region failure); 0 staged; 1 the defensive raise past
    the checkout. */
-static int mizl_root(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
-                     uint32_t inline_max, mizu_handle *h,
-                     uint32_t peer_caps) {
+static mizu_py_stage_rc mizl_root(PyObject *obj, mizu_slot_hdr *hdr,
+                                  uint8_t *payload, uint32_t inline_max,
+                                  mizu_handle *h, uint32_t peer_caps) {
   uint64_t total = 0;
   uint32_t caps = MIZU_CAP_MIZL;
-  if (!tree_node_size(obj, 0, &total, &caps)) return -1;
-  if ((peer_caps & caps) != caps) return -1;
+  if (!tree_node_size(obj, 0, &total, &caps)) return PY_STAGE_DECLINE;
+  if ((peer_caps & caps) != caps) return PY_STAGE_DECLINE;
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
-  if (total < zc_gate || mizu_handle_churn(h)) return -1;
+  if (total < zc_gate || mizu_handle_churn(h)) return PY_STAGE_DECLINE;
   mizu_shm *shm;
   if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
-    return -1;
+    return PY_STAGE_DECLINE;
   uint8_t *base = (uint8_t *) shm->addr;
   const uint64_t used = tree_node_write(base, (size_t) total, obj, 0);
   if (used == 0) {
     mizu_stage_rollback(h);
-    return 1;
+    return PY_STAGE_RAISED;
   }
   size_t published = (size_t) used;
 #ifdef MIZU_TEST_HOOKS
@@ -1301,34 +1311,36 @@ static int mizl_root(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
 #endif
   if (used != total || published != (size_t) used) {
     mizu_stage_rollback(h);
-    return layout_fail();
+    (void) layout_fail();
+    return PY_STAGE_RAISED;
   }
   const int rc = layout_shm_vec_commit(h, shm, hdr, payload, inline_max,
                                        MIZU_TYPE_VEC, total);
   if (rc != 0) mizu_stage_rollback(h);
-  return rc;
+  return rc == 0 ? PY_STAGE_OK : PY_STAGE_RAISED;
 }
 
 /* Every decline decision returns -1 ahead of the checkout (nothing to
    roll back); past the checkout the only exit is a raised MizuError. */
-int pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
-                        uint8_t *payload, uint32_t inline_max,
-                        mizu_handle *h, uint32_t peer_caps) {
+mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
+                                     uint8_t *payload, uint32_t inline_max,
+                                     mizu_handle *h, uint32_t peer_caps) {
   if (PyList_CheckExact(obj)) {
     uint64_t block = 0;
     if (mizs_leaf_size(obj, &block)) {
       if ((peer_caps & MIZU_CAP_MIZS) != 0)
         return mizs_root(obj, block, hdr, payload, inline_max, h);
-      return -1;   /* a no-cap peer takes the 0x0b copy */
+      return PY_STAGE_DECLINE;
     }
     return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
   }
   if (PyTuple_CheckExact(obj) || PyDict_CheckExact(obj))
     return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
-  if (!PyObject_CheckBuffer(obj) && mizu_py_np_kind(obj) == 0) return -1;
+  if (!PyObject_CheckBuffer(obj) && mizu_py_np_kind(obj) == NP_NONE)
+    return PY_STAGE_DECLINE;
   pymizu_leaf lf;
-  if (!leaf_classify(obj, &lf)) return -1;
-  int rc = -1;
+  if (!leaf_classify(obj, &lf)) return PY_STAGE_DECLINE;
+  mizu_py_stage_rc rc = PY_STAGE_DECLINE;
   /* the root shapes (a 1-D contiguous identity buffer is stage_raw's);
      a labeled array rides the tier at any contiguity — the peer's mask
      carrying the bit, else the 'I' writer's gate names the remedy */

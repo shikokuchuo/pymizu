@@ -13,6 +13,7 @@ import threading
 
 import pytest
 from tests.helpers import (
+    CHURN_FALLBACK,
     ECHO_PEER,
     ArraySubclass,
     BytesSubclass,
@@ -775,6 +776,60 @@ def test_numpy_rawvec(echo, dtype):
     assert np.array_equal(b, a)
 
 
+def test_buffer_type_table_exhaustive():
+    raw = pymizu._pymizu.MIZU_TYPE_RAW
+    int32 = pymizu._pymizu.MIZU_TYPE_INT
+    int64 = pymizu._pymizu.MIZU_TYPE_INT64
+    real = pymizu._pymizu.MIZU_TYPE_REAL
+    cplx = pymizu._pymizu.MIZU_TYPE_CPLX
+    lgl = pymizu._pymizu.MIZU_TYPE_LGL
+    rows = {
+        "B": {1: (raw, 0, 1, 1)},
+        "b": {1: (int32, 1, 1, 4)},
+        "h": {2: (int32, 2, 2, 4)},
+        "H": {2: (int32, 3, 2, 4)},
+        "i": {4: (int32, 0, 4, 4)},
+        "l": {4: (int32, 0, 4, 4), 8: (int64, 0, 8, 8)},
+        "q": {8: (int64, 0, 8, 8)},
+        "I": {4: (real, 4, 4, 8)},
+        "L": {4: (real, 4, 4, 8), 8: (int64, 5, 8, 8)},
+        "Q": {8: (int64, 5, 8, 8)},
+        "e": {2: (real, 6, 2, 8)},
+        "f": {4: (real, 7, 4, 8)},
+        "d": {8: (real, 0, 8, 8)},
+        "?": {1: (lgl, 8, 1, 4)},
+        "Zf": {8: (cplx, 10, 8, 16)},
+        "Zd": {16: (cplx, 0, 16, 16)},
+    }
+    for fmt in [chr(i) for i in range(1, 128)] + ["Zf", "Zd"]:
+        for prefix in ("", "=", "<", ">", "!"):
+            for width in range(18):
+                row = rows.get(fmt, {}).get(width)
+                expected = (0, 0, -1, 0, 0)
+                if row is not None and prefix in ("", "=", "<"):
+                    wire, cvt, w_in, w_out = row
+                    expected = (
+                        wire if cvt == 0 else 0,
+                        wire,
+                        cvt,
+                        w_in,
+                        w_out,
+                    )
+                assert (
+                    pymizu._pymizu._buffer_type_probe(prefix + fmt, width)
+                    == expected
+                ), (prefix + fmt, width)
+    assert pymizu._pymizu._buffer_type_probe(None, 1) == (raw, raw, 0, 1, 1)
+    for fmt in (None, "dd", "Z", "ZZd", "<", "é"):
+        for width in range(18):
+            expected = (
+                (raw, raw, 0, 1, 1)
+                if fmt is None and width == 1
+                else (0, 0, -1, 0, 0)
+            )
+            assert pymizu._pymizu._buffer_type_probe(fmt, width) == expected
+
+
 def test_numpy_scalar_and_0d_roundtrip(echo):
     # numpy scalars and 0-d arrays keep type and shape: the codec's
     # numpy row, not the raw tier's 1-D length-1 read
@@ -1010,7 +1065,7 @@ def test_view_cache_eviction_with_live_views(echo):
         views.append(echo.recv(timeout=5))
     for a, b in zip(xs, views, strict=True):
         assert np.array_equal(b, a)
-        if sys.platform != "linux":
+        if not CHURN_FALLBACK:
             assert _exporter(b) is not None
     # Linux: holding this many live views trips the producer's churn flag
     # (a free-list miss with an unreclaimable lent ledger), and staging
@@ -1027,11 +1082,12 @@ def test_view_survives_channel_destroy(echo):
     assert np.array_equal(b, a)  # the live view pins the mapping
 
 
-def test_r_codec_stream_dispatch():
-    # mizu's compact codec magic is 'R' (0x52): the read side declines it
-    # with the classed foreign-payload error, not "unrecognized"
+@pytest.mark.parametrize("stream", [b"R", b"B", b"X", b"A"])
+def test_r_private_stream_dispatch(stream):
+    # literal first bytes pin the R compact codec and native serializations:
+    # each declines with the classed foreign-payload error, not "unrecognized"
     with pytest.raises(pymizu.ForeignPayloadError, match="R payload"):
-        pymizu._pymizu._read_stream(b"R")
+        pymizu._pymizu._read_stream(stream)
 
 
 def test_unrecognized_stream_is_a_foreign_payload():

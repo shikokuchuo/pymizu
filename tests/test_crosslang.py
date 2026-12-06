@@ -13,7 +13,13 @@ import time
 import warnings
 
 import pytest
-from tests.helpers import foreign_pair, frames_report
+from tests.helpers import (
+    _exporter,
+    export_then_ack,
+    foreign_pair,
+    frames_report,
+    kill_and_reap,
+)
 
 import pymizu
 import pymizu._r
@@ -1159,9 +1165,8 @@ def test_r_peer_view_arrow_na_rules(r_mizu):
     # (the bit-pack built at export); INT exports int32 with a validity
     # bitmap, built lazily off the sentinels on a pre-section region
     pa = pytest.importorskip("pyarrow")
-    # the acks pace the sends: each stage recycles the region the consumer
-    # just released, so the Linux churn fallback never engages
     src = """
+hits <- mizu::mizu_channel_info(ch)$fl_hits
 send <- function(x) {
   mizu::mizu_send(ch, x)
   mizu::mizu_recv(ch, timeout = 30)
@@ -1172,24 +1177,37 @@ cl <- rep(c(TRUE, FALSE), length.out = 1e6)
 send(cl)
 i <- rep(1:100, length.out = 1e6); i[3] <- NA_integer_
 send(i)
+mizu::mizu_send(ch, mizu::mizu_channel_info(ch)$fl_hits - hits)
 """
     ch = pymizu.Channel.create(src, launcher=r_mizu)
+
+    def check(arr, want_type, null_count, head):
+        assert arr.type == want_type and arr.null_count == null_count
+        assert arr.slice(0, len(head)).to_pylist() == head
+
     try:
-        la = pa.array(ch.recv(30).base)
-        assert la.type == pa.bool_() and la.null_count == 333333
-        assert la.slice(0, 4).to_pylist() == [True, False, None, True]
-        del la  # drop the export's loan before the ack
-        ch.send(b"")
-        ca = pa.array(ch.recv(30).base)
-        assert ca.type == pa.bool_() and ca.null_count == 0
-        assert ca.slice(0, 3).to_pylist() == [True, False, True]
-        del ca
-        ch.send(b"")
-        ia = pa.array(ch.recv(30).base)
-        assert ia.type == pa.int32() and ia.null_count == 1
-        assert ia.slice(0, 4).to_pylist() == [1, 2, None, 4]
-        del ia
-        ch.send(b"")
+        export_then_ack(
+            ch,
+            ch.recv(30).base,
+            pa.array,
+            lambda arr: check(
+                arr, pa.bool_(), 333333, [True, False, None, True]
+            ),
+        )
+        export_then_ack(
+            ch,
+            ch.recv(30).base,
+            pa.array,
+            lambda arr: check(arr, pa.bool_(), 0, [True, False, True]),
+        )
+        export_then_ack(
+            ch,
+            ch.recv(30).base,
+            pa.array,
+            lambda arr: check(arr, pa.int32(), 1, [1, 2, None, 4]),
+        )
+        # both later stages recycled the region released before their ack
+        assert ch.recv(30) == 2
     finally:
         ch.close()
 
@@ -1214,26 +1232,44 @@ ci <- rep(1:100, length.out = 1e6)
 send(ci)
 """
     ch = pymizu.Channel.create(src, launcher=r_mizu)
+
+    def check(arr, dtype, head, writeable=False):
+        assert arr.dtype == dtype and arr.flags.writeable == writeable
+        assert list(arr[: len(head)]) == head
+
+    def check_int_na(arr):
+        check(arr, np.float64, [1.0], True)
+        assert np.isnan(arr[2]) and arr[3] == 4
+
+    def check_clean_int(arr):
+        check(arr, np.int32, [1])
+        assert arr[-1] == 100
+
     try:
-        a = ch.recv(30).base.to_numpy()  # LGL with NAs: the view
-        assert a.dtype == np.int32 and not a.flags.writeable
-        assert list(a[:3]) == [1, 0, -(2**31)]
-        del a  # the view-backed copy pins the region
-        ch.send(b"")
-        b = ch.recv(30).base.to_numpy()  # clean LGL: a bool_ copy
-        assert b.dtype == np.bool_ and list(b[:3]) == [True, False, True]
-        del b
-        ch.send(b"")
-        c = ch.recv(30).base.to_numpy()  # INT with an NA: float64
-        assert c.dtype == np.float64
-        assert c[0] == 1 and np.isnan(c[2]) and c[3] == 4
-        del c
-        ch.send(b"")
-        d = ch.recv(30).base.to_numpy()  # clean INT: the view
-        assert d.dtype == np.int32 and not d.flags.writeable
-        assert d[0] == 1 and d[-1] == 100
-        del d
-        ch.send(b"")
+        export_then_ack(
+            ch,
+            ch.recv(30).base,
+            lambda view: view.to_numpy(),
+            lambda arr: check(arr, np.int32, [1, 0, -(2**31)]),
+        )
+        export_then_ack(
+            ch,
+            ch.recv(30).base,
+            lambda view: view.to_numpy(),
+            lambda arr: check(arr, np.bool_, [True, False, True], True),
+        )
+        export_then_ack(
+            ch,
+            ch.recv(30).base,
+            lambda view: view.to_numpy(),
+            check_int_na,
+        )
+        export_then_ack(
+            ch,
+            ch.recv(30).base,
+            lambda view: view.to_numpy(),
+            check_clean_int,
+        )
     finally:
         ch.close()
 
@@ -1665,9 +1701,7 @@ mizu::mizu_recv(ch, timeout = 60)
         ch.send(b"")
         for want_type in (pa.float64(), pa.bool_()):
             arr = ch.recv(30)
-            view = getattr(arr, "base", None)
-            while view is not None and not hasattr(view, "refcount"):
-                view = getattr(view, "base", None)
+            view = _exporter(arr)
             assert view is not None  # a view, not a copy
             a = pa.array(view)
             assert a.type == want_type and a.null_count == 1
@@ -1690,9 +1724,7 @@ mizu::mizu_recv(ch, timeout = 60)
     ch = pymizu.Channel.create(src, launcher=r_mizu)
     try:
         back = ch.recv(30)
-        view = getattr(back[0], "base", None)
-        while view is not None and not hasattr(view, "refcount"):
-            view = getattr(view, "base", None)
+        view = _exporter(back[0])
         assert view is not None  # a borrowed leaf view, not a copy
         assert pa.array(view).null_count == 1
         ch.send(b"")
@@ -1823,10 +1855,7 @@ def test_r_peer_strview_export_after_producer_death(r_mizu):
     # view itself still readable off its surviving mapping
     ch = pymizu.Channel.create(R_STRVIEW_DEATH, launcher=r_mizu)
     sview = ch.recv(30)
-    ch._proc.kill()
-    assert ch.close() is True
-    ch._proc.wait(timeout=10)
-    pymizu.prune()
+    kill_and_reap(ch)
     assert sview.to_list()[3] == "y"
     with pytest.raises(pymizu.MizuError):
         sview.__arrow_c_array__()
@@ -2310,6 +2339,10 @@ report(data.frame(x = 1:40000, l = I(as.list(1:40000))))
 report(structure(1e13, class = "difftime", units = "secs"))
 """
     ch = pymizu.Channel.create(src, launcher=r_mizu)
+
+    def check_complex(col):
+        assert col.dtype == np.complex128
+
     try:
         m = ch.recv(60)  # a logical matrix with NA: int32, the sentinel
         assert m.dtype == np.int32 and m.shape == (2, 1)
@@ -2329,15 +2362,13 @@ report(structure(1e13, class = "difftime", units = "secs"))
             ch.recv(60)
         ch.send(True)
         # the complex column of a region frame
-        f = ch.recv(60)
-        assert f.to_dict()["z"].dtype == np.complex128
-        # release the frame's region before the next stage: on Linux a
-        # free-list miss with lent regions outstanding churns the channel
-        # to the copy tiers (a macOS create is lazy, so only Linux pays),
-        # and the next send then dies at R's send-side whitelist
-        del f
-        gc.collect()
-        ch.send(True)
+        export_then_ack(
+            ch,
+            ch.recv(60),
+            lambda frame: frame.to_dict()["z"],
+            check_complex,
+            ack=True,
+        )
         # the read errors (each payload consumed, the channel unharmed)
         for msg in [
             "attributed list",
@@ -2595,14 +2626,6 @@ mizu::mizu_send(ch, inherits(df$u, "difftime") &&
         assert ch.recv(30) is True
     finally:
         ch.close()
-
-
-def _exporter(arr):
-    # the _ShmView at the end of the .base chain (test_arrow.py's helper)
-    base = getattr(arr, "base", None)
-    while base is not None and not hasattr(base, "refcount"):
-        base = getattr(base, "base", None)
-    return base
 
 
 def test_crosslang_real_relay_via_arrow_exact(r_mizu):

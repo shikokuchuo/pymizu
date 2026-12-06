@@ -8,11 +8,13 @@ the test process; a spawned worker's sys.path[0] is the repo root already.
 
 import array
 import ctypes
+import gc
 import os
 import random
 import sys
 import threading
 import time
+from contextlib import contextmanager
 
 import pymizu
 from pymizu import _pymizu
@@ -22,6 +24,7 @@ CAPS_R_REF = CAPS_R | _pymizu.MIZU_CAP_MIZL_REF
 CAPS_R_TASKREF = CAPS_R_REF | _pymizu.MIZU_CAP_TASKREF
 FOREIGN_SLOT = 1024
 FOREIGN_ARENA = 1 << 16
+CHURN_FALLBACK = sys.platform == "linux"
 
 try:
     import numpy as np
@@ -45,6 +48,43 @@ def raw_pool(
         result_slots,
         slot_size,
     )
+
+
+def kill_and_reap(ch):
+    ch._proc.kill()
+    assert ch.close() is True
+    ch._proc.wait(timeout=10)
+    pymizu.prune()
+
+
+@contextmanager
+def r_view_peer(sends, launcher):
+    src = sends + "\nmizu::mizu_recv(ch, timeout = 30)\n"
+    ch = pymizu.Channel.create(src, launcher=launcher)
+    try:
+        yield ch
+        ch.send("ack")
+    finally:
+        ch.close()
+
+
+def _check_export(value, export, check):
+    exported = export(value)
+    check(exported)
+
+
+def export_then_ack(ch, value, export, check, ack=b""):
+    _check_export(value, export, check)
+    del value
+    gc.collect()
+    ch.send(ack)
+
+
+def _exporter(arr):
+    base = getattr(arr, "base", None)
+    while base is not None and not hasattr(base, "refcount"):
+        base = getattr(base, "base", None)
+    return base
 
 
 def fill_ring(handle, frame):
@@ -81,6 +121,88 @@ def err_detail_budget(inline_max, remote_type, message):
     )
     message_n = encoded_floor(message, min(inline_max // 2, avail - type_n))
     return avail - type_n - message_n
+
+
+def _ix_value_end(stream, pos):
+    tag = stream[pos]
+    if tag == 0x00:
+        return pos + 1
+    if tag == 0x01:
+        return pos + 2
+    if tag in (0x02, 0x03):
+        return pos + 9
+    if tag == 0x04:
+        n = int.from_bytes(stream[pos + 1 : pos + 5], "little", signed=True)
+        return pos + 5 + max(n, 0)
+    if tag == 0x05:
+        n = int.from_bytes(stream[pos + 1 : pos + 9], "little")
+        return pos + 9 + n
+    if tag == 0x0E:
+        n = int.from_bytes(stream[pos + 1 : pos + 9], "little")
+        return pos + 9 + n * 8
+    if 0x06 <= tag <= 0x0A:
+        n = int.from_bytes(stream[pos + 1 : pos + 9], "little")
+        width = (4, 4, 8, 16, 1)[tag - 0x06]
+        return pos + 9 + n * width
+    if tag == 0x0B:
+        n = int.from_bytes(stream[pos + 1 : pos + 9], "little")
+        pos += 9
+        for _ in range(n):
+            size = int.from_bytes(stream[pos : pos + 4], "little", signed=True)
+            pos += 4 + max(size, 0)
+        return pos
+    if tag == 0x0C:
+        n = int.from_bytes(stream[pos + 1 : pos + 9], "little")
+        pos += 9
+        for _ in range(n):
+            pos = _ix_value_end(stream, pos)
+        return pos
+    if tag == 0x0D:
+        n = int.from_bytes(stream[pos + 1 : pos + 9], "little")
+        pos += 9
+        for _ in range(n):
+            size = int.from_bytes(stream[pos : pos + 4], "little")
+            pos += 4 + size
+            pos = _ix_value_end(stream, pos)
+        return pos
+    if tag == 0x0F:
+        pos = _ix_value_end(stream, pos + 1)
+        return _ix_value_end(stream, pos)
+    if tag == 0x10:
+        return pos + 17
+    if tag == 0x13:
+        return pos + 2 + stream[pos + 1]
+    raise ValueError(f"unsupported interop tag 0x{tag:02x}")
+
+
+def task_field_offsets(stream, offset=None):
+    if offset is None:
+        offset = 2 if stream[:2] == b"I\x01" else 0
+    assert stream[offset] == 0x12
+    assert stream[offset + 2] in (0, 1)
+    code = offset + 13
+    positional = _ix_value_end(stream, code)
+    named = _ix_value_end(stream, positional)
+    assert stream[named] == 0x0D
+    n = int.from_bytes(stream[named + 1 : named + 9], "little")
+    pos = named + 9
+    keys = []
+    key_ends = []
+    for _ in range(n):
+        size = int.from_bytes(stream[pos : pos + 4], "little")
+        keys.append(pos + 4)
+        pos += 4 + size
+        key_ends.append(pos)
+        pos = _ix_value_end(stream, pos)
+    return {
+        "code": code,
+        "code_value": code + 5,
+        "positional": positional,
+        "named": named,
+        "keys": keys,
+        "key_ends": key_ends,
+        "end": pos,
+    }
 
 
 def square(x):
@@ -436,7 +558,9 @@ def nested_map(n):
     return pool.map(square, list(range(n))).collect()
 
 
-def fail_or_sleep(i, bad, t):
+def fail_or_sleep(i, bad, t, marker):
+    with open(marker, "a") as f:
+        f.write(f"{i}\n")
     if i == bad:
         raise ValueError(f"element {i}")
     time.sleep(t)
@@ -446,6 +570,12 @@ def fail_or_sleep(i, bad, t):
 def sleep_ident(t):
     time.sleep(t)
     return t
+
+
+def wait_for_file(marker):
+    while not os.path.exists(marker):
+        time.sleep(0.001)
+    return marker
 
 
 ECHO_PEER = """
@@ -478,6 +608,94 @@ def parked_thread(fn):
     th.start()
     assert at_door.wait(5)
     return th, results
+
+
+def observe_wakes(loop, monkeypatch):
+    calls = []
+    real = loop.call_soon_threadsafe
+
+    def observed(*args):
+        calls.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", observed)
+    return calls
+
+
+class DeadlineScript:
+    def __init__(self, *checkpoints):
+        self.checkpoints = checkpoints
+        self.calls = 0
+
+    def at(self, name):
+        def expired():
+            assert self.calls < len(self.checkpoints), f"extra check: {name}"
+            assert name == self.checkpoints[self.calls]
+            self.calls += 1
+            return self.calls == len(self.checkpoints)
+
+        return expired
+
+    def assert_consumed(self):
+        assert self.calls == len(self.checkpoints)
+
+
+def wait_until(predicate, timeout=5.0, message="condition not met"):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, message
+        time.sleep(0.001)
+
+
+def wait_in_flight(pool, timeout=10.0):
+    wait_until(
+        lambda: any(w["in_flight"] != -1 for w in pool.dump()["workers"]),
+        timeout,
+        "worker did not claim a task",
+    )
+
+
+def wait_workers_idle(pool, timeout=10.0):
+    wait_until(
+        lambda: all(w["in_flight"] == -1 for w in pool.dump()["workers"]),
+        timeout,
+        "workers did not become idle",
+    )
+
+
+def wait_queued(pool, timeout=10.0):
+    wait_until(
+        lambda: any(s["queued"] for s in pool.dump()["submitters"]),
+        timeout,
+        "no task reached the injection queue",
+    )
+
+
+def wait_worker_parked(pool, slot=0, timeout=10.0):
+    wait_until(
+        lambda: pool.dump()["workers"][slot]["parked"],
+        timeout,
+        "worker did not park",
+    )
+
+
+def wait_collect_parked(pool, timeout=5.0):
+    wait_until(
+        lambda: pool.dump()["local"]["collect_parks"] > 0,
+        timeout,
+        "collect did not park",
+    )
+
+
+def assert_map_region_unlinked(name):
+    if os.name == "nt":
+        return
+    try:
+        _pymizu._map_open(name)
+    except pymizu.ShmError as e:
+        assert "cannot open map region" in str(e)
+    else:
+        raise AssertionError("map region still resolves")
 
 
 def wait_guard_held(poll, timeout=5.0):

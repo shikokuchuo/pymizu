@@ -332,6 +332,26 @@ def _raw_accessor(view: _Any, tag: int) -> _Callable[[int], _Any]:
     return view.cast(_TAG_MV[tag]).__getitem__
 
 
+def _read_native_desc(
+    raw: bytes, capsule: _Any, raw_x: bool, x_tag: int
+) -> tuple:
+    """Decode a native descriptor on context-cache fill only; blob chunks
+    unpack their own descriptors directly."""
+    d = _pickle.loads(raw)
+    if raw_x:
+        fn, args, kwargs = d
+        get = _raw_accessor(_pymizu._map_x_view(capsule), x_tag)
+    elif len(d) == 3:
+        # a streaming map's descriptor: x never staged, the chunk
+        # tasks bring their own slices
+        fn, args, kwargs = d
+        get = None
+    else:
+        fn, args, kwargs, x = d
+        get = x.__getitem__
+    return fn, args, kwargs, get
+
+
 def _map_ctx(name: str, private_single: bool = False) -> _Ctx:
     """Attach a context, caching it unless a runner's one-morsel miss owns
     it privately. Native streaming chunks use the default caching path."""
@@ -354,19 +374,10 @@ def _map_ctx(name: str, private_single: bool = False) -> _Ctx:
                 if raw_x
                 else _view_accessor(x)
             )
-        elif raw_x:
-            fn, args, kwargs = _pickle.loads(raw)
-            get = _raw_accessor(_pymizu._map_x_view(capsule), hdr["x_tag"])
         else:
-            d = _pickle.loads(raw)
-            if len(d) == 3:
-                # a streaming map's descriptor: x never staged, the chunk
-                # tasks bring their own slices
-                fn, args, kwargs = d
-                get = None
-            else:
-                fn, args, kwargs, x = d
-                get = x.__getitem__
+            fn, args, kwargs, get = _read_native_desc(
+                raw, capsule, raw_x, hdr["x_tag"]
+            )
         ctx = _Ctx(
             capsule,
             fn,
@@ -725,6 +736,18 @@ def _probe_x(
     return probe, x, n
 
 
+_NO_X = object()
+
+
+def _native_desc(
+    fn: _Any, args: tuple, kwargs: dict, x: _Any = _NO_X
+) -> bytes:
+    """Pickle the native descriptor, omitting x on raw and streaming paths."""
+    return _pymizu._pickle_dumps(
+        (fn, args, kwargs) if x is _NO_X else (fn, args, kwargs, x)
+    )
+
+
 def _write_desc(
     spec: bool,
     fn: _Any,
@@ -750,8 +773,10 @@ def _write_desc(
             None if probe is not None else x,
             lang,
         )
-    return _pymizu._pickle_dumps(
-        (fn, args, kwargs) if probe is not None else (fn, args, kwargs, x)
+    return (
+        _native_desc(fn, args, kwargs)
+        if probe is not None
+        else _native_desc(fn, args, kwargs, x)
     )
 
 
@@ -886,7 +911,7 @@ def pool_map(
         and plan.tprobe is None
         and (probe is None or probe[2] <= inline_entry)
     ):
-        cand = _pymizu._pickle_dumps((fn, plan.args, plan.kwargs, x))
+        cand = _native_desc(fn, plan.args, plan.kwargs, x)
         worst = _pymizu._pickle_dumps((_chunk, (cand, n, n, seed_spec), {}))
         if len(worst) <= inline_entry:
             blob = cand
@@ -1601,8 +1626,8 @@ class Map:
         "ranges",
         "capsule",
         "name",
-        "run",
-        "pm",
+        "window",
+        "prepared",
         "_done",
         "_settled",
         "_promised",
@@ -1624,8 +1649,8 @@ class Map:
         self.ranges: list = []
         self.capsule = None
         self.name = None
-        self.run = None  # the streaming window state
-        self.pm = None  # the PreparedMap back-reference, or None
+        self.window: _StreamWindow | _StreamWindowSpec | None = None
+        self.prepared: PreparedMap | None = None
         self._done = False
         self._settled = False  # the collect has finished
         self._promised = False
@@ -1747,7 +1772,7 @@ class Map:
         self.ranges = ranges
         if plan.spec:
             _seed_wire_stream(self.seed, n, plan.lang)
-            self.run = _StreamWindowSpec(
+            self.window = _StreamWindowSpec(
                 self.pool,
                 ranges,
                 w,
@@ -1758,14 +1783,14 @@ class Map:
                 template,
                 self.seed,
             )
-            return not self.run.refill(remaining, expired)
-        desc = _pymizu._pickle_dumps((fn, plan.args, plan.kwargs))
+            return not self.window.refill(remaining, expired)
+        desc = _native_desc(fn, plan.args, plan.kwargs)
         name, capsule = _pymizu._map_stage(
             desc, None, n, 1, template, plan.convert, plan.lang
         )
         self.capsule = capsule
         self.name = name
-        self.run = _StreamWindow(
+        self.window = _StreamWindow(
             self.pool,
             name,
             ranges,
@@ -1774,11 +1799,11 @@ class Map:
             _stream_slicer(x, probe),
             plan.tprobe is not None,
         )
-        return not self.run.refill(remaining, expired)
+        return not self.window.refill(remaining, expired)
 
     def _tasks(self) -> list:
         """The run's task handles — a streaming window's live on it."""
-        run = self.run
+        run = self.window
         return run.handles if run is not None else self.handles
 
     def _cancel_capsules(self, close: bool) -> None:
@@ -1787,19 +1812,19 @@ class Map:
         unlinking them too when `close` (explicit cancellation keeps every
         region mapped; an unclean cleanup closes all except a transferred
         view region)."""
-        if self.pm is None:
+        if self.prepared is None:
             if self.capsule is not None:
                 _pymizu._map_cancel_set(self.capsule)
                 if close and not self._transferred:
                     _pymizu._map_close(self.capsule)
                     self.capsule = None
-        elif self.pm._capsule is not None:
-            _pymizu._map_cancel_set(self.pm._capsule)
+        elif self.prepared._capsule is not None:
+            _pymizu._map_cancel_set(self.prepared._capsule)
             if close and not self._transferred:
-                self.pm._capsule = None
-                self.pm._name = None
-        run = self.run
-        if run is not None and run.spec:
+                self.prepared._capsule = None
+                self.prepared._name = None
+        run = self.window
+        if isinstance(run, _StreamWindowSpec):
             for i, cap in enumerate(run.capsules):
                 if cap is not None:
                     _pymizu._map_cancel_set(cap)
@@ -1846,8 +1871,8 @@ class Map:
                 out.extend(v)
             return out
         if self.kind == "stream":
-            assert self.run is not None  # set by _open_stream / run()
-            out = self.run.drive(remaining, expired)
+            assert self.window is not None  # set by _open_stream / run()
+            out = self.window.drive(remaining, expired)
             if out is pymizu.TIMEOUT or plan.spec or plan.tprobe is None:
                 return out
             return self._take_view()
@@ -1883,9 +1908,9 @@ class Map:
         )
         if transferred:
             self._transferred = True
-            if self.pm is not None:
-                self.pm._capsule = None
-                self.pm._name = None
+            if self.prepared is not None:
+                self.prepared._capsule = None
+                self.prepared._name = None
         return out
 
     def _cleanup(self) -> None:
@@ -1921,7 +1946,7 @@ class Map:
             # not splice into a result
             raise pymizu.CancelledError("pymizu: map cancelled")
         if (
-            self.pm is None
+            self.prepared is None
             and not self._transferred
             and self.capsule is not None
         ):
@@ -2056,11 +2081,11 @@ class Map:
             return
         try:
             self.cancel()
-            if self.pm is not None:
+            if self.prepared is not None:
                 # an uncollected run is unclean: drop the stage, so the
                 # next run restages into a fresh region
-                self.pm._capsule = None
-                self.pm._name = None
+                self.prepared._capsule = None
+                self.prepared._name = None
         except Exception:
             pass
 
@@ -2161,9 +2186,7 @@ class PreparedMap:
         self._n = n
         live, free_rs, inj_cap, _ = self._pool._h._map_caps()
         if plan.stream:
-            self._desc = _pymizu._pickle_dumps(
-                (self._fn, plan.args, plan.kwargs)
-            )
+            self._desc = _native_desc(self._fn, plan.args, plan.kwargs)
             _, self._ranges = _stream_window_params(plan, n, live, free_rs)
             return
         self._desc = _write_desc(
@@ -2334,7 +2357,7 @@ class PreparedMap:
         name = self._name
         assert name is not None  # n > 0 stages at prepare / restage above
         m = Map(pool, plan)
-        m.pm = self
+        m.prepared = self
         m.n = self._n
         m.live = live
         m.seed = seed_spec
@@ -2344,7 +2367,7 @@ class PreparedMap:
             m.ranges = self._ranges
             m.capsule = self._capsule
             m.name = name
-            m.run = _StreamWindow(
+            m.window = _StreamWindow(
                 pool,
                 name,
                 self._ranges,
@@ -2354,7 +2377,7 @@ class PreparedMap:
                 _stream_slicer(self._x, self._probe),
                 plan.tprobe is not None,
             )
-            timed_out = not m.run.refill(remaining, expired)
+            timed_out = not m.window.refill(remaining, expired)
         else:
             m.kind = "region"
             m.capsule = self._capsule

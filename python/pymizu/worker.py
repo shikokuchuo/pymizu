@@ -15,6 +15,7 @@ import pymizu
 from pymizu import _TOKEN_RE, _pymizu
 
 _EXIT_RETIRED = _pymizu.MIZU_EXIT_RETIRED
+_LINGER_BEAT = 1.0
 
 
 def main() -> int:
@@ -56,7 +57,7 @@ def main() -> int:
     # results: plain bounded sleeps, since no unpark can reach a released
     # slot; shutdown or owner death ends the linger
     while retired and not handle.lame_duck():
-        time.sleep(1)
+        time.sleep(_LINGER_BEAT)
     return status
 
 

@@ -2,13 +2,17 @@
 
 import pathlib
 import re
+import tomllib
 
 import pytest
 from packaging.version import Version
 
 import pymizu
 
-DOCS = pathlib.Path(__file__).parent.parent / "docs" / "great-docs.yml"
+ROOT = pathlib.Path(__file__).parent.parent
+DOCS = ROOT / "docs" / "great-docs.yml"
+PRE_COMMIT = ROOT / ".pre-commit-config.yaml"
+PYPROJECT = ROOT / "pyproject.toml"
 
 # the exports with no entry on the API reference page: the sentinel
 # singletons are documented under Sentinel, and the version is metadata
@@ -29,6 +33,26 @@ def test_version_is_set():
     # "0.0.0" is the PackageNotFoundError fallback: no installed metadata
     assert pymizu.__version__ != "0.0.0"
     Version(pymizu.__version__)  # PEP 440, else InvalidVersion
+
+
+@pytest.mark.skipif(
+    not PRE_COMMIT.is_file(),
+    reason="pre-commit configuration is checkout-only",
+)
+def test_ruff_pre_commit_matches_dev_extra():
+    with PYPROJECT.open("rb") as f:
+        project = tomllib.load(f)
+    dev = project["project"]["optional-dependencies"]["dev"]
+    pins = [
+        req.removeprefix("ruff==") for req in dev if req.startswith("ruff==")
+    ]
+    assert len(pins) == 1
+    match = re.search(
+        r"repo: https://github.com/astral-sh/ruff-pre-commit\s+rev: v([^\s]+)",
+        PRE_COMMIT.read_text(),
+    )
+    assert match is not None
+    assert match[1] == pins[0]
 
 
 def test_public_api():

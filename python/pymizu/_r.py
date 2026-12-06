@@ -17,17 +17,17 @@ from typing import Any as _Any
 
 from pymizu._pymizu import MizuError
 
-# Feature probe: an installed mizu whose mizu_channel takes a source string
-# (the MIZU_DROP_SOURCE path). Prints the static runner path and the
-# library paths, one per line; exit status 1 when unsupported, the reason
-# (and the library paths searched) on stderr for the launcher's error.
+# Feature probe: mizu 0.1.0 introduced source strings (MIZU_DROP_SOURCE).
+# Prints the static runner path and the library paths, one per line; exit
+# status 1 when unsupported, the reason (and the library paths searched) on
+# stderr for the launcher's error.
 _PROBE = (
     'inst <- requireNamespace("mizu", quietly = TRUE); '
-    'ok <- inst && grepl("source string", '
-    'paste(deparse(mizu::mizu_channel), collapse = " ")); '
+    'ok <- inst && packageVersion("mizu") >= "0.1.0"; '
     'if (!inst) message("no package mizu in: ", '
     'paste(.libPaths(), collapse = ", ")) '
-    'else if (!ok) message("the installed mizu lacks source string support"); '
+    'else if (!ok) message("the installed mizu predates '
+    'source string support"); '
     "if (ok) cat("
     'system.file("scripts", "mizu-child.R", package = "mizu"), "\\n", '
     'paste(.libPaths(), collapse = "\\n"), '

@@ -5,6 +5,7 @@ and the interrupt backstop — over real spawned workers."""
 
 import operator
 import os
+import pickle
 import random
 import signal
 import sys
@@ -13,6 +14,8 @@ import time
 
 import pytest
 from tests.helpers import (
+    DeadlineScript,
+    assert_map_region_unlinked,
     bad_template,
     current_rng_or_none,
     fail_at,
@@ -51,6 +54,9 @@ from tests.helpers import (
     sleep_on,
     sleep_then,
     square,
+    wait_in_flight,
+    wait_queued,
+    wait_workers_idle,
 )
 
 import pymizu
@@ -182,6 +188,61 @@ def test_map_region_path(pool):
     assert m.collect() == x
 
 
+def test_map_native_descriptor_pickle_shape():
+    from pymizu import _map
+
+    args = (2,)
+    kwargs = {"c": 1}
+    d = pickle.loads(_map._native_desc(mul_add, args, kwargs))
+    assert type(d) is tuple
+    assert len(d) == 3
+    assert d == (mul_add, args, kwargs)
+
+    x = [3, 4]
+    d = pickle.loads(_map._native_desc(mul_add, args, kwargs, x))
+    assert type(d) is tuple
+    assert len(d) == 4
+    assert d == (mul_add, args, kwargs, x)
+
+
+def test_map_raw_x_descriptor_pickle_omits_x():
+    from pymizu import _map
+
+    args = (2,)
+    kwargs = {"c": 1}
+    x = b"\x03\x04"
+    probe = pymizu._pymizu._map_probe_x(x, False)
+    desc = _map._write_desc(
+        False, mul_add, args, kwargs, x, probe, _map._LANG_PYTHON
+    )
+    d = pickle.loads(desc)
+    assert type(d) is tuple
+    assert len(d) == 3
+    assert d == (mul_add, args, kwargs)
+
+
+def test_map_stream_descriptor_pickle_omits_x(pool):
+    args = (2,)
+    kwargs = {"c": 1}
+    m = pool.map(mul_add, [3, 4], args=args, kwargs=kwargs, stream=True)
+    d = pickle.loads(pymizu._pymizu._map_desc(m.capsule))
+    assert type(d) is tuple
+    assert len(d) == 3
+    assert d == (mul_add, args, kwargs)
+    assert m.collect() == [7, 9]
+
+    pm = pool.map_prepare(
+        mul_add, [3, 4], args=args, kwargs=kwargs, stream=True
+    )
+    try:
+        d = pickle.loads(pm._desc)
+        assert type(d) is tuple
+        assert len(d) == 3
+        assert d == (mul_add, args, kwargs)
+    finally:
+        pm.close()
+
+
 def test_map_single_morsel_runner_context_not_cached(pool):
     m = pool.map(map_ctx_names, list(range(region_n(pool))), n_chunks=1)
     out = m.collect()
@@ -221,11 +282,7 @@ def test_map_clean_one_shot_collect_closes_region(pool):
     assert m.collect() == list(range(region_n(pool)))
     assert m.capsule is None
     assert pymizu._pymizu._map_close(capsule) is None  # idempotent
-    # POSIX unlinks the name at close; a Win32 file mapping's name lives
-    # on while any handle (a worker's cached context) is open
-    if sys.platform != "win32":
-        with pytest.raises(pymizu.ShmError, match="cannot open map region"):
-            pymizu._pymizu._map_open(name)
+    assert_map_region_unlinked(name)
 
 
 def test_map_late_runner_after_clean_close(pool, monkeypatch):
@@ -243,14 +300,10 @@ def test_map_late_runner_after_clean_close(pool, monkeypatch):
     name = m.name
     assert m.collect(timeout=30) == list(range(region_n(pool)))
     assert m.capsule is None
-    if sys.platform != "win32":
-        with pytest.raises(pymizu.ShmError, match="cannot open map region"):
-            pymizu._pymizu._map_open(name)
+    assert_map_region_unlinked(name)
     # the delayed open after the unlink fails (POSIX) or claims the
     # exhausted cursor; the cancelled task absorbs both
-    while any(w["in_flight"] != -1 for w in pool.dump()["workers"]):
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
+    wait_workers_idle(pool)
     assert pool.map(square, [2], timeout=15).collect() == [4]
 
 
@@ -360,15 +413,25 @@ def test_map_error_index(pool):
     assert "element 4" in str(exc)
 
 
-def test_map_fail_fast(pool):
-    # the failing element's runner sets the cancel word: peers stop within
-    # ~a batch instead of draining the remaining (slow) elements
-    start = time.monotonic()
+def test_map_fail_fast(pool, tmp_path):
+    # the failing element's runner sets the cancel word: each peer stops
+    # after its current one-element batch instead of draining the cursor
+    import numpy as np
+
+    marker = tmp_path / "executed"
     with pytest.raises(pymizu.TaskError):
-        pool.map(fail_or_sleep, list(range(8)), args=(0, 5.0)).collect()
-    assert time.monotonic() - start < 5.0
+        pool.map(
+            fail_or_sleep,
+            list(range(8)),
+            args=(0, 5.0, str(marker)),
+            n_chunks=8,
+            template=np.zeros(8, dtype=np.int64),
+        ).collect()
     # collection returns while a peer is inside its slow element; wait it out
     assert pool.stop(timeout=10) is True
+    executed = marker.read_text().splitlines()
+    assert "0" in executed
+    assert len(executed) <= 2
 
 
 def test_map_timeout(pool):
@@ -396,6 +459,7 @@ def test_map_region_cancel_mid_collect(pool):
         list(range(region_n(pool))),
         args=(set(range(region_n(pool))), 0.05),
     )
+    wait_queued(pool)
     timer = threading.Timer(0.2, m.cancel)
     timer.start()
     try:
@@ -434,13 +498,7 @@ def test_map_queued_behind_a_dead_worker_fails_not_hangs():
     try:
         pid = p.dump()["workers"][0]["pid"]
         blocker = p.submit(sleep_ident, 30.0)
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if any(w["in_flight"] != -1 for w in p.dump()["workers"]):
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail("worker did not claim the blocker")
+        wait_in_flight(p)
         x = np.arange(1000.0)  # a raw x section: the region path
         out, err = [], []
 
@@ -452,13 +510,7 @@ def test_map_queued_behind_a_dead_worker_fails_not_hangs():
 
         t = threading.Thread(target=run)
         t.start()
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if any(s["queued"] for s in p.dump()["submitters"]):
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail("map runners did not queue")
+        wait_queued(p)
         # SIGTERM on Windows: TerminateProcess, a hard kill either way
         os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
         t.join(timeout=30)
@@ -1352,16 +1404,17 @@ def test_collect_region_deferral_timeout(pool):
     try:
         h = pool.submit(sleep_ident, 1)
         remaining, _ = _map._deadline(10)
-        checks = iter([False, True])
+        script = DeadlineScript("collect", "collect")
         out = _map._collect_region(
             pool,
             capsule,
             [h],
             6,
             remaining,
-            lambda: next(checks),
+            script.at("collect"),
         )
         assert out is pymizu.TIMEOUT
+        script.assert_consumed()
         h.cancel()
     finally:
         _map._ctx_cache.pop(name, None)

@@ -27,6 +27,7 @@ import pymizu
 from pymizu import _pymizu
 
 PAYLOAD = b"x" * (1 << 20)  # 1 MB: a staging window wide enough for overlap
+TASK_S = 2.0
 
 
 def test_channel_concurrent_verbs_raise():
@@ -317,12 +318,12 @@ def test_pool_stop_excludes_polls_and_reads(tmp_path):
     # polls and the GIL-held reads bypass the role guards by design, so
     # the stop gate parks them until the stop returns (before it, a poll
     # hammering collect(0) / info() under a stop read freed memory). The
-    # worker's 2 s task keeps the stop's core call open, the marker file
+    # worker's task keeps the stop's core call open, the marker file
     # proving it started; every poll that lands inside it must wait it
     # out, then meet the released handle
     pool = pymizu.Pool.create(1)
     marker = str(tmp_path / "started")
-    t = pool.submit(touch_then_sleep, marker, 2.0)
+    t = pool.submit(touch_then_sleep, marker, TASK_S)
     first_error = []
     polled = []
 
@@ -370,9 +371,9 @@ def test_pool_stop_excludes_polls_and_reads(tmp_path):
     assert first_error, "the released handle must answer the polls"
     at, err = first_error[0]
     assert "closed" in str(err)
-    # held through the stop, which cannot end before the task's 2 s does:
+    # held through the stop, which cannot end before the task does:
     # the polls failed only once the handle was released, not early
-    assert at - start > 1.0
+    assert at - start > TASK_S / 2
     with pytest.raises(pymizu.MizuError):
         pool.info()
     assert t.state == "collected"

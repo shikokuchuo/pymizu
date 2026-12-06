@@ -10,7 +10,7 @@ import threading
 import time
 
 import pytest
-from tests.helpers import fail_at, sleep_ident, square
+from tests.helpers import fail_at, sleep_ident, square, wait_until
 
 import pymizu
 
@@ -732,11 +732,15 @@ def test_stop_racing_a_listener_drain_no_deadlock(pool):
             pool._h._notify_rearm()
 
     pool._h._notify_arm(None, drain)
-    pool._h._task_notify([pool.submit(sleep_ident, 0.5)], True)
+    task = pool.submit(sleep_ident, 0.5)
+    pool._h._task_notify([task], True)
     assert entered.wait(5)
     stopper = threading.Thread(target=pool.stop)
     stopper.start()
-    time.sleep(0.2)  # the stop raises the gate word, then enters the core
+    wait_until(
+        lambda: task.state == "collected",
+        message="stop did not raise its gate",
+    )
     release.set()
     stopper.join(10)
     assert not stopper.is_alive()

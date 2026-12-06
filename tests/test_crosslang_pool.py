@@ -14,7 +14,7 @@ import sys
 import time
 
 import pytest
-from tests.helpers import CAPS_R, raw_pool
+from tests.helpers import CAPS_R, raw_pool, wait_until
 
 import pymizu
 from pymizu import _pymizu
@@ -191,10 +191,12 @@ def test_nested_submit_keeps_the_foreign_result_policy(r_pool):
 
 def test_collect_any_all_cross_language(r_pool):
     t1 = r_pool.submit(pymizu.call(source="1 + 1"))
-    # the 1s sleep keeps the error from winning the collect_any race
     t2 = r_pool.submit(pymizu.call(source='Sys.sleep(1)\nstop("boom")'))
+    wait_until(lambda: t1.state == "ok", message="winning task did not settle")
     idx, value = r_pool.collect_any([t1, t2])
     assert (idx, value) == (0, 2)
+    with pytest.raises(pymizu.TaskError):
+        t2.collect(timeout=5)
     t3 = r_pool.submit(pymizu.call(source="1 + 1"))
     t4 = r_pool.submit(pymizu.call(source='stop("boom")'))
     with pytest.raises(pymizu.TaskError) as ei:
