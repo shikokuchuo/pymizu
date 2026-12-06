@@ -215,6 +215,8 @@ def test_runner_gen_pack_unpack():
     assert word == (0x80000001 << 32 | 0xFFFFFFFE) - 2**64
     assert word < 0
     assert _pymizu._runner_gen_unpack(word) == (0x80000001, 0xFFFFFFFE)
+    assert _pymizu._runner_gen_pack(0xFFFFFFFF, 0xFFFFFFFF) == -1
+    assert _pymizu._runner_gen_unpack(-1) == (0xFFFFFFFF, 0xFFFFFFFF)
     for ordinal, generation in ((-1, 0), (2**32, 0), (0, -1), (0, 2**32)):
         with pytest.raises(OverflowError):
             _pymizu._runner_gen_pack(ordinal, generation)
