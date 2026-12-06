@@ -2317,3 +2317,90 @@ likewise inside its spread.
 
 Status: full release suite 1241 pass / 60 expected skips; debug+hooks suite
 1299 pass / 2 skips; ruff, format, pyrefly, release-symbol and vendor checks green.
+
+## 2026-12-05 — Phase 3 two-field runner release A/B (5f5451c + working tree)
+
+A/B isolation, log only: `5f5451c` against the current uncommitted diff.
+Python 3.14.8, Apple clang 21 with the project's release `-O3 -flto`, M4 Pro;
+fresh non-editable installs into separate 3.14 venvs with identical flags,
+`SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0`, and no debug, test hooks or sanitizers.
+The workload is a same-language prepared `pymizu.call("builtins.abs")` map on
+one worker, `x = [-1.0, 2.0]` and `n_chunks = 2`. Each process warms up 100
+runs, then measures 2000; every run is collected and checked against
+`[1.0, 2.0]`. Submit times `PreparedMap.run()` only, roundtrip times run plus
+collect. Twenty alternating AB/BA pairs per row, two driver warmups per arm. A
+10000-iteration roundtrip confirmation uses the same 20-pair protocol. No
+best-known update.
+
+All table values are per run; spread is IQR followed by MAD.
+
+| row | baseline median (spread), us | candidate median (spread), us | paired difference median (spread), us | paired ratio median (spread) |
+|---|---:|---:|---:|---:|
+| submit | 8.262177 (0.137442; 0.066624) | 8.336368 (0.235831; 0.092770) | +0.018827 (0.347605; 0.171809) | 1.002208 (0.042686; 0.021060) |
+| roundtrip | 10.130731 (0.179613; 0.093897) | 10.226926 (0.193243; 0.097924) | +0.152399 (0.213562; 0.103045) | 1.015076 (0.021353; 0.010262) |
+| roundtrip confirmation | 10.154498 (0.225418; 0.107645) | 10.220983 (0.305534; 0.101617) | +0.090156 (0.276613; 0.184152) | 1.008980 (0.027262; 0.018151) |
+
+Submit is neutral. Roundtrip is slower in 15/20 pairs in each independent set
+(30/40 overall), with stable arm medians and paired ratios of 1.015 and 1.009.
+Although each paired IQR is wider than its median difference, the direction
+repeats across both sets: this is a small repeatable roundtrip regression for
+Phase 3 release review, not an accepted performance exception.
+
+Status: all three rows completed with every collected value verified; the
+roundtrip regression blocks Phase 3 as-is pending review of the candidate.
+
+## 2026-12-05 — Phase 3 factory-validation follow-up (5f5451c + working tree)
+
+The candidate removes the duplicate ordinal/generation uint32 conversions from
+`_runner_frame`. Exact-int shape checks remain there; full range validation
+still runs at staging before any write. The unchanged baseline and harness were
+reused with a fresh HEAD-plus-current-diff export and release install. The same
+20-pair rows and independent 10000-iteration confirmation ran with every value
+checked. No best-known update.
+
+All table values are per run; spread is IQR followed by MAD.
+
+| row | baseline median (spread), us | candidate median (spread), us | paired difference median (spread), us | paired ratio median (spread) |
+|---|---:|---:|---:|---:|
+| submit | 8.836165 (0.305459; 0.151371) | 9.309179 (0.391531; 0.146883) | +0.509576 (0.296168; 0.127602) | 1.057305 (0.032955; 0.016173) |
+| roundtrip | 11.395871 (0.592472; 0.295198) | 11.891113 (0.517499; 0.276186) | +0.490520 (0.966663; 0.389353) | 1.043115 (0.085000; 0.035606) |
+| roundtrip confirmation | 11.829046 (1.032729; 0.460877) | 12.936717 (1.146712; 0.647631) | +0.920361 (1.414430; 0.743904) | 1.073895 (0.124612; 0.065687) |
+
+Submit is slower in 19/20 pairs. Roundtrip is slower in 14/20 primary pairs and
+16/20 confirmation pairs (30/40 overall), with paired ratios of 1.043 and 1.074.
+The paired spreads remain substantial, but the direction and median cost repeat
+across both roundtrip sets. The factory-validation change does not resolve the
+previous regression: a repeatable roundtrip slowdown remains, and this run also
+shows a clear submit slowdown. Phase 3 remains blocked for performance review.
+
+## 2026-12-05 — Phase 3 controlled release confirmation
+
+This clean rebuild supersedes the earlier follow-up comparisons. Baseline, the
+retained Phase 3 candidate, and the factory-validation-removal experiment were
+built from verified sources into fresh Python 3.14.8 venvs under one minimal
+environment with setup.py's release `-O3 -flto -DNDEBUG` defaults. All 28
+compile commands and the link command match across arms after venv-path
+normalization; controller and spawned-worker package and extension hashes match
+within each arm. No debug, test hooks or sanitizers. The prepared-map workload,
+warmups and 20-pair/two-driver-warmup protocol are unchanged. No best-known
+update.
+
+Totals below are milliseconds per invocation; spread is IQR followed by MAD.
+Submit rows contain 2000 runs and roundtrip rows 10000. "Removal" is the
+factory-validation-removal experiment, not the retained candidate.
+
+| comparison | baseline median (spread) | candidate median (spread) | paired difference median (spread) | paired ratio median (spread) | candidate slower |
+|---|---:|---:|---:|---:|---:|
+| baseline → retained, submit | 17.8391 (0.7969; 0.4128) | 17.9221 (1.3792; 0.6201) | +0.1808 (1.5124; 0.8319) | 1.01040 (0.08582; 0.04699) | 11/20 |
+| baseline → retained, roundtrip | 116.7221 (9.4769; 4.2448) | 116.3094 (11.0454; 3.6700) | −1.2435 (14.5709; 4.9538) | 0.98923 (0.12518; 0.04005) | 9/20 |
+| baseline → removal, submit | 17.8592 (0.6445; 0.3296) | 18.8780 (0.7315; 0.2036) | +1.0772 (0.9558; 0.4932) | 1.06070 (0.05325; 0.02964) | 19/20 |
+| baseline → removal, roundtrip | 114.9386 (8.7232; 2.0499) | 121.0334 (3.4321; 1.0013) | +5.6055 (10.4913; 6.5677) | 1.04849 (0.09165; 0.05709) | 14/20 |
+| retained → removal, roundtrip | 117.1419 (9.6554; 3.8850) | 120.3410 (1.6312; 0.9362) | +1.9007 (11.0488; 5.1180) | 1.01641 (0.09340; 0.04498) | 12/20 |
+
+The retained candidate has no repeatable submit or roundtrip regression: the
+paired ratios sit inside their spreads and slower-pair counts are balanced. The
+validation-removal experiment provides no improvement and is slower against
+baseline; it was reverted, restoring the originally validated candidate
+byte-for-byte. Focused factory, writer, real in-process runner and typed-result
+checks are neutral to faster and agree with that decision. Phase 3's release
+performance gate is clear for the retained candidate.

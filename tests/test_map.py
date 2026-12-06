@@ -976,11 +976,13 @@ def test_map_cancel_word_hooks(pool):
     try:
         assert pymizu._pymizu._map_cancel_get(capsule) is False
         with pytest.raises(pymizu.TaskError, match="element 2"):
-            pool.submit(_map._runner_ix, name, 0, None).collect(timeout=10)
+            pool.submit(_map._runner_ix, name, 0, 0, None).collect(timeout=10)
         assert pymizu._pymizu._map_cancel_get(capsule) is True
         assert pymizu._pymizu._map_reset(capsule) == 1
         assert pymizu._pymizu._map_cancel_get(capsule) is False
-        out = pool.submit(_map._runner_ix, name, 0, None).collect(timeout=10)
+        out = pool.submit(_map._runner_ix, name, 0, 0, None).collect(
+            timeout=10
+        )
         assert out == ([], [])
     finally:
         _map._ctx_cache.pop(name, None)
@@ -1277,7 +1279,7 @@ def test_runner_ix_ordinal_out_of_range(pool):
     try:
         claim_n = pymizu._pymizu._map_header(capsule)["claim_n"]
         with pytest.raises(pymizu.MizuError, match="out of range"):
-            _map._runner_ix(name, claim_n << 32, None)
+            _map._runner_ix(name, claim_n, 0, None)
     finally:
         _map._ctx_cache.pop(name, None)
         pymizu._pymizu._map_close(capsule)

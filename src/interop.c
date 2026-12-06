@@ -35,7 +35,7 @@ static void ixr_cursor_err(void) {
 }
 
 static void store_na_r(uint8_t *dst) {
-  const uint64_t bits = PYMIZU_NA_REAL_BITS;
+  const uint64_t bits = MIZU_NA_REAL_R_BITS;
   memcpy(dst, &bits, 8);
 }
 
@@ -112,9 +112,10 @@ static int64_t attr_as_long(PyObject *obj, const char *name, int *ok) {
    the never-nest rule). The selection is arithmetic: the first candidate
    with total - size[i] + the conservative ref-leaf reservation <=
    inline_max is the zc node. */
+#define IXP_PLAN_MAX 16
 typedef struct {
-  PyObject *cand[16];
-  size_t size[16];
+  PyObject *cand[IXP_PLAN_MAX];
+  size_t size[IXP_PLAN_MAX];
   int ncand;
 } ixp_plan;
 
@@ -2091,7 +2092,7 @@ static PyObject *ixr_err(const mizu_ix_item *it) {
     (const char *) it->err_str[2].ptr, (Py_ssize_t) it->err_str[2].len);
   PyObject *eidx = NULL;
   if (tn == NULL || ms == NULL || tbs == NULL) goto fail;
-  if ((it->err_flags & 1u) != 0) {
+  if ((it->err_flags & MIZU_IX_ERR_HAS_INDEX) != 0) {
     eidx = PyLong_FromUnsignedLongLong(it->err_index);
     if (eidx == NULL) goto fail;
   }
@@ -2119,7 +2120,7 @@ static PyObject *ixr_value(mizu_ix *cur, const ixr_mode *mode) {
   switch (it.kind) {
   case MIZU_IX_NIL: Py_RETURN_NONE;
   case MIZU_IX_LGL:
-    if (it.u64[0] == 2) Py_RETURN_NONE;
+    if (it.u64[0] == MIZU_IX_LGL_NA) Py_RETURN_NONE;
     return PyBool_FromLong((long) it.u64[0]);
   case MIZU_IX_INT: {
     int64_t v;
@@ -2812,7 +2813,7 @@ static int ixr_column(mizu_ix *cur, fcol *c) {
       PyErr_NoMemory();
       return -1;
     }
-    v[0] = it.u64[0] == 2 ? MIZU_NA_INT32 : (int32_t) it.u64[0];
+    v[0] = it.u64[0] == MIZU_IX_LGL_NA ? MIZU_NA_INT32 : (int32_t) it.u64[0];
     c->kind = FCOL_LGL;
     c->n = 1;
     c->values = (uint8_t *) v;
@@ -3269,11 +3270,10 @@ static int frame_cols_hold_add(frame_cols *fc, const char *name,
    meeting one unadvertised is exactly that. */
 static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
                               fcol *c, frame_cols *fc, unsigned depth) {
-  char id[256];
-  /* the directory read caps a remote leaf's span at 255, but that cap is
-     the ext tier's (it may change without deprecation): keep the local
-     bound explicit ahead of the stack copy */
-  if (e->data_size < 1 || e->data_size >= (int64_t) sizeof id)
+  char id[MIZU_REF_ID_MAX + 1];
+  MIZU_STATIC_ASSERT(sizeof id == MIZU_REF_ID_MAX + 1,
+                     "the remote-leaf buffer includes its NUL byte");
+  if (e->data_size < 1 || e->data_size > MIZU_REF_ID_MAX)
     goto corrupt;
   memcpy(id, base + e->data_offset, (size_t) e->data_size);
   id[e->data_size] = '\0';
@@ -3356,7 +3356,7 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
       goto corrupt_release;
     const int32_t rtag = ref.sexptype & ~(int32_t) MIZU_MIZL_S4;
     na_free = ref.valid[0] == 0 && ref.valid[1] == -1 &&
-      (mizu_type_elt_size(rtag) != 0 || rtag == PYMIZU_MIZL_TAG_REF);
+      (mizu_type_elt_size(rtag) != 0 || rtag == MIZU_MIZL_TAG_REMOTE);
   }
 
   if (ref.length != e->length || ref.attrs_size != e->attrs_size ||
@@ -3412,7 +3412,7 @@ static int tree_column_fill(const uint8_t *base, const mizu_mizl_entry *e,
   const int32_t tag = e->sexptype & ~(int32_t) MIZU_MIZL_S4;
   const uint8_t *data = base + e->data_offset;
   const int64_t body = e->data_size - (int64_t) e->attrs_size;
-  if (tag == PYMIZU_MIZL_TAG_REF) {
+  if (tag == MIZU_MIZL_TAG_REMOTE) {
     if (depth >= MIZU_IX_DEPTH_MAX) goto deep;
     return tree_column_remote(base, e, c, fc, depth);
   }
@@ -3800,15 +3800,15 @@ static PyObject *tree_element(PyObject *owner, PyObject *loan,
     return mizu_py_strview_borrow(owner, loan, data, e.length,
                                   body - g.data);
   }
-  if (tag == PYMIZU_MIZL_TAG_REF) {
+  if (tag == MIZU_MIZL_TAG_REMOTE) {
     /* a remote leaf: resolve + the claim validation, the wrap a
        standalone view (its own owner — one loan per remote leaf; no
        handle ctx here, so the open rides no cache). The chain counts
        against the same depth cap — regions can reference in a cycle */
-    char id[256];
-    /* as in tree_column_remote: the 255 cap is the ext tier's — keep the
-       local bound explicit ahead of the stack copy */
-    if (e.data_size < 1 || e.data_size >= (int64_t) sizeof id)
+    char id[MIZU_REF_ID_MAX + 1];
+    MIZU_STATIC_ASSERT(sizeof id == MIZU_REF_ID_MAX + 1,
+                       "the remote-leaf buffer includes its NUL byte");
+    if (e.data_size < 1 || e.data_size > MIZU_REF_ID_MAX)
       goto newer;
     if (depth >= MIZU_IX_DEPTH_MAX) goto deep;
     memcpy(id, data, (size_t) e.data_size);
@@ -5266,7 +5266,7 @@ static void ixw_node(ixw *w, PyObject *obj) {
         ixw_decline(w, "a ref identifier is not writable as UTF-8");
         return;
       }
-      if (mn < 1 || mn > 255) {
+      if (mn < 1 || mn > MIZU_REF_ID_MAX) {
         ixw_decline(w, "a ref identifier length outside 1..255");
         return;
       }
@@ -5298,7 +5298,7 @@ static void ixw_node(ixw *w, PyObject *obj) {
     /* exact bytes stay the 0x05 bytes form at every size: a by-reference
        candidate would read back as a uint8 array — a size-dependent type */
     if (w->plan != NULL && !w->plan_suppress && !w->churn &&
-        w->plan->ncand < 16 && !PyBytes_CheckExact(obj) &&
+        w->plan->ncand < IXP_PLAN_MAX && !PyBytes_CheckExact(obj) &&
         PyObject_CheckBuffer(obj)) {
       Py_buffer v;
       if (PyObject_GetBuffer(obj, &v, PyBUF_ND | PyBUF_FORMAT) == 0) {
@@ -6209,7 +6209,7 @@ static int fc_adopt_gate(ixs *x, int col) {
       (pc->row->wire == MIZU_TYPE_REAL || pc->row->wire == MIZU_TYPE_INT ||
        pc->row->wire == MIZU_TYPE_INT64 || pc->row->wire == MIZU_TYPE_RAW);
   case MIZU_ARROW_STR: {
-    if (pc->str_form != 1) return 0;
+    if (pc->str_form != MIZU_ARROW_STR_UTF8) return 0;
     /* monotonic offsets: the core's open vetted them (arrow.c) */
     const int32_t *offs = (const int32_t *) a->buffers[1];
     return offs != NULL && offs[0] == 0;
@@ -6221,7 +6221,7 @@ static int fc_adopt_gate(ixs *x, int col) {
     const ArrowArray *d = a->dictionary;
     int w, sig;
     fcol_dict_idx_form(sc->format, &w, &sig);
-    if (w != 4 || !sig || pc->str_form != 1 ||
+    if (w != 4 || !sig || pc->str_form != MIZU_ARROW_STR_UTF8 ||
         d == NULL || d->offset != 0)
       return 0;
     if (d->length == 0) return 1;
@@ -6885,7 +6885,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     memset(&w, 0, sizeof(w));
     memcpy(w.root, "args", 5);
     w.h = h;
-    w.caps = MIZU_PY_IDENT_CAPS(word);
+    w.caps = MIZU_IDENT_CAPS(word);
     w.inline_max = inline_max;
     w.churn = mizu_handle_churn(h);
     w.refs = 1;
@@ -6893,7 +6893,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     w.limit = inline_max;
     w.plan = &plan;
     ixw_task(&w, code_s, code_n, (int) kind, args, kwargs,
-             MIZU_PY_IDENT_LANG(word), ident);
+             MIZU_IDENT_LANG(word), ident);
     if (w.decline) {
       ixw_raise(&w);
       goto out;
@@ -6936,7 +6936,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
       w2.dst = payload;   /* the record walk flipped it to count-only */
       w2.zc_node = zc_node;
       ixw_task(&w2, code_s, code_n, (int) kind, args, kwargs,
-               MIZU_PY_IDENT_LANG(word), ident);
+               MIZU_IDENT_LANG(word), ident);
       if (!w2.abandon) {
         if (w2.decline) {
           ixw_raise(&w2);
@@ -6957,7 +6957,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
         }
         /* the sentinel counts key on the worker language (the pool
            word's language byte), not the submitter's */
-        if (mizu_py_cvt_warn(&w2.warn, MIZU_PY_IDENT_LANG(word)) != 0) {
+        if (mizu_py_cvt_warn(&w2.warn, MIZU_IDENT_LANG(word)) != 0) {
           mizu_stage_rollback(h);
           goto out;
         }
@@ -6980,7 +6980,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     if (plan.ncand == 0 && total <= (size_t) inline_max) {
       /* one walk: the record walk's write is the stream, and its warn
          record is complete — nothing flipped it to count-only */
-      if (mizu_py_cvt_warn(&w.warn, MIZU_PY_IDENT_LANG(word)) != 0)
+      if (mizu_py_cvt_warn(&w.warn, MIZU_IDENT_LANG(word)) != 0)
         goto out;
       hdr->kind = MIZU_KIND_INLINE;
       hdr->len = (uint32_t) total;
@@ -7010,7 +7010,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     w2.limit = total;   /* exact: the deterministic write re-counts to it */
     w2.no_zc = 1;
     ixw_task(&w2, code_s, code_n, (int) kind, args, kwargs,
-             MIZU_PY_IDENT_LANG(word), ident);
+             MIZU_IDENT_LANG(word), ident);
 #ifdef MIZU_TEST_HOOKS
     pymizu_test_short_rewrite(&w2.total);
 #endif
@@ -7026,7 +7026,7 @@ int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     }
     /* the complete warn record is the rewrite walk's — the record walk's
        was cut short at the flip to count-only, so it is never raised */
-    if (mizu_py_cvt_warn(&w2.warn, MIZU_PY_IDENT_LANG(word)) != 0) {
+    if (mizu_py_cvt_warn(&w2.warn, MIZU_IDENT_LANG(word)) != 0) {
       mizu_stage_rollback(h);
       goto out;
     }
@@ -7176,12 +7176,12 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
   const ixr_mode mode = { 1, ctx };
   mizu_ix cur;
   mizu_ix_item it, code, pos, named;
-  if (mizu_ixt_open(&cur, src, n, &it, 1) != MIZU_OK) return ixt_stop_tls();
+  if (mizu_ixt_open(&cur, src, n, &it, MIZU_IX_TASK_SOURCE) != MIZU_OK) return ixt_stop_tls();
   *ident_out = it.u64[0];
   const int kind = (int) it.task_kind;
   if (mizu_ixt_want_code(&cur, &code) != MIZU_OK) return ixt_stop_tls();
   PyObject *fn = NULL, *ns = NULL;
-  if (kind == 0) {
+  if (kind == MIZU_IX_TASK_NAME) {
     fn = ixt_resolve_name(code.ptr, code.len);
     if (fn == NULL) return NULL;
   } else {
@@ -7209,7 +7209,7 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
   for (size_t i = 0; i < nargs; i++) {
     PyObject *v = ixr_value(&cur, &mode);
     if (v == NULL) goto out;
-    if (kind == 0) {
+    if (kind == MIZU_IX_TASK_NAME) {
       args[filled++] = v;
     } else {
       char key[16];
@@ -7227,7 +7227,7 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
   if (nkw != 0) {
     keyset = PySet_New(NULL);
     if (keyset == NULL) goto out;
-    if (kind == 0) {
+    if (kind == MIZU_IX_TASK_NAME) {
       kwnames = PyTuple_New((Py_ssize_t) nkw);
       if (kwnames == NULL) goto out;
       PyObject **grown =
@@ -7246,7 +7246,7 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
         Py_DECREF(ko);
         goto out;
       }
-      if (kind == 0) {
+      if (kind == MIZU_IX_TASK_NAME) {
         PyTuple_SET_ITEM(kwnames, (Py_ssize_t) j, ko);
         args[filled++] = v;
       } else {
@@ -7264,7 +7264,7 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
   ok = 1;
 out:
   if (ok) {
-    if (kind == 0) {
+    if (kind == MIZU_IX_TASK_NAME) {
       result = PyObject_Vectorcall(fn, args, (Py_ssize_t) nargs,
                                    nkw != 0 ? kwnames : NULL);
     } else {
@@ -7291,7 +7291,7 @@ PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n) {
   const ixr_mode mode = { 2, NULL };
   mizu_ix cur;
   mizu_ix_item it, code, pos, named;
-  if (mizu_ixt_open(&cur, src, n, &it, 1) != MIZU_OK) return ixt_stop_tls();
+  if (mizu_ixt_open(&cur, src, n, &it, MIZU_IX_TASK_SOURCE) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_code(&cur, &code) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_list(&cur, &pos) != MIZU_OK) return ixt_stop_tls();
   PyObject *positional = NULL, *kwargs = NULL, *keyset = NULL, *out = NULL;
@@ -7472,17 +7472,17 @@ PyObject *pymizu_ix_write_map_desc(PyObject *code, long kind,
 }
 
 /* The kind-2 (runner) task stream off the _RunnerFrame's fields: the
-   header, the region name, the packed ordinal+generation i64 (ordinal the
-   high 32 bits, the morsel generation the low 32 — DESIGN.md's task kind
-   registry), and the seed as nil or the (seed, offset) i64v[2]. Bounded
-   by the region name's MIZU_NAME_MAX — always inline. */
+   header, the region name, the ordinal and generation packed by the core
+   into one i64 bit pattern, and the seed as nil or the (seed, offset)
+   i64v[2]. Bounded by the region name's MIZU_NAME_MAX — always inline. */
 MIZU_STATIC_ASSERT(2 + 13 + 5 + (MIZU_NAME_MAX - 1) + MIZU_IX_TAG8_SIZE +
                      MIZU_IX_TAG8_SIZE + 2 * sizeof(int64_t) <=
-                     128u - sizeof(mizu_entry_hdr),
+                     MIZU_POOL_SLOT_MIN - sizeof(mizu_entry_hdr),
                    "the largest runner stream fits the smallest entry budget");
 static size_t ixw_runner(uint8_t *dst, size_t cap, const char *name,
-                         Py_ssize_t name_n, int64_t gen_field,
-                         PyObject *seed, uint32_t target, uint64_t ident) {
+                         Py_ssize_t name_n, uint32_t ordinal,
+                         uint32_t generation, PyObject *seed,
+                         uint32_t target, uint64_t ident) {
   if (name_n < 0 || name_n > INT32_MAX) {
     PyErr_SetString(MizuError, "pymizu: runner region name is out of range");
     return 0;
@@ -7495,7 +7495,8 @@ static size_t ixw_runner(uint8_t *dst, size_t cap, const char *name,
   IXW_PUT(&w, mizu_ix_put_task(IXW_DST(&w), (int) target,
                                MIZU_IX_TASK_RUNNER, ident));
   IXW_PUT(&w, mizu_ix_put_str(IXW_DST(&w), name, (int32_t) name_n));
-  IXW_PUT(&w, mizu_ix_put_int(IXW_DST(&w), gen_field));
+  IXW_PUT(&w, mizu_ix_put_int(IXW_DST(&w),
+                              mizu_ix_runner_gen_pack(ordinal, generation)));
   if (seed == Py_None) {
     IXW_PUT(&w, mizu_ix_put_nil(IXW_DST(&w)));
   } else {
@@ -7518,19 +7519,16 @@ int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
                            uint8_t *payload, uint32_t inline_max,
                            mizu_handle *h, uint64_t ident) {
   PyObject *name = PyTuple_GET_ITEM(frame, 0);
-  PyObject *gen = PyTuple_GET_ITEM(frame, 1);
-  PyObject *seed = PyTuple_GET_ITEM(frame, 2);
+  PyObject *seed = PyTuple_GET_ITEM(frame, 3);
+  uint32_t ordinal, generation;
+  if (mizu_py_u32_arg(PyTuple_GET_ITEM(frame, 1), "runner ordinal",
+                      &ordinal) < 0 ||
+      mizu_py_u32_arg(PyTuple_GET_ITEM(frame, 2), "runner generation",
+                      &generation) < 0)
+    return 1;
   Py_ssize_t name_n;
   const char *name_s = PyUnicode_AsUTF8AndSize(name, &name_n);
   if (name_s == NULL) return 1;
-  int overflow = 0;
-  long long gen_field = PyLong_AsLongLongAndOverflow(gen, &overflow);
-  if (gen_field == -1 && (PyErr_Occurred() || overflow != 0)) {
-    if (!PyErr_Occurred())
-      PyErr_SetString(PyExc_OverflowError,
-                      "pymizu: runner generation out of int64 range");
-    return 1;
-  }
   if (seed != Py_None &&
       (!PyTuple_CheckExact(seed) || PyTuple_GET_SIZE(seed) != 2 ||
        !PyLong_CheckExact(PyTuple_GET_ITEM(seed, 0)) ||
@@ -7543,12 +7541,12 @@ int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
     PyErr_SetString(MizuError, "pymizu: no worker has joined this pool");
     return 1;
   }
-  size_t n = ixw_runner(NULL, 0, name_s, name_n, (int64_t) gen_field, seed,
-                        MIZU_PY_IDENT_LANG(word), ident);
+  size_t n = ixw_runner(NULL, 0, name_s, name_n, ordinal, generation, seed,
+                        MIZU_IDENT_LANG(word), ident);
   if (n == 0) return 1;
   if (n <= (size_t) inline_max) {
-    size_t wrote = ixw_runner(payload, n, name_s, name_n, (int64_t) gen_field,
-                              seed, MIZU_PY_IDENT_LANG(word), ident);
+    size_t wrote = ixw_runner(payload, n, name_s, name_n, ordinal, generation,
+                              seed, MIZU_IDENT_LANG(word), ident);
 #ifdef MIZU_TEST_HOOKS
     pymizu_test_short_rewrite(&wrote);
 #endif
@@ -7569,8 +7567,8 @@ int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
     PyErr_NoMemory();
     return 1;
   }
-  size_t wrote = ixw_runner(buf, n, name_s, name_n, (int64_t) gen_field, seed,
-                            MIZU_PY_IDENT_LANG(word), ident);
+  size_t wrote = ixw_runner(buf, n, name_s, name_n, ordinal, generation, seed,
+                            MIZU_IDENT_LANG(word), ident);
   if (wrote != n) {
     free(buf);
     if (!PyErr_Occurred())
@@ -7584,9 +7582,9 @@ int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
 
 /* The seed shape check mirrors pymizu_ix_stage_runner's: ixw_runner reads
    the pair without checks, so every caller validates. */
-PyObject *pymizu_ix_write_runner_stream(PyObject *name, int64_t gen_field,
-                                        PyObject *seed, uint32_t target,
-                                        uint64_t ident) {
+PyObject *pymizu_ix_write_runner_stream(PyObject *name, uint32_t ordinal,
+                                        uint32_t generation, PyObject *seed,
+                                        uint32_t target, uint64_t ident) {
   Py_ssize_t name_n;
   const char *name_s = PyUnicode_AsUTF8AndSize(name, &name_n);
   if (name_s == NULL) return NULL;
@@ -7597,13 +7595,13 @@ PyObject *pymizu_ix_write_runner_stream(PyObject *name, int64_t gen_field,
     PyErr_SetString(MizuError, "pymizu: a malformed map runner frame");
     return NULL;
   }
-  size_t n = ixw_runner(NULL, 0, name_s, name_n, gen_field, seed, target,
-                        ident);
+  size_t n = ixw_runner(NULL, 0, name_s, name_n, ordinal, generation, seed,
+                        target, ident);
   if (n == 0) return NULL;
   uint8_t *buf = malloc(n);
   if (buf == NULL) return PyErr_NoMemory();
-  size_t wrote = ixw_runner(buf, n, name_s, name_n, gen_field, seed, target,
-                            ident);
+  size_t wrote = ixw_runner(buf, n, name_s, name_n, ordinal, generation, seed,
+                            target, ident);
   if (wrote != n) {
     free(buf);
     if (!PyErr_Occurred())
@@ -7634,7 +7632,7 @@ static size_t ix_test_runner_emit(PyObject *obj, uint8_t *dst, size_t cap) {
   Py_ssize_t name_n;
   const char *name = PyUnicode_AsUTF8AndSize(obj, &name_n);
   if (name == NULL) return 0;
-  return ixw_runner(dst, cap, name, name_n, 7, Py_None, MIZU_LANG_R, 1);
+  return ixw_runner(dst, cap, name, name_n, 0, 7, Py_None, MIZU_LANG_R, 1);
 }
 
 static size_t ix_test_labels_emit(PyObject *obj, uint8_t *dst, size_t cap) {
@@ -7837,7 +7835,7 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
                     "tag");
     return NULL;
   }
-  if (it.task_kind > 1) {
+  if (it.task_kind > MIZU_IX_TASK_SOURCE) {
     PyErr_Format(MizuError, "pymizu: malformed map descriptor: kind 0x%02X "
                  "is not a call spec", it.task_kind);
     return NULL;
@@ -7913,15 +7911,16 @@ static PyObject *runner_ix_fn(void) {
 /* The exec-hook kind-2 (runner) decode and run: the region reference off
    the cursor — the submitter identity stashed ahead of every field read,
    as the call kinds' — then the binding's own runner loop against the
-   named region (_runner_ix unpacks the ordinal and generation, rebuilds
-   this language's seed spec from the neutral pair, and runs _runner).
+   named region. The core unpacks the ordinal and generation bit pattern;
+   _runner_ix rebuilds this language's seed spec from the neutral pair.
    Returns the runner's (histories, values) result, or NULL with an
    exception set. */
 PyObject *pymizu_ix_runner_run(const uint8_t *src, size_t n,
                                uint64_t *ident_out) {
   mizu_ix cur;
   mizu_ix_item it, name, gen, seed;
-  if (mizu_ixt_open(&cur, src, n, &it, 2) != MIZU_OK) return ixt_stop_tls();
+  if (mizu_ixt_open(&cur, src, n, &it, MIZU_IX_TASK_RUNNER) != MIZU_OK)
+    return ixt_stop_tls();
   *ident_out = it.u64[0];
   /* kind 2 by construction: the exec dispatch keys the same kind byte */
   if (ixt_next(&cur, &name) < 0) return NULL;
@@ -7939,7 +7938,10 @@ PyObject *pymizu_ix_runner_run(const uint8_t *src, size_t n,
   if (ixt_next(&cur, &seed) < 0) return NULL;
   int64_t gv;
   memcpy(&gv, &gen.u64[0], 8);
-  PyObject *no = NULL, *go = NULL, *so = Py_None, *fn = NULL, *out = NULL;
+  uint32_t ordinal, generation;
+  mizu_ix_runner_gen_unpack(gv, &ordinal, &generation);
+  PyObject *no = NULL, *oo = NULL, *go = NULL, *so = Py_None, *fn = NULL;
+  PyObject *out = NULL;
   if (seed.kind == MIZU_IX_VEC && seed.type == MIZU_TYPE_INT64 &&
       seed.count == 2) {
     int64_t pair[2];
@@ -7957,12 +7959,14 @@ PyObject *pymizu_ix_runner_run(const uint8_t *src, size_t n,
   }
   no = PyUnicode_FromStringAndSize((const char *) name.ptr,
                                    (Py_ssize_t) name.len);
-  go = PyLong_FromLongLong(gv);
+  oo = PyLong_FromUnsignedLong(ordinal);
+  go = PyLong_FromUnsignedLong(generation);
   fn = runner_ix_fn();
-  if (no != NULL && go != NULL && fn != NULL)
-    out = PyObject_CallFunctionObjArgs(fn, no, go, so, NULL);
+  if (no != NULL && oo != NULL && go != NULL && fn != NULL)
+    out = PyObject_CallFunctionObjArgs(fn, no, oo, go, so, NULL);
 out:
   Py_XDECREF(no);
+  Py_XDECREF(oo);
   Py_XDECREF(go);
   if (so != Py_None) Py_XDECREF(so);
   return out;

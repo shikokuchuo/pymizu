@@ -39,6 +39,12 @@ PyAPI_DATA(PyTypeObject) PyFunction_Type;
   MIZU_STR(MIZU_VERSION_MAJOR) "." MIZU_STR(MIZU_VERSION_MINOR) "."           \
   MIZU_STR(MIZU_VERSION_PATCH)
 
+#define PYMIZU_VIEW_IDENTIFIER_MAX 1024
+#define PYMIZU_REF_PATH_MAX 128
+#define PYMIZU_REF_HOPS 8
+MIZU_STATIC_ASSERT(MIZU_REF_ID_MAX < PYMIZU_VIEW_IDENTIFIER_MAX,
+                   "path-bearing REF identifiers admit remote-leaf spans");
+
 static PyTypeObject MizuChannelType;
 static PyTypeObject MizuPoolType;
 static PyTypeObject MizuTaskType;
@@ -294,11 +300,11 @@ static PyObject *call_frame_new(PyObject *spec, PyObject *ident) {
   return frame_tuple_new(&MizuCallFrameType, items, 2);
 }
 
-/* The spec map's runner payload marker: items 0/1/2 = region
-   name / packed ordinal+generation int / seed pair-or-None. The stage
-   hook recognizes the exact type ahead of the codec, the _CallFrame
-   pattern, and frames the kind-2 task stream off it — a foreign worker
-   cannot run a private runner frame, so a spec map never pickles one. */
+/* The spec map's runner payload marker: region name / ordinal / generation /
+   seed pair-or-None. The stage hook recognizes the exact type ahead of the
+   codec, the _CallFrame pattern, and frames the kind-2 task stream off it —
+   a foreign worker cannot run a private runner frame, so a spec map never
+   pickles one. */
 static PyTypeObject MizuRunnerFrameType = {
   PyVarObject_HEAD_INIT(NULL, 0)
   .tp_name = "_pymizu._RunnerFrame",
@@ -306,10 +312,10 @@ static PyTypeObject MizuRunnerFrameType = {
   .tp_doc = "A pool runner payload marked for the interop task stream.",
 };
 
-static PyObject *runner_frame_new(PyObject *name, PyObject *gen_field,
-                                  PyObject *seed) {
-  PyObject *items[3] = { name, gen_field, seed };
-  return frame_tuple_new(&MizuRunnerFrameType, items, 3);
+static PyObject *runner_frame_new(PyObject *name, PyObject *ordinal,
+                                  PyObject *generation, PyObject *seed) {
+  PyObject *items[4] = { name, ordinal, generation, seed };
+  return frame_tuple_new(&MizuRunnerFrameType, items, 4);
 }
 
 /* The map runner result's payload marker: items 0/1/2 = form (True form
@@ -2727,7 +2733,7 @@ static PyObject *read_raw(const uint8_t *src, uint32_t len, int type,
         return NULL;
       }
       double *fd = (double *) fv.buf;
-      const uint64_t na_bits = PYMIZU_NA_REAL_BITS;
+      const uint64_t na_bits = MIZU_NA_REAL_R_BITS;
       for (size_t i = 0; i < nelts; i++) {
         if (d32[i] == MIZU_NA_INT32)
           memcpy(fd + i, &na_bits, 8);
@@ -3047,7 +3053,7 @@ static PyGetSetDef view_getset[] = {
    anywhere else. Returns a new reference. */
 static MizuShmView *view_behind(PyObject *obj) {
   PyObject *cur = Py_NewRef(obj);
-  for (int hop = 0; hop < 8; hop++) {
+  for (int hop = 0; hop < PYMIZU_REF_HOPS; hop++) {
     if (Py_TYPE(cur) == &MizuShmViewType) return (MizuShmView *) cur;
     PyObject *base = NULL;
     int brc = mizu_py_get_optional_attr(cur, mizu_py_str_base, &base);
@@ -3655,7 +3661,7 @@ static PyObject *view_int_to_numpy(MizuShmView *v, int64_t n) {
   if (arr == NULL) return NULL;
   const int32_t *s32 = (const int32_t *) v->data;
   double *fd = (double *) fv.buf;
-  const uint64_t na_bits = PYMIZU_NA_REAL_BITS;
+  const uint64_t na_bits = MIZU_NA_REAL_R_BITS;
   for (int64_t i = 0; i < n; i++) {
     int na = bitmap != NULL ? !(bitmap[i / 8] & (1u << (i % 8)))
                             : s32[i] == MIZU_NA_INT32;
@@ -4483,7 +4489,7 @@ static int leaf_descriptor(MizuShmOwner *owner, const char *path,
   d->length = e.length;
   d->attrs_size = e.attrs_size;
   d->na_free = e.valid[0] == 0 && e.valid[1] == -1 &&
-    (mizu_type_elt_size(tag) != 0 || tag == PYMIZU_MIZL_TAG_REF);
+    (mizu_type_elt_size(tag) != 0 || tag == MIZU_MIZL_TAG_REMOTE);
   return 0;
 }
 
@@ -4504,7 +4510,7 @@ int mizu_py_root_descriptor(mizu_shm *shm, int64_t *length,
    a path copied to a NUL-terminated local (*pp NULL for a bare name).
    NULL with an exception. */
 static MizuShmOwner *resolve_open(const char *id, size_t id_len,
-                                  mizu_read_ctx *ctx, char path[128],
+                                  mizu_read_ctx *ctx, char path[PYMIZU_REF_PATH_MAX],
                                   const char **pp) {
   size_t name_len = 0;
   while (name_len < id_len && id[name_len] != '[') name_len++;
@@ -4521,7 +4527,7 @@ static MizuShmOwner *resolve_open(const char *id, size_t id_len,
   zc_loan_init(&open_loan, owner->shm);
   *pp = NULL;
   if (name_len < id_len) {
-    if (id_len - name_len >= 128) {
+    if (id_len - name_len >= PYMIZU_REF_PATH_MAX) {
       zc_loan_drop(&open_loan);
       Py_DECREF(owner);
       PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
@@ -4566,7 +4572,7 @@ static PyObject *resolve_wrap(MizuShmOwner *owner, const char *pp,
 
 PyObject *mizu_py_view_resolve(const char *id, size_t id_len,
                                mizu_read_ctx *ctx) {
-  char path[128];
+  char path[PYMIZU_REF_PATH_MAX];
   const char *pp;
   MizuShmOwner *owner = resolve_open(id, id_len, ctx, path, &pp);
   if (owner == NULL) return NULL;
@@ -4583,7 +4589,7 @@ PyObject *mizu_py_view_resolve_checked_depth(const char *id, size_t id_len,
                                              int64_t length,
                                              int64_t attrs_size, int na_claim,
                                              unsigned depth) {
-  char path[128];
+  char path[PYMIZU_REF_PATH_MAX];
   const char *pp;
   MizuShmOwner *owner = resolve_open(id, id_len, ctx, path, &pp);
   if (owner == NULL) return NULL;
@@ -4791,7 +4797,7 @@ static PyObject *frame_read_flat(const uint8_t **p, const uint8_t *end,
     uint64_t n = codec_get64(p);
     uint32_t name_len = *(*p)++;
     if (name_len == 0 || name_len >= MIZU_NAME_MAX ||
-        (size_t) (end - *p) < name_len || n > (UINT64_MAX >> 8))
+        (size_t) (end - *p) < name_len || n > (UINT64_MAX >> MIZU_AUX_HI_SHIFT))
       return NULL;
     /* the SHM_VEC aux shape: the staged type and the exact byte count */
     uint64_t aux = mizu_aux_shm_vec((int) type, MIZU_HEADER_SIZE + n);
@@ -5342,7 +5348,7 @@ static int read_foreign(const mizu_read_ctx *ctx) {
   mizu_handle *h = ctx->handle;
   if (h != NULL && mizu_handle_kind(h) == MIZU_HTYPE_POOL) {
     uint32_t lang =
-      MIZU_PY_IDENT_LANG(mizu_pool_worker_ident((mizu_pool *) h));
+      MIZU_IDENT_LANG(mizu_pool_worker_ident((mizu_pool *) h));
     return lang != 0 && lang != MIZU_LANG_PYTHON;
   }
   MizuHandleCtx *hctx = (MizuHandleCtx *) ctx->binding_ctx;
@@ -5429,7 +5435,7 @@ static PyObject *read_frame(const mizu_slot_hdr *hdr, const uint8_t *payload,
     return read_shm_vec(payload, len, aux, ctx);
   case MIZU_KIND_REF:
     /* the identifier cap, but never past the slot's own span */
-    if (len == 0 || len > limit || len > 1024) break;
+    if (len == 0 || len > limit || len > PYMIZU_VIEW_IDENTIFIER_MAX) break;
     return mizu_py_view_resolve((const char *) payload, len, ctx);
   }
   PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
@@ -5845,7 +5851,7 @@ static int publish_exc(mizu_result_sink *sink, uint64_t sub_ident) {
      a foreign submitter gets the neutral err stream every binding reads —
      the private pickle envelope would be unreadable there. Bounded by
      construction, INLINE, cannot fail */
-  if (sub_ident != 0 && MIZU_PY_IDENT_LANG(sub_ident) != MIZU_LANG_PYTHON) {
+  if (sub_ident != 0 && MIZU_IDENT_LANG(sub_ident) != MIZU_LANG_PYTHON) {
     uint64_t widx = 0;
     if (eidx != NULL) {
       unsigned long long v = PyLong_AsUnsignedLongLong(eidx);
@@ -5992,11 +5998,11 @@ static int py_exec_task(mizu_result_sink *sink, const uint8_t *bytes,
       return 1;      /* BaseException: the worker goes down */
     return publish_exc(sink, sub_ident);
   }
-  const int foreign = MIZU_PY_IDENT_LANG(sub_ident) != 0 &&
-    MIZU_PY_IDENT_LANG(sub_ident) != MIZU_LANG_PYTHON;
+  const int foreign = MIZU_IDENT_LANG(sub_ident) != 0 &&
+    MIZU_IDENT_LANG(sub_ident) != MIZU_LANG_PYTHON;
   if (foreign && hctx != NULL) {
-    hctx->peer_lang = MIZU_PY_IDENT_LANG(sub_ident);
-    hctx->peer_caps = MIZU_PY_IDENT_CAPS(sub_ident);
+    hctx->peer_lang = MIZU_IDENT_LANG(sub_ident);
+    hctx->peer_caps = MIZU_IDENT_CAPS(sub_ident);
   }
   int rc = mizu_result_publish(sink, (void *) value);
   Py_DECREF(value);
@@ -7240,8 +7246,8 @@ static PyObject *Channel_ready_wait(MizuChannel *self, PyObject *tmo) {
          the in-flight count still pins c and vcache) */
       uint64_t ident = mizu_channel_peer_ident(c);
       MizuHandleCtx *hc = (MizuHandleCtx *) self->vcache;
-      hc->peer_lang = MIZU_PY_IDENT_LANG(ident);
-      hc->peer_caps = MIZU_PY_IDENT_CAPS(ident);
+      hc->peer_lang = MIZU_IDENT_LANG(ident);
+      hc->peer_caps = MIZU_IDENT_CAPS(ident);
     }
     if (chan_call_done(self, c, st)) {
       err = 1;
@@ -8548,8 +8554,8 @@ static PyObject *Pool_worker_ident(MizuPool *self,
     hctx->pool_ident = mizu_pool_worker_ident(p);
   if (hctx->pool_ident == 0) Py_RETURN_NONE;
   return Py_BuildValue("(I I)",
-                       (unsigned) MIZU_PY_IDENT_LANG(hctx->pool_ident),
-                       (unsigned) MIZU_PY_IDENT_CAPS(hctx->pool_ident));
+                       (unsigned) MIZU_IDENT_LANG(hctx->pool_ident),
+                       (unsigned) MIZU_IDENT_CAPS(hctx->pool_ident));
 }
 
 PyDoc_STRVAR(pool_exec_fail_doc,
@@ -10321,8 +10327,8 @@ static PyObject *pymizu_channel_attach(PyObject *Py_UNUSED(module),
     /* the host's word is on the region at attach */
     uint64_t word = mizu_channel_peer_ident(c);
     MizuHandleCtx *hc = (MizuHandleCtx *) self->vcache;
-    hc->peer_lang = MIZU_PY_IDENT_LANG(word);
-    hc->peer_caps = MIZU_PY_IDENT_CAPS(word);
+    hc->peer_lang = MIZU_IDENT_LANG(word);
+    hc->peer_caps = MIZU_IDENT_CAPS(word);
   }
   /* borrowed drop bytes, valid until destroy — copy out for the caller */
   const uint8_t *bytes;
@@ -10343,11 +10349,10 @@ static PyObject *pymizu_channel_attach(PyObject *Py_UNUSED(module),
 
 // Pool create / attach / join -----------------------------------------------------
 
-#define PYMIZU_POOL_SLOT_MIN 128u
-MIZU_STATIC_ASSERT(PYMIZU_POOL_SLOT_MIN >= sizeof(mizu_rs_hdr) +
+MIZU_STATIC_ASSERT(MIZU_POOL_SLOT_MIN >= sizeof(mizu_rs_hdr) +
                      MIZU_NAME_MAX + MIZU_IX_ERR_OVERHEAD,
                    "the minimum result slot fits its payload contracts");
-MIZU_STATIC_ASSERT(PYMIZU_POOL_SLOT_MIN >= sizeof(mizu_entry_hdr) +
+MIZU_STATIC_ASSERT(MIZU_POOL_SLOT_MIN >= sizeof(mizu_entry_hdr) +
                      MIZU_NAME_MAX + MIZU_IX_ERR_OVERHEAD,
                    "the minimum entry slot fits its payload contracts");
 
@@ -10373,9 +10378,10 @@ static PyObject *pymizu_pool_new(PyObject *Py_UNUSED(module),
                  MIZU_MAX_WORKERS);
     return NULL;
   }
-  if (maxs < 1 || maxs > 64) {
-    PyErr_SetString(PyExc_ValueError,
-                    "pymizu: max_submitters must be between 1 and 64");
+  if (maxs < 1 || maxs > MIZU_MAX_SUBMITTERS) {
+    PyErr_Format(PyExc_ValueError,
+                 "pymizu: max_submitters must be between 1 and %d",
+                 MIZU_MAX_SUBMITTERS);
     return NULL;
   }
   if (!mizu_pow2(inj) || inj < 2 || inj > (1u << 24)) {
@@ -10390,12 +10396,12 @@ static PyObject *pymizu_pool_new(PyObject *Py_UNUSED(module),
   }
   /* floor 128: a result slot's inline budget (slot - 40) must hold a
      region name (up to 27 bytes on Windows) for an SHM_RAW spill */
-  if (!mizu_pow2(slot) || slot < PYMIZU_POOL_SLOT_MIN || slot > (1u << 20)) {
+  if (!mizu_pow2(slot) || slot < MIZU_POOL_SLOT_MIN || slot > (1u << 20)) {
     PyErr_SetString(PyExc_ValueError,
               "pymizu: slot_size must be a power of two between 128 and 2^20");
     return NULL;
   }
-  if (rslots < maxs || rslots > (1u << 24)) {
+  if (rslots < maxs || rslots > MIZU_RS_SLOTS_MAX) {
     PyErr_SetString(PyExc_ValueError,
               "pymizu: result_slots must be between max_submitters and 2^24");
     return NULL;
@@ -10536,21 +10542,25 @@ The Pool.submit payload marker for a pymizu.call spec: tagged for the\n\
 interop task stream. Facade use only.");
 
 PyDoc_STRVAR(runner_frame_doc,
-"_runner_frame(name, gen_field, seed) -> tuple\n\n\
+"_runner_frame(name, ordinal, generation, seed) -> tuple\n\n\
 The spec map's runner payload marker: tagged for the kind-2 interop\n\
 task stream. Facade use only (the Pool.map path builds it).");
 
 static PyObject *pymizu_runner_frame(PyObject *Py_UNUSED(module),
                                      PyObject *const *args,
                                      Py_ssize_t nargs) {
-  if (nargs != 3 || !PyUnicode_CheckExact(args[0]) ||
-      !PyLong_CheckExact(args[1]) ||
-      (args[2] != Py_None && !PyTuple_CheckExact(args[2]))) {
-    PyErr_SetString(PyExc_TypeError,
-                    "pymizu: _runner_frame expects (str, int, tuple|None)");
+  if (nargs != 4 || !PyUnicode_CheckExact(args[0]) ||
+      (args[3] != Py_None && !PyTuple_CheckExact(args[3]))) {
+    PyErr_SetString(
+      PyExc_TypeError,
+      "pymizu: _runner_frame expects (str, int, int, tuple|None)");
     return NULL;
   }
-  return runner_frame_new(args[0], args[1], args[2]);
+  uint32_t ordinal, generation;
+  if (mizu_py_u32_arg(args[1], "runner ordinal", &ordinal) < 0 ||
+      mizu_py_u32_arg(args[2], "runner generation", &generation) < 0)
+    return NULL;
+  return runner_frame_new(args[0], args[1], args[2], args[3]);
 }
 
 static PyObject *pymizu_call_frame(PyObject *Py_UNUSED(module),
@@ -10669,23 +10679,25 @@ static PyObject *pymizu_map_desc_read(PyObject *Py_UNUSED(module),
 }
 
 PyDoc_STRVAR(write_runner_doc,
-"_write_runner(name, gen_field, seed, target, ident) -> bytes\n\n\
+"_write_runner(name, ordinal, generation, seed, target, ident) -> bytes\n\n\
 Frame a kind-2 (runner) task stream from its fields, the exec hook's\n\
 wire form. Exposed for the test suite.");
 
 static PyObject *pymizu_write_runner(PyObject *Py_UNUSED(module),
                                      PyObject *const *args,
                                      Py_ssize_t nargs) {
-  if (nargs != 5 || !PyUnicode_CheckExact(args[0])) {
-    PyErr_SetString(PyExc_TypeError,
-                    "pymizu: _write_runner expects (str, int, tuple|None, "
-                    "target, ident)");
+  if (nargs != 6 || !PyUnicode_CheckExact(args[0])) {
+    PyErr_SetString(
+      PyExc_TypeError,
+      "pymizu: _write_runner expects (str, int, int, tuple|None, target, ident)");
     return NULL;
   }
-  long long gen_field = PyLong_AsLongLong(args[1]);
-  if (gen_field == -1 && PyErr_Occurred()) return NULL;
-  long target = PyLong_AsLong(args[3]);
-  unsigned long long ident = PyLong_AsUnsignedLongLong(args[4]);
+  uint32_t ordinal, generation;
+  if (mizu_py_u32_arg(args[1], "runner ordinal", &ordinal) < 0 ||
+      mizu_py_u32_arg(args[2], "runner generation", &generation) < 0)
+    return NULL;
+  long target = PyLong_AsLong(args[4]);
+  unsigned long long ident = PyLong_AsUnsignedLongLong(args[5]);
   if ((target == -1 || ident == (unsigned long long) -1) &&
       PyErr_Occurred())
     return NULL;
@@ -10693,9 +10705,32 @@ static PyObject *pymizu_write_runner(PyObject *Py_UNUSED(module),
     PyErr_SetString(PyExc_ValueError, "pymizu: expected a language byte");
     return NULL;
   }
-  return pymizu_ix_write_runner_stream(args[0], (int64_t) gen_field,
-                                       args[2], (uint32_t) target,
-                                       (uint64_t) ident);
+  return pymizu_ix_write_runner_stream(args[0], ordinal, generation, args[3],
+                                       (uint32_t) target, (uint64_t) ident);
+}
+
+static PyObject *pymizu_runner_gen_pack(PyObject *Py_UNUSED(module),
+                                        PyObject *const *args,
+                                        Py_ssize_t nargs) {
+  if (nargs != 2) {
+    PyErr_SetString(PyExc_TypeError,
+                    "pymizu: _runner_gen_pack expects (ordinal, generation)");
+    return NULL;
+  }
+  uint32_t ordinal, generation;
+  if (mizu_py_u32_arg(args[0], "runner ordinal", &ordinal) < 0 ||
+      mizu_py_u32_arg(args[1], "runner generation", &generation) < 0)
+    return NULL;
+  return PyLong_FromLongLong(mizu_ix_runner_gen_pack(ordinal, generation));
+}
+
+static PyObject *pymizu_runner_gen_unpack(PyObject *Py_UNUSED(module),
+                                          PyObject *arg) {
+  const long long word = PyLong_AsLongLong(arg);
+  if (word == -1 && PyErr_Occurred()) return NULL;
+  uint32_t ordinal, generation;
+  mizu_ix_runner_gen_unpack((int64_t) word, &ordinal, &generation);
+  return Py_BuildValue("(II)", ordinal, generation);
 }
 
 PyDoc_STRVAR(read_task_doc,
@@ -11117,6 +11152,9 @@ static PyMethodDef pymizu_methods[] = {
   {"_map_desc_read", pymizu_map_desc_read, METH_O, map_desc_read_doc},
   {"_write_runner", (PyCFunction)(void (*)(void)) pymizu_write_runner,
    METH_FASTCALL, write_runner_doc},
+  {"_runner_gen_pack", (PyCFunction)(void (*)(void)) pymizu_runner_gen_pack,
+   METH_FASTCALL, NULL},
+  {"_runner_gen_unpack", pymizu_runner_gen_unpack, METH_O, NULL},
   {"_read_task", pymizu_read_task, METH_O, read_task_doc},
   {"_read_stream", pymizu_read_stream, METH_O, read_stream_doc},
   {"_codec_stream", pymizu_codec_stream, METH_O, codec_stream_doc},

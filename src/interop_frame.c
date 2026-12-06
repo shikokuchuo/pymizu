@@ -1519,7 +1519,7 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
         if (v == Py_None) {
           /* an adopted column's pickle form carries None at nulls (the
              owned form's NaN float also reads here) */
-          const uint64_t bits = PYMIZU_NA_REAL_BITS;
+          const uint64_t bits = MIZU_NA_REAL_R_BITS;
           memcpy(&x, &bits, 8);
         } else {
           x = PyFloat_AsDouble(v);
@@ -1531,7 +1531,7 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
       case FCOL_C128: {
         double re, im;
         if (v == Py_None) {
-          const uint64_t bits = PYMIZU_NA_REAL_BITS;
+          const uint64_t bits = MIZU_NA_REAL_R_BITS;
           memcpy(&re, &bits, 8);
           memcpy(&im, &bits, 8);
         } else {

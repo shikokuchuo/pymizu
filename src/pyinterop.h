@@ -29,6 +29,22 @@ MIZU_STATIC_ASSERT(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
 #  error "pymizu requires a compiler with known byte-order macros"
 #endif
 
+static inline int mizu_py_u32_arg(PyObject *obj, const char *field,
+                                  uint32_t *out) {
+  if (!PyLong_CheckExact(obj)) {
+    PyErr_Format(PyExc_TypeError, "pymizu: %s must be an int", field);
+    return -1;
+  }
+  const unsigned long long value = PyLong_AsUnsignedLongLong(obj);
+  if (value == (unsigned long long) -1 && PyErr_Occurred()) return -1;
+  if (value > UINT32_MAX) {
+    PyErr_Format(PyExc_OverflowError, "pymizu: %s out of uint32 range", field);
+    return -1;
+  }
+  *out = (uint32_t) value;
+  return 0;
+}
+
 #define PYMIZU_IX_HEADER_SIZE ((size_t) 2)
 #define PYMIZU_IX_TAG_SIZE ((size_t) 1)
 #define PYMIZU_IX_ATTR_TAG_SIZE PYMIZU_IX_TAG_SIZE
@@ -86,10 +102,6 @@ static inline void zc_loan_drop(zc_loan *loan) {
   mizu_zc_unref(loan->shm);
   loan->shm = NULL;
 }
-
-/* The identity word's fields, MIZU_IDENT's packing (mizu_ext.h). */
-#define MIZU_PY_IDENT_LANG(w) ((uint32_t) ((w) & 0xff))
-#define MIZU_PY_IDENT_CAPS(w) ((uint32_t) ((w) >> 32))
 
 /* The fallible allocation idioms of the interop readers and frame
    builders: a zero count still allocates (the buffer rides free()
@@ -206,11 +218,6 @@ int mizu_py_arrow_fill(int tag, const uint8_t *data, int64_t n,
                        int build_valid, mizu_py_arrow_loan *loan,
                        const char **fmt, const void **values,
                        int64_t *null_count);
-
-/* R's verbatim NA_real_ bits (the corpus pins them; the core's
-   MIZU_NA_REAL_BITS is the quiet-bit-set twin — ISNA reads either, but an
-   R->Python->R relay compares NaN payloads bitwise). */
-#define PYMIZU_NA_REAL_BITS 0x7FF00000000007A2ULL
 
 // The conversion table (shared with _pymizu.c's conversion pass) ---------------
 
@@ -368,13 +375,6 @@ int pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
    MIZU_CAP_LABELED | MIZU_CAP_ORDERED)
 #define MIZU_PY_IDENT MIZU_IDENT(MIZU_LANG_PYTHON, MIZU_PY_CAPS)
 
-/* The MIZL remote-leaf directory tag: the column lives in another
-   region and crosses by reference — the entry's data span is the view
-   layer's identifier string, and length / attrs_size / the validity claim
-   describe the referenced column as resolved (DESIGN.md's rules; the
-   vendored core's tag-33 checks). */
-#define PYMIZU_MIZL_TAG_REF 33
-
 /* The task stream (0x12) writer: the header fields then the
    code string, the positional list and the named dict emitted off the
    spec's components, elements through the generic writer; the target is
@@ -421,9 +421,9 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n);
 int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
                            uint8_t *payload, uint32_t inline_max,
                            mizu_handle *h, uint64_t ident);
-PyObject *pymizu_ix_write_runner_stream(PyObject *name, int64_t gen_field,
-                                        PyObject *seed, uint32_t target,
-                                        uint64_t ident);
+PyObject *pymizu_ix_write_runner_stream(PyObject *name, uint32_t ordinal,
+                                        uint32_t generation, PyObject *seed,
+                                        uint32_t target, uint64_t ident);
 PyObject *pymizu_ix_runner_run(const uint8_t *src, size_t n,
                                uint64_t *ident_out);
 
