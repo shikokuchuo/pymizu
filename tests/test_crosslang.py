@@ -3802,6 +3802,29 @@ def test_py_peer_pyarrow_relay_refs_strings(r_mizu):
         ch.close()
 
 
+R_NESTED_FRAME_REF = r"""
+n <- 20000L
+df <- data.frame(d = as.Date(seq_len(n), origin = "1970-01-01"))
+attr(df, "row.names") <- seq_len(n) + 1L
+mizu::mizu_send(ch, list(payload = df))
+y <- mizu::mizu_recv(ch, timeout = 60)
+mizu::mizu_send(ch, identical(y, df))
+"""
+
+
+def test_py_peer_nested_frame_resend_copies(r_mizu):
+    pa = pytest.importorskip("pyarrow")
+    ch = pymizu.Channel.create(R_NESTED_FRAME_REF, launcher=r_mizu)
+    try:
+        f = ch.recv(60)["payload"]
+        exported = pa.table(f)
+        assert exported.num_rows == 20000
+        assert ch.send(f) is None
+        assert ch.recv(60)
+    finally:
+        ch.close()
+
+
 R_FRAME_STR_RELAY = r"""
 df <- data.frame(i = 1:300000, s = rep(c("a", "b", NA), 100000),
                  stringsAsFactors = FALSE)
