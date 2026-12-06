@@ -1,4 +1,4 @@
-# stop()
+# Pool.stop()
 
 Orderly shutdown (controller only).
 
@@ -7,7 +7,7 @@ Usage
 [Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1461-L1486)
 
 ``` python
-stop(timeout=5.0)
+Pool.stop(timeout=5.0)
 ```
 
 Tell the workers to exit, cancel pending tasks, wait up to `timeout` seconds for clean exits, and release the shared memory. Safe to call more than once.

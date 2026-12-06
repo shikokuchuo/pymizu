@@ -1,4 +1,4 @@
-# map()
+# Pool.map()
 
 Map `fn` over `x` on the pool.
 
@@ -7,7 +7,7 @@ Usage
 [Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1322)
 
 ``` python
-map(
+Pool.map(
     fn,
     x,
     *,

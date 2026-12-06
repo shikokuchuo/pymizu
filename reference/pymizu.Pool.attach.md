@@ -1,4 +1,4 @@
-# attach()
+# Pool.attach()
 
 Attach to a live pool as a submitter, by its join token.
 
@@ -7,7 +7,7 @@ Usage
 [Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L887-L906)
 
 ``` python
-attach(token)
+Pool.attach(token)
 ```
 
 ## Parameters

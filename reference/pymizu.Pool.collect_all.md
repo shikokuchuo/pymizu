@@ -1,4 +1,4 @@
-# collect_all()
+# Pool.collect_all()
 
 Wait until every task is terminal.
 
@@ -7,7 +7,7 @@ Usage
 [Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1061-L1090)
 
 ``` python
-collect_all(
+Pool.collect_all(
     tasks,
     timeout=None,
 )

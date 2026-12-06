@@ -1,4 +1,4 @@
-# \_\_aiter\_\_()
+# Channel.\_\_aiter\_\_()
 
 Yield received values until `CLOSED` or `PEER_GONE`.
 
@@ -7,7 +7,7 @@ Usage
 [Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L418-L436)
 
 ``` python
-__aiter__()
+Channel.__aiter__()
 ```
 
 Each value is awaited through [`recv_async()`](../reference/pymizu.Channel.recv_async.md). No waiter stays armed between iterations. The next iteration drains any values that arrived in the meantime.

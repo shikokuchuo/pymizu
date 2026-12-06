@@ -1,4 +1,4 @@
-# collect_any_async()
+# Pool.collect_any_async()
 
 Return an `asyncio.Future` for the first finished task.
 
@@ -7,7 +7,7 @@ Usage
 [Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1092-L1112)
 
 ``` python
-collect_any_async(tasks)
+Pool.collect_any_async(tasks)
 ```
 
 The async form of [`collect_any()`](../reference/pymizu.Pool.collect_any.md).

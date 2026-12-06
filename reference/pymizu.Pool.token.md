@@ -1,5 +1,5 @@
-# token
+# Pool.token
 
 The join token for worker/submitter attach.
 
-`token: str`
+`Pool.token: str`

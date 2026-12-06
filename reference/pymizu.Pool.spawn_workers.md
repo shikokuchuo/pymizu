@@ -1,4 +1,4 @@
-# spawn_workers()
+# Pool.spawn_workers()
 
 Spawn `n` additional workers and wait for them to join.
 
@@ -7,7 +7,7 @@ Usage
 [Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1414-L1459)
 
 ``` python
-spawn_workers(
+Pool.spawn_workers(
     n=1,
     *,
     startup_timeout=30.0,
