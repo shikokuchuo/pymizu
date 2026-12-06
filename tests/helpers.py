@@ -15,11 +15,72 @@ import threading
 import time
 
 import pymizu
+from pymizu import _pymizu
+
+CAPS_R = _pymizu.MIZU_CAP_MIZS | _pymizu.MIZU_CAP_ATTRS | _pymizu.MIZU_CAP_MIZL
+CAPS_R_REF = CAPS_R | _pymizu.MIZU_CAP_MIZL_REF
+CAPS_R_TASKREF = CAPS_R_REF | _pymizu.MIZU_CAP_TASKREF
+FOREIGN_SLOT = 1024
+FOREIGN_ARENA = 1 << 16
 
 try:
     import numpy as np
 except ImportError:
     np = None  # test_no_numpy's shim: this module must still import
+
+
+def raw_pool(
+    max_workers=1,
+    max_submitters=8,
+    injection_cap=64,
+    per_worker_cap=64,
+    result_slots=64,
+    slot_size=512,
+):
+    return _pymizu._pool_new(
+        max_workers,
+        max_submitters,
+        injection_cap,
+        per_worker_cap,
+        result_slots,
+        slot_size,
+    )
+
+
+def fill_ring(handle, frame):
+    try:
+        while True:
+            handle.submit(frame, 0)
+    except pymizu.SubmitTimeoutError:
+        pass
+
+
+def result_inline_budget(pool):
+    return pool.info()["slot_size"] - _pymizu.MIZU_RS_HDR_SIZE
+
+
+def region_n(pool):
+    inline_max = pool.info()["slot_size"] - _pymizu.MIZU_ENTRY_HDR_SIZE
+    return 4 * inline_max
+
+
+def past_floor(dtype, floor=_pymizu.MIZU_ZC_FLOOR):
+    return floor // np.dtype(dtype).itemsize + 1
+
+
+def err_detail_budget(inline_max, remote_type, message):
+    def encoded_floor(text, cap):
+        data = text.encode()
+        if len(data) <= cap:
+            return len(data)
+        return len(data[:cap].decode(errors="ignore").encode())
+
+    avail = max(inline_max - _pymizu.MIZU_IX_ERR_OVERHEAD, 0)
+    type_n = encoded_floor(
+        remote_type, min(avail, _pymizu.MIZU_IX_ERR_TYPE_SHARE)
+    )
+    message_n = encoded_floor(message, min(inline_max // 2, avail - type_n))
+    return avail - type_n - message_n
 
 
 def square(x):
@@ -94,12 +155,10 @@ def raise_long_named(n):
 LongNamedError = type("A" + "x" * 249, (Exception,), {})
 
 
-def raise_long_named_short_message():
-    # the truncation ladder reaches the message cut with the message
-    # exactly inside the half budget (236 at the default slot): the
-    # truncate is a no-op (the type name alone carries the envelope
-    # past the budget, so the fixed fallback still lands)
-    raise LongNamedError("y" * 236)
+def raise_long_named_short_message(message_n):
+    # the type name alone carries the envelope past the budget, so the
+    # fixed fallback still lands when the message cut is a no-op
+    raise LongNamedError("y" * message_n)
 
 
 def raise_with_surrogate_message():
@@ -753,10 +812,8 @@ def foreign_pair(caps=0):
     side reports (R, caps) as its identity word, so the host reads a
     foreign peer word at ready_wait. The reverse direction stays
     same-language (the attach side reads the host's Python word)."""
-    from pymizu import _pymizu
-
-    h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, caps))
+    h = _pymizu._channel_new(64, FOREIGN_SLOT, FOREIGN_ARENA, False, b"")
+    p, _ = _pymizu._channel_attach(h.token, _ident=(_pymizu.MIZU_LANG_R, caps))
     p.ready_set()
     assert h.ready_wait(10)
     return h, p

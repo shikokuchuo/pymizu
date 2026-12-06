@@ -55,28 +55,30 @@ try:
 except ImportError:  # pragma: no cover - environment-dependent
     _np = None
 
-# The region header's x_kind values (src/map.c).
-_X_RAWBUF = 1
+_X_RAWBUF = _pymizu.MIZU_MORSEL_X_RAW
+_INTEROP_MAGIC = _pymizu.MIZU_INTEROP_MAGIC
+_MORSEL_IDLE = _pymizu.MIZU_MORSEL_IDLE
+_MORSEL_RUNNING = _pymizu.MIZU_MORSEL_RUNNING
+_MORSEL_ABANDONED = _pymizu.MIZU_MORSEL_ABANDONED
 
-# The wire tags of the raw-x gate (mizu.h's MIZU_TYPE_*), and their numpy /
-# memoryview spellings. Complex needs numpy (a memoryview cannot cast to
-# it); the gate falls back to the descriptor path when numpy is absent.
+# Complex needs numpy (a memoryview cannot cast to it); the gate falls back
+# to the descriptor path when numpy is absent.
 _TAG_NP = {
-    24: "uint8",
-    14: "float64",
-    13: "int32",
-    10: "int32",
-    15: "complex128",
-    32: "int64",
+    _pymizu.MIZU_TYPE_RAW: "uint8",
+    _pymizu.MIZU_TYPE_REAL: "float64",
+    _pymizu.MIZU_TYPE_INT: "int32",
+    _pymizu.MIZU_TYPE_LGL: "int32",
+    _pymizu.MIZU_TYPE_CPLX: "complex128",
+    _pymizu.MIZU_TYPE_INT64: "int64",
 }
 _TAG_MV: dict[int, _Literal["B", "d", "i", "q"]] = {
-    24: "B",
-    14: "d",
-    13: "i",
-    10: "i",
-    32: "q",
+    _pymizu.MIZU_TYPE_RAW: "B",
+    _pymizu.MIZU_TYPE_REAL: "d",
+    _pymizu.MIZU_TYPE_INT: "i",
+    _pymizu.MIZU_TYPE_LGL: "i",
+    _pymizu.MIZU_TYPE_INT64: "q",
 }
-_TAG_COMPLEX = 15
+_TAG_COMPLEX = _pymizu.MIZU_TYPE_CPLX
 
 # Morsel geometry (frozen by the R package's gate sweep): target ~256
 # morsels per runner, clamped to a constant grain.
@@ -339,7 +341,7 @@ def _map_ctx(name: str, private_single: bool = False) -> _Ctx:
         hdr = _pymizu._map_header(capsule)
         raw = _pymizu._map_desc(capsule)
         raw_x = hdr["x_kind"] == _X_RAWBUF
-        if raw[0] == 0x49:  # 'I': the interchange descriptor (a spec map)
+        if raw[0] == _INTEROP_MAGIC:
             kind, code, positional, kwargs, x = _pymizu._map_desc_read(raw)
             if kind == 0:
                 fn = _resolve_name(code)
@@ -1497,10 +1499,8 @@ def _collect_region(
         for k in pending:
             if expired():
                 return pymizu.TIMEOUT
-            # the verdict is the morsel-state code: 2 abandoned, 1
-            # running, 0 idle
             verdict = _pymizu._map_abandon(capsule, k, gen)
-            if verdict == 2:
+            if verdict == _MORSEL_ABANDONED:
                 # abandoned: never started and never will — cancel and
                 # drop; a claim that lands anyway loses its first-call
                 # CAS and publishes empty
@@ -1509,7 +1509,7 @@ def _collect_region(
                     h.cancel()
                 handles[k] = None
                 done = True
-            elif verdict == 1:
+            elif verdict == _MORSEL_RUNNING:
                 done = consume(k, remaining())
             else:
                 done = False  # idle: defer, the trim trigger unarmed
@@ -2014,7 +2014,10 @@ class Map:
         a busy peer's no-op claim."""
         for k, h in enumerate(self.handles):
             if h is not None and h not in term:
-                if _pymizu._map_abandon(self.capsule, k, self.gen) == 2:
+                if (
+                    _pymizu._map_abandon(self.capsule, k, self.gen)
+                    == _MORSEL_ABANDONED
+                ):
                     h.cancel()
 
     def _async_detached(self) -> None:

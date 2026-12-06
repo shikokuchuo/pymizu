@@ -10,16 +10,13 @@ import sys
 import textwrap
 
 import pytest
-from tests.helpers import foreign_pair
+from tests.helpers import CAPS_R, CAPS_R_REF, foreign_pair
 
 import pymizu
 from pymizu import _pymizu
 
 pa = pytest.importorskip("pyarrow", reason="the frame writer is Arrow-fed")
 np = pytest.importorskip("numpy")
-
-CAPS_R = 7  # MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL
-CAPS_R33 = CAPS_R | 16  # + MIZU_CAP_MIZL_REF (the remote leaf)
 
 
 def same_pair():
@@ -30,9 +27,14 @@ def same_pair():
     return h, p
 
 
-def big_table(n=20000, with_nulls=True):
-    """A frame past the 32 KiB zero-copy floor, one column per kind."""
+def big_table(n=None, with_nulls=True):
+    """A frame past the zero-copy floor by default, one column per kind."""
     import datetime
+
+    if n is None:
+        n = max(
+            20000, 4 * _pymizu.MIZU_ZC_FLOOR // np.dtype(np.float64).itemsize
+        )
 
     def maybe(vals, k):
         return None if with_nulls and k % 10 == 0 else vals
@@ -227,7 +229,7 @@ def test_strview_resent_to_a_no_mizs_peer_copies():
     h0.send(vals)
     sv = p0.recv(10)
     assert type(sv).__name__ == "_ShmStrView"
-    h, p = foreign_pair(caps=CAPS_R & ~1)
+    h, p = foreign_pair(caps=CAPS_R & ~_pymizu.MIZU_CAP_MIZS)
     assert h.send(sv) is None
     got = p.recv(10)
     assert type(got) is list and got == vals
@@ -378,7 +380,9 @@ def test_mizl_declines():
     with pytest.raises(pymizu.DeclinedError, match="zero-column"):
         h.send(pa.table({}))
     pl = pytest.importorskip("polars")
-    with pytest.raises(pymizu.DeclinedError, match="pl.Categorical"):
+    with pytest.raises(
+        pymizu.DeclinedError, match="ordered factor capability"
+    ):
         h.send(
             pl.DataFrame(
                 {"e": pl.Series(["a"] * n, dtype=pl.Enum(["a", "b"]))}
@@ -407,7 +411,7 @@ def test_mizl_capability_gate():
     # a peer short of the frame conjunction gets the attr copy instead:
     # caps 0, and ATTRS|MIZL without MIZS against a string column
     tbl = big_table().select(["i", "s"])
-    for caps in (0, 2 | 4):
+    for caps in (0, _pymizu.MIZU_CAP_ATTRS | _pymizu.MIZU_CAP_MIZL):
         h, p = foreign_pair(caps=caps)
         h.send(tbl)
         f = p.recv(10)
@@ -499,6 +503,59 @@ def test_foreign_frame_row_names_region():
     assert type(got.to_dict()["i"].base).__name__ == "_ShmView"
     p.destroy()
     h.destroy()
+
+
+@pytest.mark.parametrize(
+    ("rows", "arena_size"),
+    [(2, 1 << 16), (400, 1 << 16), (400, 1024)],
+    ids=["inline", "arena", "shm-raw"],
+)
+def test_foreign_frame_custom_root_copy_tiers(rows, arena_size):
+    names = ["i", "s"]
+    columns = [
+        ("i", list(range(rows))),
+        ("s", [f"s{k}" for k in range(rows)]),
+    ]
+    row_names = [f"r{k}" for k in range(rows)]
+    f = _pymizu._frame_rebuild(names, columns, row_names)
+    stream = _pymizu._write_stream(f)
+    plain_class = b"\x04" + (10).to_bytes(4, "little") + b"data.frame"
+    extended_class = (
+        b"\x0b"
+        + (3).to_bytes(8, "little")
+        + (6).to_bytes(4, "little")
+        + b"tbl_df"
+        + (3).to_bytes(4, "little")
+        + b"tbl"
+        + (10).to_bytes(4, "little")
+        + b"data.frame"
+    )
+    stream = stream.replace(plain_class, extended_class, 1)
+    root_dict = b"\x0d" + (3).to_bytes(8, "little")
+    assert stream.count(root_dict) == 1
+    stream = stream.replace(root_dict, b"\x0d" + (4).to_bytes(8, "little"), 1)
+    note = b"\x04" + (5).to_bytes(4, "little") + b"hello"
+    stream += (4).to_bytes(4, "little") + b"note" + note
+    f = _pymizu._read_stream(stream)
+    assert f._r_attrs == (("tbl_df", "tbl", "data.frame"), [("note", note)])
+    h = _pymizu._channel_new(64, 1024, arena_size, False, b"")
+    caps = CAPS_R | _pymizu.MIZU_CAP_LABELED
+    p, _ = _pymizu._channel_attach(h.token, _ident=(_pymizu.MIZU_LANG_R, caps))
+    p.ready_set()
+    assert h.ready_wait(10)
+    try:
+        assert h.send(f) is None
+        got = p.recv(10)
+        assert got.names == ("i", "s")
+        assert got.row_names == row_names
+        assert got._r_attrs == f._r_attrs
+        d = got.to_dict()
+        assert d["i"].tolist() == list(range(rows))
+        assert d["s"] == [f"s{k}" for k in range(rows)]
+        assert type(d["i"].base).__name__ != "_ShmView"
+    finally:
+        p.destroy()
+        h.destroy()
 
 
 def test_same_language_frame_one_row_region_blob():
@@ -629,8 +686,10 @@ def test_provenance_ref_unmodified():
     assert d["i"][1:4].tolist() == [1, 2, 3]
     assert d["x"][1] == 0.5
     assert f.to_dict()["i"].base.refcount == rc0 + 1  # the REF's add
-    assert f.to_dict()["i"].base.flags & 1 == 1  # REFHELD
-    assert flags0 & 1 == 0
+    assert (
+        f.to_dict()["i"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
+    )  # REFHELD
+    assert flags0 & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -696,7 +755,7 @@ def test_provenance_modifications_copy():
         assert f.to_dict()["i"].base.refcount == rc0  # never the REF
         # CAPS_R has no MIZL_REF: a partial match writes every column —
         # no remote leaves, no REFHELD (the conditional conjunction)
-        assert f.to_dict()["i"].base.flags & 1 == 0
+        assert f.to_dict()["i"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -711,19 +770,19 @@ def test_provenance_remote_leaf_one_computed():
     # remote leaves over the source region, the computed one a layout
     # leaf; pymizu's own frame path reads them back (tree_column)
     pl = pytest.importorskip("polars")
-    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
     h1.send(big_table(with_nulls=False).select(["i", "x", "l"]))
     f = p1.recv(10)
     df = pl.DataFrame(f).with_columns((pl.col("x") * 2).alias("x"))
     src = f.to_dict()["i"].base  # a view over the source region
     rc0 = src.refcount
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(df)
     got = p2.recv(10)
     # one deduped hold's counted loan for both remote columns (one open,
     # one loan per distinct referenced region), and REFHELD
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     d = got.to_dict()
     # the remote columns: views whose refcount word is the source
     # region's own (the aliasing proof), values exact
@@ -747,18 +806,18 @@ def test_provenance_remote_leaf_deduped_hold():
     # open and one counted loan however wide the match — the region's
     # refcount word is the proof (mirroring mizu's rc_of)
     pl = pytest.importorskip("polars")
-    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
     h1.send(big_table(with_nulls=False).select(["i", "x", "l", "s"]))
     f = p1.recv(10)
     df = pl.DataFrame(f).with_columns((pl.col("x") * 2).alias("x"))
     src = f.to_dict()["i"].base
     rc0 = src.refcount
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(df)
     got = p2.recv(10)
     # i, l and s all remote over the one region: a single hold
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     d = got.to_dict()
     assert d["i"].base.refcount == src.refcount
     assert d["l"].base.refcount == src.refcount
@@ -779,10 +838,10 @@ def test_provenance_remote_leaf_two_exports():
     # columns matched from two acquisitions: one remote leaf each (no
     # whole-frame candidate), both regions' refcounts bump
     pl = pytest.importorskip("polars")
-    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
     h1.send(big_table(with_nulls=False).select(["i", "x", "l"]))
     f1 = p1.recv(10)
-    h1b, p1b = foreign_pair(caps=CAPS_R33)
+    h1b, p1b = foreign_pair(caps=CAPS_R_REF)
     h1b.send(big_table(with_nulls=False).select(["i", "x", "l"]))
     f2 = p1b.recv(10)
     df1, df2 = pl.DataFrame(f1), pl.DataFrame(f2)
@@ -790,12 +849,15 @@ def test_provenance_remote_leaf_two_exports():
     src1 = f1.to_dict()["i"].base
     src2 = f2.to_dict()["i"].base
     rc1, rc2 = src1.refcount, src2.refcount
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(mod)
     got = p2.recv(10)
     assert src1.refcount == rc1 + 1  # columns i, x: one deduped hold
     assert src2.refcount == rc2 + 1  # column l
-    assert src1.flags & 1 == 1 and src2.flags & 1 == 1
+    assert (
+        src1.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
+        and src2.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
+    )
     d = got.to_dict()
     assert d["i"].base.refcount == src1.refcount
     assert d["l"].base.refcount == src2.refcount
@@ -814,8 +876,8 @@ def test_provenance_remote_leaf_two_exports():
 
 def test_provenance_validation_failure_releases_export():
     n = 20000
-    h1, p1 = foreign_pair(caps=CAPS_R33)
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     try:
         h1.send(big_table(with_nulls=False).select(["i", "x"]))
         f = p1.recv(10)
@@ -850,15 +912,15 @@ def test_provenance_remote_leaf_all_remote_with_nulls():
     # failing the receive), the table rows carry the claims, and the
     # receive is exact, nulls included
     pl = pytest.importorskip("polars")
-    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
     h1.send(big_table().select(["i", "x", "l"]))  # nulls every 10th
     f1 = p1.recv(10)
-    h1b, p1b = foreign_pair(caps=CAPS_R33)
+    h1b, p1b = foreign_pair(caps=CAPS_R_REF)
     h1b.send(big_table().select(["i", "x", "l"]))
     f2 = p1b.recv(10)
     df1, df2 = pl.DataFrame(f1), pl.DataFrame(f2)
     mod = df1.with_columns(df2["x"])  # [f1.i, f2.x, f1.l]
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(mod)
     got = p2.recv(10)
     d = got.to_dict()
@@ -877,14 +939,14 @@ def test_provenance_remote_leaf_dictionary():
     # an unmodified dictionary column REFs whole — codes and levels ride
     # the referenced leaf; a recomputed one falls to the layout write.
     # pyarrow mutates: it hands the untouched column's buffers back
-    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
     h1.send(big_table(with_nulls=False).select(["i", "f"]))
     f = p1.recv(10)
     t = pa.table(f)
     src = f.to_dict()["i"].base
     rc0 = src.refcount
     n = t.num_rows
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     mod = t.set_column(
         0, "i", pa.array([k * 2 for k in range(n)], type=pa.int32())
     )
@@ -917,7 +979,7 @@ def test_provenance_remote_leaf_dictionary():
 def test_provenance_remote_leaf_dictionary_releveled_copies():
     # the same codes under a re-leveled dictionary: the sub-record
     # mismatch falls to the layout write; the values cross unchanged
-    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
     h1.send(big_table(with_nulls=False).select(["i", "f"]))
     f = p1.recv(10)
     t = pa.table(f)
@@ -928,7 +990,7 @@ def test_provenance_remote_leaf_dictionary_releveled_copies():
     mod = t.set_column(
         1, "f", pa.DictionaryArray.from_arrays(col.indices, levels)
     )
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(mod)
     got = p2.recv(10)
     assert src.refcount == rc0 + 1  # i remote, f laid out
@@ -950,6 +1012,7 @@ def test_provenance_remote_leaf_dictionary_releveled_copies():
 def str_vals(n=20003, with_nulls=False):
     """A string column straddling the 12/13 string_view inline boundary:
     long, exactly 13, short, and exactly 12 bytes in rotation."""
+    assert n % 8
 
     def val(k):
         if with_nulls and k % 7 == 0:
@@ -991,13 +1054,13 @@ def test_provenance_polars_string_column_refs():
     h1, p1, f, df, h2, p2, vals = str_provenance_setup()
     src = f.to_dict()["i"].base
     rc0 = src.refcount
-    assert src.flags & 1 == 0
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.send(df)
     got = p2.recv(10)
     d = got.to_dict()
     assert d["s"] == vals
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1020,7 +1083,7 @@ def test_provenance_polars_string_column_refs_with_nulls():
         [v for v in vals if v is None]
     )
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1065,7 +1128,7 @@ def test_provenance_polars_string_modifications_copy():
         d = got.to_dict()
         assert len(got) == len(mod) and check(d)
         assert src.refcount == rc0
-        assert src.flags & 1 == 0
+        assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1091,7 +1154,7 @@ def test_provenance_polars_string_null_growth_copies():
     want = [None if k % 7 in (0, 1) else v for k, v in enumerate(vals)]
     assert d["s"] == want
     assert src.refcount == rc0
-    assert src.flags & 1 == 0
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1122,7 +1185,7 @@ def test_provenance_polars_string_recomputed_equal_copies():
     got = p2.recv(10)
     assert got.to_dict()["s"] == vals  # equal values, by copy
     assert src.refcount == rc0
-    assert src.flags & 1 == 0
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1134,7 +1197,7 @@ def test_provenance_polars_string_remote_leaf():
     # column crosses as a remote leaf (tag 33), the computed one a layout
     # leaf
     pl = pytest.importorskip("polars")
-    h1, p1, f, df, h2, p2, vals = str_provenance_setup(caps=CAPS_R33)
+    h1, p1, f, df, h2, p2, vals = str_provenance_setup(caps=CAPS_R_REF)
     df = df.with_columns((pl.col("i") * 2).alias("i"))
     src = f.to_dict()["i"].base
     rc0 = src.refcount
@@ -1142,7 +1205,7 @@ def test_provenance_polars_string_remote_leaf():
     got = p2.recv(10)
     # only the string column is remote: one counted loan, REFHELD set
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     d = got.to_dict()
     assert d["s"] == vals  # off R's own region
     assert d["i"][1:4].tolist() == [2, 4, 6]
@@ -1176,7 +1239,7 @@ def test_provenance_pyarrow_string_view_fresh_copies():
     got = p2.recv(10)
     assert got.to_dict()["s"] == vals
     assert src.refcount == rc0
-    assert src.flags & 1 == 0
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1205,7 +1268,7 @@ def test_provenance_polars_string_reverse_copies():
     got = p2.recv(10)
     assert got.to_dict()["s"] == vals[::-1]
     assert src.refcount == rc0
-    assert src.flags & 1 == 0
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1235,7 +1298,7 @@ def test_provenance_polars_tiny_string_column_new_nulls_copies():
     got = p2.recv(10)
     assert got.to_dict()["s"] == [None, None] + vals[2:]
     assert src.refcount == rc0
-    assert src.flags & 1 == 0
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
     h2.destroy()
     p2.destroy()
     p1.destroy()
@@ -1273,19 +1336,26 @@ if resource is not None:
         pass
 
 
-def foreign_pair(caps=7):
+def foreign_pair(
+    caps=_pymizu.MIZU_CAP_MIZS
+    | _pymizu.MIZU_CAP_ATTRS
+    | _pymizu.MIZU_CAP_MIZL,
+):
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, caps))
+    p, _ = _pymizu._channel_attach(
+    h.token, _ident=(_pymizu.MIZU_LANG_R, caps)
+)
     p.ready_set()
     assert h.ready_wait(10)
     return h, p
 
 
 def big_frame():
+    string_bytes = max(40000, _pymizu.MIZU_ZC_FLOOR + 1)
     return pa.table(
         {
             "i": pa.array(range(4), type=pa.int32()),
-            "s": pa.array(["x" * 40000] * 4),
+            "s": pa.array(["x" * string_bytes] * 4),
         }
     )
 
@@ -1300,18 +1370,19 @@ def roundtrip(t):
     return got
 
 
-# one region-backed frame, 256 live exports of it: the registry fills
+# one region-backed frame, PYMIZU_PV_MAX live exports: the registry fills
 h1, p1 = foreign_pair()
 h1.send(big_frame())
 f = p1.recv(10)
-exports = [pa.table(f) for _ in range(256)]
+assert type(f.to_dict()["i"].base).__name__ == "_ShmView"
+exports = [pa.table(f) for _ in range(_pymizu.PYMIZU_PV_MAX)]
 
 # a registered export's unmodified round trip stages the whole-frame REF
 src = f.to_dict()["i"].base
 rc0 = src.refcount
 got = roundtrip(exports[0])
 assert src.refcount == rc0 + 1
-assert src.flags & 1 == 1
+assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
 del got
 
 # the table full, the next export's record drops: its round trip copies
@@ -1323,7 +1394,7 @@ esrc = f2.to_dict()["i"].base
 erc0 = esrc.refcount
 got = roundtrip(extra_t)
 assert esrc.refcount == erc0
-assert esrc.flags & 1 == 0
+assert esrc.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 0
 p2.destroy()
 h2.destroy()
 p1.destroy()
@@ -1360,22 +1431,22 @@ def test_provenance_polars_short_strings_by_value():
     got = p2.recv(10)
     assert got.to_dict()["s"] == vals
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     h2.destroy()
     p2.destroy()
     p1.destroy()
     h1.destroy()
 
     # per-column beside i: both hits retain one acquisition
-    h1, p1, f, df = short_frame(CAPS_R33)
+    h1, p1, f, df = short_frame(CAPS_R_REF)
     df = df.with_columns((pl.col("i") + 1).alias("j")).select(["i", "s", "j"])
     src = f.to_dict()["i"].base
     rc0 = src.refcount
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(df)
     got = p2.recv(10)
     assert src.refcount == rc0 + 1  # i and s both remote, one deduped hold
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     d = got.to_dict()
     assert d["s"] == vals
     assert d["j"][1:4].tolist() == [2, 3, 4]
@@ -1390,17 +1461,17 @@ def test_provenance_polars_short_strings_by_value():
     # per-column alone on its export: i recomputed, so only the by-value
     # string matches. Its retained acquisition carries the remote write even
     # though none of the outgoing columns shares the export's buffers.
-    h1, p1, f, df0 = short_frame(CAPS_R33)
+    h1, p1, f, df0 = short_frame(CAPS_R_REF)
     df = df0.with_columns((pl.col("i") * 2).alias("i"))
     src = f.to_dict()["i"].base
     rc0 = src.refcount
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(df)
     got = p2.recv(10)
     assert got.to_dict()["s"] == vals
     assert got.to_dict()["i"][1:4].tolist() == [2, 4, 6]
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     del got
     gc.collect()
     assert src.refcount == rc0
@@ -1443,17 +1514,17 @@ def test_provenance_remote_leaf_two_digit_index():
     cols = {
         f"c{k}": pa.array(range(20000), type=pa.int32()) for k in range(10)
     }
-    h1, p1 = foreign_pair(caps=CAPS_R33)
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
     h1.send(pa.table(cols))
     f = p1.recv(10)
     df = pl.DataFrame(f).with_columns((pl.col("c0") * 2).alias("c0"))
     src = f.to_dict()["c1"].base
     rc0 = src.refcount
-    h2, p2 = foreign_pair(caps=CAPS_R33)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
     h2.send(df)
     got = p2.recv(10)
     assert src.refcount == rc0 + 1
-    assert src.flags & 1 == 1
+    assert src.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     d = got.to_dict()
     # the [10] remote column: the source region's refcount word, exact
     assert d["c9"].base.refcount == src.refcount

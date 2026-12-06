@@ -17,6 +17,7 @@ from tests.helpers import foreign_pair, frames_report
 
 import pymizu
 import pymizu._r
+from pymizu import _pymizu
 
 RSCRIPT = shutil.which("Rscript")
 REPO_PY = str(pathlib.Path(pymizu.__file__).resolve().parent.parent)
@@ -164,6 +165,35 @@ def test_r_spawn_libpaths_each_own_argv_entry(tmp_path, monkeypatch):
     launcher = pymizu.r_launcher(rscript=sys.executable)
     launcher("1a2b_3c4d")
     assert seen["argv"][3:] == [b"/a:b".hex(), b"/c".hex()]
+
+
+def test_live_r_policy_and_morsel_geometry_parity(r_mizu):
+    from pymizu import _aio, _map
+
+    code = """
+p <- mizu::mizu_pool(4L)
+st <- mizu:::map_stage(
+  p, integer(4L * mizu:::map_morsels_per_runner * 100L), identity, list(),
+  template = integer(1L)
+)
+mizu::mizu_pool_stop(p)
+cat(c(
+  mizu:::notify_quantum_n, mizu:::map_morsel_cap,
+  mizu:::map_morsels_per_runner, st[["R"]], st[["ms"]], st[["nm"]]
+))
+"""
+    result = subprocess.run(
+        [RSCRIPT, "-e", code], check=True, capture_output=True, text=True
+    )
+    values = tuple(int(value) for value in result.stdout.split())
+    assert values[:3] == (
+        _aio._QUANTUM_N,
+        _map._MORSEL_CAP,
+        _map._MORSELS_PER_RUNNER,
+    )
+    assert values[3:] == _map._morsel_geometry(
+        4 * _map._MORSELS_PER_RUNNER * 100, None, 4, 4, 4
+    )
 
 
 def _settled_refcount(view, timeout=20.0, target=1):
@@ -454,7 +484,7 @@ def test_py_peer_str_list_same_language():
 
 
 def test_str_list_no_cap_peer_copies():
-    h, p = foreign_pair(caps=30)  # ATTRS | MIZL | TASKREF | MIZL_REF (no MIZS)
+    h, p = foreign_pair(caps=_pymizu.MIZU_PY_CAPS & ~_pymizu.MIZU_CAP_MIZS)
     try:
         xs = [f"s{i}" for i in range(20_000)]
         assert h.send(xs) is None
@@ -1025,7 +1055,7 @@ def test_py_peer_dim_array_same_language():
 
 def test_dim_array_no_cap_peer_copies():
     np = pytest.importorskip("numpy")
-    h, p = foreign_pair(caps=29)  # MIZS | MIZL | TASKREF | MIZL_REF (no ATTRS)
+    h, p = foreign_pair(caps=_pymizu.MIZU_PY_CAPS & ~_pymizu.MIZU_CAP_ATTRS)
     try:
         a = np.arange(1024 * 1024, dtype=np.float64).reshape(
             (1024, 1024), order="F"
@@ -1607,10 +1637,11 @@ mizu::mizu_recv(ch, timeout = 60)
         ch.close()
 
 
-R_FRAME_REMOTE_COLUMNS = r"""
+REMOTE_FRAME_N = 300_000
+R_FRAME_REMOTE_COLUMNS = rf"""
 r <- mizu::mizu_recv(ch, timeout = 60)
 z <- mizu::mizu_recv(ch, timeout = 60)
-mizu::mizu_send(ch, data.frame(r = r, z = z, x = runif(3e5)))
+mizu::mizu_send(ch, data.frame(r = r, z = z, x = runif({REMOTE_FRAME_N})))
 mizu::mizu_recv(ch, timeout = 60)
 """
 
@@ -1716,8 +1747,9 @@ def test_r_peer_frame_remote_columns(r_mizu):
     # copy forms off the frame's own holds
     np = pytest.importorskip("numpy")
     ch = pymizu.Channel.create(R_FRAME_REMOTE_COLUMNS, launcher=r_mizu)
-    raw = bytes(range(250)) * 1200  # exactly 300000 elements
-    cplx = np.arange(300000, dtype=np.complex128) + 2j
+    raw = bytes(range(250)) * (REMOTE_FRAME_N // 250)
+    cplx = np.arange(REMOTE_FRAME_N, dtype=np.complex128) + 2j
+    assert len(raw) == REMOTE_FRAME_N
     try:
         assert ch.send(raw) is None
         assert ch.send(cplx) is None
@@ -1725,7 +1757,7 @@ def test_r_peer_frame_remote_columns(r_mizu):
         d = f.to_dict()
         assert type(d["r"].base).__name__ == "_ShmView"
         assert type(d["z"].base).__name__ == "_ShmView"
-        assert d["r"].base.flags & 1  # REFHELD
+        assert d["r"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD
         assert bytes(d["r"])[:4] == raw[:4]
         assert np.array_equal(np.asarray(d["z"])[:3], cplx[:3])
         rc = d["r"].base.refcount
@@ -2022,7 +2054,8 @@ def test_identity_exchange_reports_foreign(r_mizu):
     # the word is read off the region, no launcher attribute
     ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
     try:
-        assert ch._h._peer_ident() == (2, 479)  # R: all caps but MIZL_TSN
+        r_caps = _pymizu.MIZU_PY_CAPS & ~_pymizu.MIZU_CAP_MIZL_TSN
+        assert ch._h._peer_ident() == (_pymizu.MIZU_LANG_R, r_caps)
     finally:
         ch.close()
 
@@ -3565,7 +3598,9 @@ def test_py_peer_frame_relay_refs_unmodified(r_mizu):
         assert ch.send(df) is None
         # the REF emit marked the region (the refcount delta races R's
         # producer-loan reap; the flag is the deterministic read)
-        assert f.to_dict()["i"].base.flags & 1 == 1  # REFHELD
+        assert (
+            f.to_dict()["i"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
+        )  # REFHELD
         assert all(ch.recv(60))
     finally:
         ch.close()
@@ -3625,7 +3660,7 @@ def test_py_peer_frame_relay_one_computed_remote_leaves(r_mizu):
         assert ch.send(df) is None
         # the REFHELD store rides the send (deterministic); the values and
         # the aliasing are R's assertions
-        assert f.to_dict()["i"].base.flags & 1 == 1
+        assert f.to_dict()["i"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
         assert all(ch.recv(60))
     finally:
         ch.close()
@@ -3663,7 +3698,7 @@ def test_py_peer_frame_with_view_column_remote_leaf(r_mizu):
                 break
             time.sleep(0.05)
         assert rb == rx
-        assert x.base.flags & 1 == 1
+        assert x.base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
         assert d["b"].dtype == np.float64
         assert d["b"][0:3].tolist() == x[0:3].tolist()
         assert d["a"].dtype == np.float64
@@ -3759,7 +3794,9 @@ def test_py_peer_pyarrow_relay_refs_strings(r_mizu):
         f = ch.recv(60)
         t = pa.table(f)
         assert ch.send(t) is None
-        assert f.to_dict()["i"].base.flags & 1 == 1  # REFHELD
+        assert (
+            f.to_dict()["i"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
+        )  # REFHELD
         assert all(ch.recv(60))
     finally:
         ch.close()
@@ -3787,7 +3824,9 @@ def test_py_peer_polars_relay_refs_strings(r_mizu):
         f = ch.recv(60)
         df = pl.DataFrame(f)
         assert ch.send(df) is None
-        assert f.to_dict()["i"].base.flags & 1 == 1  # REFHELD
+        assert (
+            f.to_dict()["i"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
+        )  # REFHELD
         assert all(ch.recv(60))
     finally:
         ch.close()
@@ -3821,7 +3860,9 @@ def test_py_peer_polars_relay_string_remote_leaf(r_mizu):
         f = ch.recv(60)
         df = pl.DataFrame(f).with_columns((pl.col("x") * 2).alias("x"))
         assert ch.send(df) is None
-        assert f.to_dict()["i"].base.flags & 1 == 1  # REFHELD
+        assert (
+            f.to_dict()["i"].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
+        )  # REFHELD
         assert all(ch.recv(60))
     finally:
         ch.close()

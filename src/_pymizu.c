@@ -29,6 +29,7 @@ PyAPI_DATA(PyTypeObject) PyFunction_Type;
 #include "pymap.h"
 #include "pyinterop.h"
 #include "pyframe.h"     /* the Frame type and column block (FRAMEREF) */
+#include "pyshmframe.h"
 #ifdef MIZU_TEST_HOOKS
 #include "test_hooks.h"
 #endif
@@ -42,6 +43,11 @@ PyAPI_DATA(PyTypeObject) PyFunction_Type;
 #define PYMIZU_VIEW_IDENTIFIER_MAX 1024
 #define PYMIZU_REF_PATH_MAX 128
 #define PYMIZU_REF_HOPS 8
+enum {
+  PYMIZU_EXEC_FAIL_NONE = 0,
+  PYMIZU_EXEC_FAIL_DECODE = 1,
+  PYMIZU_EXEC_FAIL_GONE = 2
+};
 MIZU_STATIC_ASSERT(MIZU_REF_ID_MAX < PYMIZU_VIEW_IDENTIFIER_MAX,
                    "path-bearing REF identifiers admit remote-leaf spans");
 
@@ -1369,6 +1375,8 @@ static int fn_ref_parts(PyObject *fn, PyObject **mod_out, PyObject **qual_out) {
   return 0;
 }
 
+#define PYMIZU_TF_VIEWS_SEED 4
+
 typedef struct {
   uint64_t sz;
   uint32_t inline_max;
@@ -1390,8 +1398,8 @@ typedef struct {
   Py_ssize_t nviews;
   Py_ssize_t view_next;   /* consumed by the write pass */
   Py_ssize_t views_cap;
-  Py_buffer sviews[4];    /* the stack seed: the common small task stays
-                             malloc-free */
+  Py_buffer sviews[PYMIZU_TF_VIEWS_SEED];  /* the common small task stays
+                                              malloc-free */
 } frame_plan;
 
 static void frame_plan_clear(frame_plan *fp) {
@@ -2076,6 +2084,8 @@ static int mapres_hist_ok(PyObject *pair) {
   return 0;
 }
 
+#define PYMIZU_MAP_STACK_PLAN_MAX 8
+
 typedef struct {
   PyObject *a1;
   PyObject *a2;
@@ -2085,7 +2095,7 @@ typedef struct {
   int has_vals;
   uint64_t sz;
   mapres_leaf *plans;
-  mapres_leaf splans[8];   /* the small-map / tail-claim majority */
+  mapres_leaf splans[PYMIZU_MAP_STACK_PLAN_MAX];
 } mapres_plan;
 
 static int mapres_size_add(mapres_plan *mp, uint64_t n) {
@@ -2442,8 +2452,8 @@ static int stage_impl(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
     if (Py_TYPE(obj) == &MizuFrameType) {
       /* an exact Frame's cached Arrow export feeds the same core writer as
          a pa.Table: region past the floor, the core's 'I' form below it.
-         A complex column or a copy-tier send with custom root metadata
-         falls through to the binding's by-value frame emitter. */
+         A complex column falls through to the binding's by-value frame
+         emitter. */
       int frc = pymizu_frame_stage_foreign(obj, hdr, payload, inline_max, h,
                                            peer_lang, peer_caps);
       if (frc >= 0) return frc;
@@ -6042,12 +6052,12 @@ static int py_exec(const mizu_slot_hdr *hdr, const uint8_t *payload,
     hctx->peer_lang = 0;
     hctx->peer_caps = 0;
   }
-  if (hctx != NULL && hctx->exec_fail == 1) {
+  if (hctx != NULL && hctx->exec_fail == PYMIZU_EXEC_FAIL_DECODE) {
     /* test-only seam (_exec_fail): the decode-failure arm */
     PyErr_SetString(MizuError, "pymizu: corrupt task payload");
     return publish_exc(sink, 0);
   }
-  if (hctx != NULL && hctx->exec_fail == 2) {
+  if (hctx != NULL && hctx->exec_fail == PYMIZU_EXEC_FAIL_GONE) {
     /* test-only: the vanished-payload arm (a gone task-entry read) */
     mizu_result_publish_lost(sink);
     return 0;
@@ -11226,6 +11236,130 @@ static int add_exception(PyObject *m, PyObject **slot, const char *name,
   return PyModule_AddObject(m, dot != NULL ? dot + 1 : name, *slot);
 }
 
+static int add_constants(PyObject *m) {
+#define PYMIZU_ADD_INT_CONSTANT(c) \
+  if (PyModule_AddIntConstant(m, #c, c) < 0) return -1
+  PYMIZU_ADD_INT_CONSTANT(MIZU_ABI_VERSION);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_INLINE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_ARENA);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_SHM_RAW);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_RAWVEC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_SHM_VEC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_REF);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_NIL);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_STR1);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_KIND_RAWSPILL);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_MIZS);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_ATTRS);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_MIZL);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_TASKREF);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_MIZL_REF);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_MIZL_TSN);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_MIZL_U64V);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_LABELED);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_ORDERED);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_NONE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_BYTES);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_R);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_PYTHON);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_LGL);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_INT);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_REAL);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_CPLX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_STR);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_VEC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_RAW);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_TYPE_INT64);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_ZC_FLOOR);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_ZC_FLOOR_RAW);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_NAME_MAX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_HEADER_SIZE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_POOL_SLOT_MIN);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_OPEN_CACHE_MAX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_DROP_SOURCE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CODEC_MAGIC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_PYMIZU_CODEC_MAGIC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_X_DESC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_X_RAW);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_IDLE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_RUNNING);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_ABANDONED);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_BATCH_CAP);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_ZC_FLAG_REFHELD);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_ENTRY_RUNNER);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_PY_CAPS);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_INTEROP_MAGIC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_DEPTH_MAX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_NIL);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_LGL1);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_INT);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_REAL);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_STR);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_BYTES);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_LGLV);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_INTV);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_REALV);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_CPLXV);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_RAWV);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_STRV);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_LIST);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_DICT);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_I64V);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_ATTR);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_CPLX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_ERR);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_TASK);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TAG_REF);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_MIZL_TAG_REMOTE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_REF_ID_MAX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TASK_OFF_TAG);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TASK_OFF_TARGET);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TASK_OFF_KIND);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TASK_NAME);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TASK_SOURCE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TASK_RUNNER);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_TASK_KIND_N);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_RUNNER_GEN_SHIFT);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_ERR_HAS_INDEX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_ERR_OVERHEAD);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_IX_ERR_TYPE_SHARE);
+  if (PyModule_AddIntConstant(m, "MIZU_SLOT_HDR_SIZE",
+                              sizeof(mizu_slot_hdr)) < 0 ||
+      PyModule_AddIntConstant(m, "MIZU_RS_HDR_SIZE",
+                              sizeof(mizu_rs_hdr)) < 0 ||
+      PyModule_AddIntConstant(m, "MIZU_ENTRY_HDR_SIZE",
+                              sizeof(mizu_entry_hdr)) < 0)
+    return -1;
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_CODEC_MAXDEPTH);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_CODEC_CAP);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_CODEC_SEEN_INLINE);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_REF_HOPS);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_MAP_STACK_PLAN_MAX);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_TF_VIEWS_SEED);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_PV_MAX);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_EXIT_SHUTDOWN);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_EXIT_OWNER_GONE);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_EXIT_RETIRED);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_EXIT_ERROR);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_EXEC_FAIL_NONE);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_EXEC_FAIL_DECODE);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_EXEC_FAIL_GONE);
+#undef PYMIZU_ADD_INT_CONSTANT
+  PyObject *target = PyFloat_FromDouble(MIZU_MORSEL_T_TARGET);
+  if (target == NULL) return -1;
+  if (PyModule_AddObject(m, "MIZU_MORSEL_T_TARGET", target) < 0) {
+    Py_DECREF(target);
+    return -1;
+  }
+  PyObject *ident = PyLong_FromUnsignedLongLong(MIZU_PY_IDENT);
+  if (ident == NULL) return -1;
+  if (PyModule_AddObject(m, "MIZU_PY_IDENT", ident) < 0) {
+    Py_DECREF(ident);
+    return -1;
+  }
+  return 0;
+}
+
 PyMODINIT_FUNC
 PyInit__pymizu(void)
 {
@@ -11297,6 +11431,10 @@ PyInit__pymizu(void)
 
   PyObject *m = PyModule_Create(&pymizu_module);
   if (m == NULL) return NULL;
+  if (add_constants(m) < 0) {
+    Py_DECREF(m);
+    return NULL;
+  }
 
   SentFull = sentinel_new("FULL");
   SentTimeout = sentinel_new("TIMEOUT");

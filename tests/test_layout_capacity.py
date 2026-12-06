@@ -10,12 +10,18 @@ from tests.ix_notation import IX_ATTR_TAG, IX_HDR, IX_VEC_HDR
 import pymizu
 from pymizu import _pymizu
 
-CAPS_R = 31
+CAPS_R = (
+    _pymizu.MIZU_CAP_MIZS
+    | _pymizu.MIZU_CAP_ATTRS
+    | _pymizu.MIZU_CAP_MIZL
+    | _pymizu.MIZU_CAP_TASKREF
+    | _pymizu.MIZU_CAP_MIZL_REF
+)
 
 
 def foreign_pair(caps=CAPS_R):
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, caps))
+    p, _ = _pymizu._channel_attach(h.token, _ident=(_pymizu.MIZU_LANG_R, caps))
     p.ready_set()
     assert h.ready_wait(10)
     return h, p
@@ -188,7 +194,7 @@ class ChangingLabels(list):
 
 
 def test_layout_label_change_between_size_and_write_rolls_back():
-    h, p = foreign_pair(CAPS_R | (1 << 7))
+    h, p = foreign_pair(CAPS_R | _pymizu.MIZU_CAP_LABELED)
     value = np.arange(40_000, dtype=np.float64).view(pymizu.DimArray)
     value.names = ChangingLabels(len(value))
     try:
@@ -220,7 +226,7 @@ class FailOnceAfterValidation(list):
 
 
 def test_layout_names_failure_during_size_falls_back():
-    h, p = foreign_pair(CAPS_R | (1 << 7))
+    h, p = foreign_pair(CAPS_R | _pymizu.MIZU_CAP_LABELED)
     value = np.arange(40_000, dtype=np.float64).view(pymizu.DimArray)
     expected = tuple(f"n{i}" for i in range(len(value)))
     labels = FailOnceAfterValidation(expected, len(value))
@@ -239,7 +245,7 @@ def test_layout_names_failure_during_size_falls_back():
 
 
 def test_layout_dimnames_failure_during_size_falls_back():
-    h, p = foreign_pair(CAPS_R | (1 << 7))
+    h, p = foreign_pair(CAPS_R | _pymizu.MIZU_CAP_LABELED)
     value = np.arange(40_000, dtype=np.float64).reshape(200, 200)
     value = value.view(pymizu.DimArray)
     expected = (
@@ -275,7 +281,7 @@ def test_mizl_remote_validity_tail_has_exact_final_extent():
         got = p.recv(10)
         remote = got["outer"]["remote"]
         assert _pymizu._view_check(remote)
-        assert remote.base.flags & 1
+        assert remote.base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD
         assert np.array_equal(np.asarray(remote), value)
     finally:
         p.destroy()

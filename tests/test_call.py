@@ -9,6 +9,9 @@ import tests.helpers as helpers
 import pymizu
 from pymizu import _pymizu
 
+CAPS_R = helpers.CAPS_R
+CAPS_R_REF = helpers.CAPS_R_TASKREF
+
 
 def test_call_builds_name_and_source_specs():
     spec = pymizu.call("numpy.mean", [1, 2], axis=0)
@@ -37,7 +40,9 @@ def test_call_repr():
 
 
 def test_task_hooks_roundtrip():
-    b = _pymizu._write_task("math.sqrt", 0, (16,), {"y": 2.5}, 2, 30064771074)
+    b = _pymizu._write_task(
+        "math.sqrt", 0, (16,), {"y": 2.5}, _pymizu.MIZU_LANG_R, 30064771074
+    )
     got = _pymizu._read_task(b)
     assert got == (2, 0, 30064771074, "math.sqrt", [16], {"y": 2.5})
 
@@ -56,7 +61,9 @@ def test_spec_task_error_escapes_surrogates():
     # blanked
     spec = pymizu.call(source="raise ValueError('bad path: /tmp/caf\\udce9')")
     with pymizu.Pool.create(1) as p:
-        t = p._h.submit(_pymizu._call_frame(spec, (2, 7)), None)
+        t = p._h.submit(
+            _pymizu._call_frame(spec, (_pymizu.MIZU_LANG_R, CAPS_R)), None
+        )
         with pytest.raises(pymizu.TaskError) as ei:
             t.collect(timeout=15)
     assert "bad path: /tmp/caf" in str(ei.value)
@@ -95,7 +102,7 @@ def test_spec_tasks_run_same_language():
 def test_spec_fn_resolve_picks_up_rebind(monkeypatch):
     # spec name resolution is fresh per task off the worker's imported
     # modules: a mid-process rebind is picked up on the next submission
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         loop = threading.Thread(
@@ -129,7 +136,7 @@ def test_spec_fn_resolve_picks_up_rebind(monkeypatch):
 def test_spec_fn_resolve_miss_then_success(monkeypatch):
     # a spec task whose attribute does not yet exist errors, then
     # resolves once it does (resolution is fresh per task)
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         loop = threading.Thread(
@@ -176,8 +183,10 @@ def test_spec_task_conversion_warning_survives_the_rewrite():
 @pytest.mark.parametrize("kind", ["reference", "rewrite"])
 def test_spec_task_conversion_warning_rolls_back(kind):
     np = pytest.importorskip("numpy")
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
-    worker = _pymizu._pool_worker_join(h.token, 0, _ident=(2, 31))
+    h = helpers.raw_pool()
+    worker = _pymizu._pool_worker_join(
+        h.token, 0, _ident=(_pymizu.MIZU_LANG_R, CAPS_R_REF)
+    )
     pool = pymizu.Pool._wrap(h)
     try:
         if kind == "reference":
@@ -202,7 +211,7 @@ def test_spec_task_conversion_warning_rolls_back(kind):
 
 
 def test_pool_word_zero_and_attach_race():
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
         pool = pymizu.Pool._wrap(h)
         assert pool._h._worker_ident() is None
@@ -217,19 +226,22 @@ def test_pool_word_zero_and_attach_race():
         # the queued private frame runs once a worker exists, and both
         # submitters read the word without re-attaching
         assert t.collect(timeout=10) == 1
-        assert pool._h._worker_ident() == (3, 511)  # this build's caps word
-        assert att._h._worker_ident() == (3, 511)
+        expected = (_pymizu.MIZU_LANG_PYTHON, _pymizu.MIZU_PY_CAPS)
+        assert pool._h._worker_ident() == expected
+        assert att._h._worker_ident() == expected
         att.destroy()
     finally:
         h.destroy()
 
 
 def test_private_verbs_fail_fast_on_a_foreign_pool():
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
-        _pymizu._pool_worker_join(h.token, 0, _ident=(2, 7))
+        _pymizu._pool_worker_join(
+            h.token, 0, _ident=(_pymizu.MIZU_LANG_R, CAPS_R)
+        )
         pool = pymizu.Pool._wrap(h)
-        assert pool._h._worker_ident() == (2, 7)
+        assert pool._h._worker_ident() == (_pymizu.MIZU_LANG_R, CAPS_R)
         with pytest.raises(pymizu.MizuError, match="pymizu.call"):
             pool.submit(abs, -1)
         with pytest.raises(pymizu.MizuError, match="pymizu.call"):
@@ -252,7 +264,7 @@ def test_private_verbs_fail_fast_on_a_foreign_pool():
 
 
 def test_qualifier_check_per_language():
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
         _pymizu._pool_worker_join(h.token, 0)  # Python word
         pool = pymizu.Pool._wrap(h)
@@ -266,7 +278,7 @@ def test_qualifier_defers_on_unknown_language():
     # an unknown worker language skips the local qualifier check: the
     # unqualified name crosses and the worker's own resolution verdict
     # comes back as the task's error stream
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0, _ident=(7, 0))
         loop = threading.Thread(
@@ -288,7 +300,7 @@ def test_qualifier_defers_on_unknown_language():
 def test_foreign_submitter_results_errors_gate():
     with pymizu.Pool.create(1) as p:
 
-        def submit(spec, ident=(2, 7)):
+        def submit(spec, ident=(_pymizu.MIZU_LANG_R, CAPS_R)):
             return p._h.submit(_pymizu._call_frame(spec, ident), None)
 
         assert submit(pymizu.call("math.sqrt", 25)).collect() == 5.0
@@ -303,7 +315,13 @@ def test_foreign_submitter_results_errors_gate():
         assert ei2.value.remote_type == "DeclinedError"
         assert "set" in str(ei2.value)
         # unknown capability bits in the submitter identity are ignored
-        assert submit(pymizu.call("math.sqrt", 36), (2, 15)).collect() == 6.0
+        caps = CAPS_R | _pymizu.MIZU_CAP_TASKREF
+        assert (
+            submit(
+                pymizu.call("math.sqrt", 36), (_pymizu.MIZU_LANG_R, caps)
+            ).collect()
+            == 6.0
+        )
         src = (
             "import pymizu\n"
             "pool = pymizu.current_pool()\n"
@@ -317,7 +335,9 @@ def test_collect_any_all_across_languages():
     with pymizu.Pool.create(1) as p:
 
         def submit(spec):
-            return p._h.submit(_pymizu._call_frame(spec, (2, 7)), None)
+            return p._h.submit(
+                _pymizu._call_frame(spec, (_pymizu.MIZU_LANG_R, CAPS_R)), None
+            )
 
         t1 = submit(pymizu.call(source="1 + 1"))
         t2 = submit(pymizu.call(source="raise ValueError('boom')"))
@@ -436,7 +456,7 @@ def test_spec_malformed_gates():
 
 def test_spec_submit_at_word_zero():
     # the C-side race guard (the facade's own gate is ahead of it)
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
         with pytest.raises(pymizu.MizuError, match="no worker has joined"):
             h.submit(_pymizu._call_frame(pymizu.call("math.sqrt", 16)))
@@ -483,8 +503,10 @@ def test_spec_ref_args_need_taskref():
     # locally rather than losing the work to a remote error
     import numpy as np
 
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
-    w = _pymizu._pool_worker_join(h.token, 0, _ident=(2, 7))
+    h = helpers.raw_pool()
+    w = _pymizu._pool_worker_join(
+        h.token, 0, _ident=(_pymizu.MIZU_LANG_R, CAPS_R)
+    )
     try:
         a = np.arange(200_000, dtype=np.float64)
         with pytest.raises(pymizu.DeclinedError, match="by-reference"):
@@ -520,7 +542,7 @@ def test_spec_rewrite_when_no_candidate_fits():
     # rewrite rides the reservation
     import numpy as np
 
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     pymizu.launcher()(h.token, 0)
     try:
         pool = pymizu.Pool._wrap(h)
@@ -593,7 +615,7 @@ def test_runner_run_malformed_streams():
 
 def test_runner_frame_stage_gates():
     # the runner submit's local gates, ahead of any worker
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     try:
         with pytest.raises(UnicodeEncodeError):
             h.submit(_pymizu._runner_frame("\ud800", 0, 0, None), None)
@@ -651,7 +673,7 @@ def test_spec_view_arg_pinned_on_the_rewrite():
     h1, p1 = foreign_pair()
     p1.send(np.arange(70_000, dtype=np.float64) * 3)
     v = h1.recv(10)
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     pymizu.launcher()(h.token, 0)
     try:
         pool = pymizu.Pool._wrap(h)
@@ -687,7 +709,7 @@ def test_spec_zc_checkout_failure_abandons_to_value():
                 pass
         return n
 
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = helpers.raw_pool()
     pymizu.launcher()(h.token, 0)
     try:
         pool = pymizu.Pool._wrap(h)

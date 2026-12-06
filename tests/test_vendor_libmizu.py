@@ -46,6 +46,9 @@ class VendorLibmizuTests(unittest.TestCase):
             "src/core.c": "int core(void) { return 0; }\n",
             "tests/interop/cases.txt": "case-one\n",
             "tests/interop/corpus.txt": "corpus-one\n",
+            "tests/interop/attribute-shapes.txt": "attribute-shapes-one\n",
+            "tests/interop/layout.txt": "layout-one\n",
+            "tests/interop/policy-parity.txt": "policy-one\n",
         }
         for name, contents in files.items():
             path = self.upstream / name
@@ -103,7 +106,13 @@ class VendorLibmizuTests(unittest.TestCase):
         result = self.vendor()
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = self.manifest()
-        for name in ("cases.txt", "corpus.txt"):
+        for name in (
+            "cases.txt",
+            "corpus.txt",
+            "attribute-shapes.txt",
+            "layout.txt",
+            "policy-parity.txt",
+        ):
             contents = (self.upstream / "tests/interop" / name).read_bytes()
             digest = hashlib.sha256(contents).hexdigest()
             self.assertIn(f"{digest}  tests/interop-corpus/{name}", manifest)

@@ -1520,12 +1520,57 @@ static PyObject *pymizu_layout_tree_fill(PyObject *Py_UNUSED(m),
   }
   return Py_BuildValue("(iK)", rc, (unsigned long long) total);
 }
+
+static PyObject *pymizu_layout_check(PyObject *Py_UNUSED(m), PyObject *arg) {
+  char *src;
+  Py_ssize_t len;
+  if (PyBytes_AsStringAndSize(arg, &src, &len) < 0) return NULL;
+  const uint8_t *buf = (const uint8_t *) src;
+  const size_t n = (size_t) len;
+  uint32_t magic = 0;
+  if (n >= 4) memcpy(&magic, buf, sizeof magic);
+  if (magic == MIZU_MAGIC_VEC) {
+    int type;
+    int64_t count, valid[2];
+    if (mizu_mizh_check(buf, n, &type, &count, valid) != 0) {
+      PyErr_SetString(PyExc_ValueError, "invalid MIZH fixture");
+      return NULL;
+    }
+    return Py_BuildValue("(iLLL)", type, (long long) count,
+                         (long long) valid[0], (long long) valid[1]);
+  }
+  if (magic == MIZU_MAGIC_STR) {
+    int64_t count, block, attrs;
+    if (mizu_mizs_check(buf, n, &count, &block, &attrs) != 0) {
+      PyErr_SetString(PyExc_ValueError, "invalid MIZS fixture");
+      return NULL;
+    }
+    return Py_BuildValue("(LLL)", (long long) count, (long long) block,
+                         (long long) attrs);
+  }
+  if (magic == MIZU_MAGIC_LIST) {
+    int64_t count, attrs_off, attrs_size, valid[2];
+    mizu_mizl_entry entry;
+    if (mizu_mizl_check(buf, n, &count, &attrs_off, &attrs_size, valid) != 0 ||
+        count < 1 || mizu_mizl_elem(buf, n, 0, &entry) != 0) {
+      PyErr_SetString(PyExc_ValueError, "invalid MIZL fixture");
+      return NULL;
+    }
+    return Py_BuildValue("(LiLLLi)", (long long) count,
+                         (int) entry.sexptype, (long long) entry.data_offset,
+                         (long long) entry.data_size, (long long) entry.length,
+                         (int) entry.attrs_size);
+  }
+  PyErr_SetString(PyExc_ValueError, "unknown layout fixture");
+  return NULL;
+}
 #endif
 
 static PyMethodDef pymizu_layout_methods[] = {
   {"_layout_leaf", pymizu_layout_leaf_meth, METH_O, layout_leaf_doc},
 #ifdef MIZU_TEST_HOOKS
   {"_test_layout_tree_fill", pymizu_layout_tree_fill, METH_VARARGS, NULL},
+  {"_test_layout_check", pymizu_layout_check, METH_O, NULL},
 #endif
   { NULL, NULL, 0, NULL }
 };

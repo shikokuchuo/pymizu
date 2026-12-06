@@ -112,6 +112,26 @@ def load_corpus(path):
     return out
 
 
+def load_attribute_shapes(path):
+    out = []
+    seen = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        cid, mizu, pymizu = (part.strip() for part in line.split("|"))
+        if cid in seen:
+            raise ValueError(f"duplicate attribute-shape id: {cid}")
+        if mizu not in ("accept", "reject") or pymizu not in (
+            "accept",
+            "reject",
+        ):
+            raise ValueError(f"invalid attribute-shape verdicts: {cid}")
+        seen.add(cid)
+        out.append({"id": cid, "mizu": mizu, "pymizu": pymizu})
+    return out
+
+
 class _Parser:
     def __init__(self, text):
         self.s = text

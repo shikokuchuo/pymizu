@@ -42,6 +42,8 @@ from tests.helpers import (
     py_pair,
     rand_elt,
     rand_shift,
+    raw_pool,
+    region_n,
     scalar_cplx,
     scalar_double,
     scale_add,
@@ -165,31 +167,37 @@ def test_starmap_stream(pool):
 def test_map_blob_path(pool):
     # a small map whose chunk payloads fit the entry inline budget: no
     # region is created (the morsel machinery needs one)
-    assert pool.map(square, [3, 1, 2]).collect() == [9, 1, 4]
+    m = pool.map(square, [3, 1, 2])
+    assert m.name is None
+    assert m.capsule is None
+    assert m.collect() == [9, 1, 4]
 
 
 def test_map_region_path(pool):
     # a descriptor past the inline budget forces the region path
-    x = list(range(2000))
-    assert pool.map(identity, x).collect() == x
+    x = list(range(region_n(pool)))
+    m = pool.map(identity, x)
+    assert m.name is not None
+    assert m.capsule is not None
+    assert m.collect() == x
 
 
 def test_map_single_morsel_runner_context_not_cached(pool):
-    m = pool.map(map_ctx_names, list(range(2000)), n_chunks=1)
+    m = pool.map(map_ctx_names, list(range(region_n(pool))), n_chunks=1)
     out = m.collect()
-    assert len(out) == 2000
+    assert len(out) == region_n(pool)
     assert all(m.name not in names for names in out)
 
 
 def test_map_multi_morsel_runner_context_stays_cached(pool):
-    m = pool.map(map_ctx_names, list(range(2000)), n_chunks=8)
+    m = pool.map(map_ctx_names, list(range(region_n(pool))), n_chunks=8)
     out = m.collect()
-    assert len(out) == 2000
+    assert len(out) == region_n(pool)
     assert all(m.name in names for names in out)
 
 
 def test_map_clean_prepared_collect_skips_cleanup(pool, monkeypatch):
-    pm = pool.map_prepare(identity, list(range(2000)), n_chunks=8)
+    pm = pool.map_prepare(identity, list(range(region_n(pool))), n_chunks=8)
     try:
         m = pm.run()
         capsule = pm._capsule
@@ -200,17 +208,17 @@ def test_map_clean_prepared_collect_skips_cleanup(pool, monkeypatch):
             )
 
         monkeypatch.setattr(type(m), "_cleanup", unexpected_cleanup)
-        assert m.collect() == list(range(2000))
+        assert m.collect() == list(range(region_n(pool)))
         assert pymizu._pymizu._map_cancel_get(capsule) is False
     finally:
         pm.close()
 
 
 def test_map_clean_one_shot_collect_closes_region(pool):
-    m = pool.map(identity, list(range(2000)))
+    m = pool.map(identity, list(range(region_n(pool))))
     name = m.name
     capsule = m.capsule
-    assert m.collect() == list(range(2000))
+    assert m.collect() == list(range(region_n(pool)))
     assert m.capsule is None
     assert pymizu._pymizu._map_close(capsule) is None  # idempotent
     # POSIX unlinks the name at close; a Win32 file mapping's name lives
@@ -226,14 +234,14 @@ def test_map_late_runner_after_clean_close(pool, monkeypatch):
     from pymizu import _map
 
     monkeypatch.setattr(_map, "_runner", delayed_second_runner)
-    m = pool.map(identity, list(range(2000)), n_chunks=2)
+    m = pool.map(identity, list(range(region_n(pool))), n_chunks=2)
     late = m.handles[1]
     deadline = time.monotonic() + 10
     while late.state != "running":
         assert time.monotonic() < deadline
         time.sleep(0.01)
     name = m.name
-    assert m.collect(timeout=30) == list(range(2000))
+    assert m.collect(timeout=30) == list(range(region_n(pool)))
     assert m.capsule is None
     if sys.platform != "win32":
         with pytest.raises(pymizu.ShmError, match="cannot open map region"):
@@ -264,11 +272,14 @@ def test_map_blob_submit_timeout(pool):
 
 def test_map_region_submit_timeout(pool):
     # the same pre-check on the region path's runner submits
-    assert pool.map(identity, list(range(2000)), timeout=0) is pymizu.TIMEOUT
+    assert (
+        pool.map(identity, list(range(region_n(pool))), timeout=0)
+        is pymizu.TIMEOUT
+    )
 
 
 def test_map_prepared_submit_timeout(pool):
-    pm = pool.map_prepare(square, list(range(2000)))
+    pm = pool.map_prepare(square, list(range(region_n(pool))))
     try:
         assert pm.run(timeout=0) is pymizu.TIMEOUT
     finally:
@@ -280,12 +291,14 @@ def test_prepared_run_dropped_uncollected_restages(pool):
     # restages into a fresh region
     import gc
 
-    pm = pool.map_prepare(square, list(range(2000)))
+    pm = pool.map_prepare(square, list(range(region_n(pool))))
     try:
         m = pm.run()
         del m
         gc.collect()
-        assert pm.run(timeout=5).collect() == [i * i for i in range(2000)]
+        assert pm.run(timeout=5).collect() == [
+            i * i for i in range(region_n(pool))
+        ]
     finally:
         pm.close()
 
@@ -316,7 +329,7 @@ def test_map_slots_exhausted():
         t2 = p.submit(time.sleep, 0.5)
         with pytest.raises(pymizu.SlotsExhaustedError, match="result slots"):
             p.map(square, [1, 2], timeout=5)
-        pm = p.map_prepare(square, list(range(2000)))
+        pm = p.map_prepare(square, list(range(region_n(p))))
         try:
             with pytest.raises(
                 pymizu.SlotsExhaustedError, match="result slots"
@@ -378,7 +391,11 @@ def test_map_region_cancel_mid_collect(pool):
     # blockers: every runner abandons, nothing splices, and the pool is
     # usable immediately after
     blockers = [pool.submit(time.sleep, 2) for _ in range(2)]
-    m = pool.map(sleep_on, list(range(2000)), args=(set(range(2000)), 0.05))
+    m = pool.map(
+        sleep_on,
+        list(range(region_n(pool))),
+        args=(set(range(region_n(pool))), 0.05),
+    )
     timer = threading.Timer(0.2, m.cancel)
     timer.start()
     try:
@@ -680,16 +697,16 @@ def test_map_result_unpublishable_batch(pool):
     # result's classification mid-list: the failing leaf surfaces, the
     # leaves never visited stay untouched, and the worker survives
     with pytest.raises(pymizu.TaskError, match="cannot pickle"):
-        pool.map(gen_result, range(2000)).collect(timeout=30)
+        pool.map(gen_result, range(region_n(pool))).collect(timeout=30)
     assert pool.map(square, range(4)).collect(timeout=15) == [0, 1, 4, 9]
 
 
 def test_map_result_many_claims():
-    # one runner claiming past the stack plan array (8 morsels): the leaf
-    # plans grow to the heap — results stay exact
+    # one runner claiming past the stack plan array grows to the heap
+    n = 8 * pymizu._pymizu.PYMIZU_MAP_STACK_PLAN_MAX
     with pymizu.Pool.create(1) as p:
-        out = p.map(square, list(range(512)), n_chunks=512).collect(timeout=30)
-    assert out == [i * i for i in range(512)]
+        out = p.map(square, list(range(n)), n_chunks=n).collect(timeout=30)
+    assert out == [i * i for i in range(n)]
 
 
 def test_map_result_blob_path_exact(pool):
@@ -945,10 +962,10 @@ def test_map_prepared_roundtrip(pool):
 
 
 def test_map_prepared_rearm_fences_stragglers(pool):
-    pm = pool.map_prepare(identity, list(range(2000)), n_chunks=8)
+    pm = pool.map_prepare(identity, list(range(region_n(pool))), n_chunks=8)
     try:
         for _ in range(5):
-            assert pm.run().collect() == list(range(2000))
+            assert pm.run().collect() == list(range(region_n(pool)))
     finally:
         pm.close()
 
@@ -1354,7 +1371,7 @@ def test_collect_region_deferral_timeout(pool):
 def test_map_guard_no_worker():
     # a spec fn needs the pool word already set (the descriptor's target
     # byte stages once): no worker joined yet
-    h = pymizu._pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
         pool0 = pymizu.Pool._wrap(h)
         with pytest.raises(pymizu.MizuError, match="no worker has joined"):
@@ -1459,16 +1476,18 @@ def test_map_probe_x_convert_flag():
     # conversion row (tag, n, converted bytes) only under the flag
     import numpy as np
 
+    int_tag = pymizu._pymizu.MIZU_TYPE_INT
+    real_tag = pymizu._pymizu.MIZU_TYPE_REAL
     rows = {
-        np.int8: (13, 4),  # -> INT
-        np.int16: (13, 4),
-        np.uint16: (13, 4),
-        np.uint32: (14, 8),  # -> REAL
-        np.uint64: (32, 8),  # -> INT64
-        np.float16: (14, 8),
-        np.float32: (14, 8),
-        np.bool_: (10, 4),  # -> LGL
-        np.complex64: (15, 16),  # -> CPLX
+        np.int8: (int_tag, 4),
+        np.int16: (int_tag, 4),
+        np.uint16: (int_tag, 4),
+        np.uint32: (real_tag, 8),
+        np.uint64: (pymizu._pymizu.MIZU_TYPE_INT64, 8),
+        np.float16: (real_tag, 8),
+        np.float32: (real_tag, 8),
+        np.bool_: (pymizu._pymizu.MIZU_TYPE_LGL, 4),
+        np.complex64: (pymizu._pymizu.MIZU_TYPE_CPLX, 16),
     }
     for dt, (tag, w_out) in rows.items():
         a = np.arange(6).astype(dt)
@@ -1476,7 +1495,7 @@ def test_map_probe_x_convert_flag():
         assert pymizu._pymizu._map_probe_x(a, True) == (tag, 6, 6 * w_out)
     # identity dtypes probe identically with and without the flag
     a = np.arange(6, dtype=np.float64)
-    assert pymizu._pymizu._map_probe_x(a, True) == (14, 6, 48)
+    assert pymizu._pymizu._map_probe_x(a, True) == (real_tag, 6, 48)
     # a 2-D non-identity buffer stays on the descriptor fallback
     m = np.arange(6, dtype=np.int8).reshape(2, 3)
     assert pymizu._pymizu._map_probe_x(m, True) is None
@@ -1498,7 +1517,7 @@ def test_map_swap_x_convert_flag():
     )
     try:
         hdr = pymizu._pymizu._map_header(capsule)
-        assert hdr["x_tag"] == 14  # REAL after the float32 conversion
+        assert hdr["x_tag"] == pymizu._pymizu.MIZU_TYPE_REAL
         view = pymizu._pymizu._map_x_view(capsule)
         assert list(memoryview(view).cast("d")) == [float(v) for v in range(6)]
         pymizu._pymizu._map_swap_x(

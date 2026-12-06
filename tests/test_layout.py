@@ -19,12 +19,18 @@ from pymizu import _pymizu
 leaf = _pymizu._layout_leaf
 write = _pymizu._write_stream
 
-CAPS_R = 31  # MIZS | ATTRS | MIZL | TASKREF | MIZL_REF
+CAPS_R_LAYOUT = (
+    _pymizu.MIZU_CAP_MIZS
+    | _pymizu.MIZU_CAP_ATTRS
+    | _pymizu.MIZU_CAP_MIZL
+    | _pymizu.MIZU_CAP_TASKREF
+    | _pymizu.MIZU_CAP_MIZL_REF
+)
 
 
-def foreign_pair(caps=CAPS_R):
+def foreign_pair(caps=CAPS_R_LAYOUT):
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, caps))
+    p, _ = _pymizu._channel_attach(h.token, _ident=(_pymizu.MIZU_LANG_R, caps))
     p.ready_set()
     assert h.ready_wait(10)
     return h, p
@@ -34,6 +40,12 @@ def stream_body_blob(s, body_bytes):
     body_off = IX_HDR + IX_ATTR_TAG + IX_VEC_HDR
     body_end = body_off + body_bytes
     return s[body_off:body_end], s[:IX_HDR] + s[body_end:]
+
+
+def region_owner(value):
+    while not hasattr(value, "refcount"):
+        value = value.base
+    return value
 
 
 def test_mizs_leaf_block():
@@ -142,7 +154,10 @@ def test_mizh_leaf_temporal_scalars():
     assert len(body) == 8
 
 
-def big_ints(n=20000):
+BIG_INTS_N = max(20000, _pymizu.MIZU_ZC_FLOOR // 4 + 1)
+
+
+def big_ints(n=BIG_INTS_N):
     return list(range(n))
 
 
@@ -178,6 +193,7 @@ def test_mizl_tree_roundtrip():
         assert [v.item() for v in got["a"][:3]] == [0, 1, 2]
         assert got["b"].to_list() == ["x", "y", None, ""]
         assert got["c"]["d"].item() == 1.5
+        assert type(got["b"]).__name__ == "_ShmStrView"
     finally:
         p.destroy()
         h.destroy()
@@ -186,12 +202,13 @@ def test_mizl_tree_roundtrip():
 def test_mizh_bytes_region_tier():
     h, p = foreign_pair()
     try:
-        payload = b"x" * 100000
+        payload = b"x" * (_pymizu.MIZU_ZC_FLOOR_RAW + 1)
         assert h.send(payload) is None
         got = p.recv(5)
         assert np.array_equal(
             np.asarray(got), np.frombuffer(payload, dtype=np.uint8)
         )
+        assert region_owner(got).refcount >= 1
     finally:
         p.destroy()
         h.destroy()
@@ -267,6 +284,7 @@ def test_mizl_tree_buffer_and_temporal_leaves():
         assert np.asarray(got[0]).shape == (400, 500)
         assert np.asarray(got[1])[0] == np.datetime64(1700000000, "s")
         assert got[2].to_list() == ["tail"]
+        assert region_owner(got[0]).refcount >= 1
     finally:
         p.destroy()
         h.destroy()
@@ -370,7 +388,7 @@ def test_mizl_tree_remote_leaves():
         rc = view.base.refcount
         got = p.recv(5)
         assert _pymizu._view_check(got[0])
-        assert got[0].base.flags & 1  # REFHELD
+        assert got[0].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD  # REFHELD
         assert view.base.refcount == rc + 1
         assert np.array_equal(np.asarray(got[0]), np.asarray(view))
         # a resolved remote leaf is itself a re-sendable view (a chained
@@ -386,7 +404,7 @@ def test_mizl_tree_remote_leaves():
         assert h.send({"s": sview, "v": big_ints()}) is None
         got = p.recv(5)
         assert _pymizu._view_check(got["s"])
-        assert got["s"].flags & 1
+        assert got["s"].flags & _pymizu.MIZU_ZC_FLAG_REFHELD
         assert got["s"].to_list()[:4] == ["x", "y", "x", "y"]
     finally:
         p.destroy()
@@ -421,7 +439,7 @@ def test_mizl_tree_remote_leaves():
 
 def test_mizl_tree_remote_leaf_caps_decline():
     # a peer short of MIZU_CAP_MIZL_REF gets the 'I' by-value copy
-    h, p = foreign_pair(caps=15)  # all but MIZL_REF (bit 4)
+    h, p = foreign_pair(caps=CAPS_R_LAYOUT & ~_pymizu.MIZU_CAP_MIZL_REF)
     try:
         assert h.send(np.arange(200000, dtype=np.float64)) is None
         view = p.recv(5)
@@ -437,7 +455,7 @@ def test_mizl_tree_remote_leaf_caps_decline():
 
 def test_mizl_tree_caps_decline():
     # a peer short of MIZL takes the 'I' copy (a short-cap strlist too)
-    h, p = foreign_pair(caps=3)  # MIZS | ATTRS, no MIZL
+    h, p = foreign_pair(caps=_pymizu.MIZU_CAP_MIZS | _pymizu.MIZU_CAP_ATTRS)
     try:
         assert h.send(big_ints()) is None
         got = p.recv(5)
@@ -445,7 +463,7 @@ def test_mizl_tree_caps_decline():
     finally:
         p.destroy()
         h.destroy()
-    h, p = foreign_pair(caps=6)  # ATTRS | MIZL, no MIZS
+    h, p = foreign_pair(caps=_pymizu.MIZU_CAP_ATTRS | _pymizu.MIZU_CAP_MIZL)
     try:
         assert h.send(["x"] * 20000) is None
         assert p.recv(5) == ["x"] * 20000
@@ -468,7 +486,7 @@ def test_mizl_tree_below_floor_copies():
 
 def test_mizl_tree_depth_cap():
     deep = []
-    for _ in range(65):
+    for _ in range(_pymizu.MIZU_IX_DEPTH_MAX + 1):
         deep = [deep]
     h, p = foreign_pair()
     try:
@@ -498,7 +516,9 @@ def test_np_type_probe_reprobes_after_numpy_import(tmp_path):
 
                 assert "numpy" not in sys.modules
                 h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-                p, _ = _pymizu._channel_attach(h.token, _ident=(2, 0))
+                p, _ = _pymizu._channel_attach(
+                    h.token, _ident=(_pymizu.MIZU_LANG_R, 0)
+                )
                 p.ready_set()
                 assert h.ready_wait(10)
                 assert h.send(True) is None   # the probes run pre-numpy
@@ -540,7 +560,9 @@ def test_layout_roots_decline_to_copy_under_fd_starvation():
         return n
 
     h = _pymizu._channel_new(64, 1024, 1 << 20, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, CAPS_R))
+    p, _ = _pymizu._channel_attach(
+        h.token, _ident=(_pymizu.MIZU_LANG_R, CAPS_R_LAYOUT)
+    )
     p.ready_set()
     assert h.ready_wait(10)
     strs = [f"value-{k}-{'x' * 40}" for k in range(3000)]

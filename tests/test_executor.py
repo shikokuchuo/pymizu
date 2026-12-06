@@ -14,6 +14,10 @@ from tests.helpers import fail_at, sleep_ident, square
 
 import pymizu
 
+EXECUTOR_STRESS_N = (
+    300  # independent of _aio._QUANTUM_N: the executor scans all
+)
+
 
 @pytest.fixture
 def pool():
@@ -155,7 +159,7 @@ def test_wait_and_as_completed(pool):
 
 def test_burst_resolves_all(pool):
     # a burst larger than any internal batching: every future resolves
-    n = 300
+    n = EXECUTOR_STRESS_N
     with pymizu.PoolExecutor(pool) as ex:
         futs = [ex.submit(square, i) for i in range(n)]
         assert {f.result(timeout=10) for f in futs} == {

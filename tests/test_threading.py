@@ -17,6 +17,7 @@ from tests.helpers import (
     chan_pair,
     identity,
     parked_thread,
+    raw_pool,
     slow,
     touch_then_sleep,
     wait_guard_held,
@@ -131,7 +132,7 @@ def wait_ring_parked(pool):
 def test_pool_concurrent_submit_raises():
     # injection_cap 2 with no workers: the third submit parks on ring
     # space holding the producer guard
-    pool = _pymizu._pool_new(1, 1, 2, 8, 64, 512)
+    pool = raw_pool(max_submitters=1, injection_cap=2, per_worker_cap=8)
     pool.submit(None)
     pool.submit(None)
     parked, blocked = parked_thread(lambda: _capture(pool.submit, None))
@@ -152,7 +153,7 @@ def test_pool_stop_while_submit_in_flight_raises():
     # the stop's release unmaps the region: it must refuse an in-flight
     # submit, not unmap under it (injection_cap 2, no workers — the
     # third submit parks on ring space holding the producer guard)
-    pool = _pymizu._pool_new(1, 1, 2, 8, 64, 512)
+    pool = raw_pool(max_submitters=1, injection_cap=2, per_worker_cap=8)
     pool.submit(None)
     pool.submit(None)
     parked, blocked = parked_thread(lambda: _capture(pool.submit, None))
@@ -170,7 +171,7 @@ def test_pool_stop_while_submit_in_flight_raises():
 
 
 def test_pool_destroy_while_stage_error_in_flight():
-    pool = _pymizu._pool_new(1, 1, 2, 8, 64, 512)
+    pool = raw_pool(max_submitters=1, injection_cap=2, per_worker_cap=8)
     stage = _FailingStage()
     sender, outcome = parked_thread(lambda: pool.submit(stage))
     try:
@@ -293,7 +294,7 @@ def test_pool_concurrent_collects_raise():
 
 
 def test_pool_concurrent_ready_wait_raises():
-    pool = _pymizu._pool_new(1, 1, 2, 8, 64, 512)
+    pool = raw_pool(max_submitters=1, injection_cap=2, per_worker_cap=8)
     parked, waiting = parked_thread(lambda: pool.ready_wait([0], None))
     # the ready_wait parks inside the waiter guard
     wait_guard_held(lambda: pool.ready_wait([0], 0.1))

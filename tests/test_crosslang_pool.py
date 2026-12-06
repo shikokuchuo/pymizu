@@ -14,6 +14,7 @@ import sys
 import time
 
 import pytest
+from tests.helpers import CAPS_R, raw_pool
 
 import pymizu
 from pymizu import _pymizu
@@ -255,7 +256,7 @@ def test_received_view_resent_as_arg(r_pool):
     assert r_pool.submit(
         pymizu.call("base::mean", big)
     ).collect() == pytest.approx(float(big.mean()))
-    assert big.base.flags & 1 == 1  # REFHELD
+    assert big.base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     _gc_r_workers(r_pool, lambda: big.base.refcount <= 1)
     rc0 = big.base.refcount
     r_pool.submit(pymizu.call("base::mean", big)).collect()
@@ -302,10 +303,12 @@ def test_multiple_ref_args_and_a_nested_view(r_pool):
 def test_ref_candidate_declines_without_taskref():
     import numpy as np
 
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     try:
-        # R workers without the ref reader (caps 7: no TASKREF bit)
-        _pymizu._pool_worker_join(h.token, 0, _ident=(2, 7))
+        # R workers without the ref reader (base caps: no TASKREF bit)
+        _pymizu._pool_worker_join(
+            h.token, 0, _ident=(_pymizu.MIZU_LANG_R, CAPS_R)
+        )
         pool = pymizu.Pool._wrap(h)
         big = np.ones(200_000)
         with pytest.raises(pymizu.DeclinedError, match="by-reference"):
@@ -317,9 +320,14 @@ def test_ref_candidate_declines_without_taskref():
 
 
 def test_ref_to_a_vanished_region_fails_the_task(r_pool):
-    ident = 3 | (15 << 32)  # a Python submitter identity, caps through TASKREF
+    ident = _pymizu.MIZU_PY_IDENT
     stream = _pymizu._write_task(
-        "base::mean", 0, (_pymizu._IxRef("/mizu_0_0"),), {}, 2, ident
+        "base::mean",
+        0,
+        (_pymizu._IxRef("/mizu_0_0"),),
+        {},
+        _pymizu.MIZU_LANG_R,
+        ident,
     )
     # a hand-crafted task stream rides a RAWVEC entry to the worker's
     # task-stream dispatch
@@ -336,7 +344,7 @@ def test_view_x_crosses_to_map_workers_as_a_ref(r_pool):
     rc0 = big.base.refcount
     res = r_pool.map(pymizu.call("base::sqrt"), big).collect()
     assert res == np.sqrt(big).tolist()
-    assert big.base.flags & 1 == 1  # REFHELD
+    assert big.base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD == 1
     # the workers' map-context views release at eviction / teardown; the
     # count never drops below the pre-map value while they hold them
     assert big.base.refcount >= rc0
@@ -404,7 +412,8 @@ def test_zc_selection_fold_candidate_matrix(r_pool):
     # k = 1, the boundary exact: adjusted == inline_max selects (the fit
     # is inclusive); adjusted == inline_max + 1 stays by value
     s_cand = total0((cand,)) - total0(())
-    t_tot = inline_max + s_cand - (2 + 29)  # 2 + (MIZU_NAME_MAX - 1)
+    ref_reserve = 2 + (_pymizu.MIZU_NAME_MAX - 1)
+    t_tot = inline_max + s_cand - ref_reserve
     fill = "a" * (t_tot - total0((cand, "")))
     assert total0((cand, fill)) == t_tot
     with fresh_pool() as p:

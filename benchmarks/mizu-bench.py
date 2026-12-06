@@ -742,7 +742,7 @@ def convert_foreign():
     size = 1000000
     n = 30
     h = _pymizu._channel_new(1024, 1 << 16, 1 << 24, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, 0))
+    p, _ = _pymizu._channel_attach(h.token, _ident=(_pymizu.MIZU_LANG_R, 0))
     p.ready_set()
     assert h.ready_wait(10)
     try:
@@ -888,8 +888,11 @@ def strlist_foreign():
     n = 10
     xs = [f"str-{i:08d}" for i in range(size)]
     for label, ident in [
-        ("stage str list 0x0b", (2, 0)),  # no caps: the value-copy tree
-        ("stage str list MIZS", (2, 1)),  # MIZU_CAP_MIZS: one layout write
+        ("stage str list 0x0b", (_pymizu.MIZU_LANG_R, 0)),
+        (
+            "stage str list MIZS",
+            (_pymizu.MIZU_LANG_R, _pymizu.MIZU_CAP_MIZS),
+        ),
     ]:
         h = _pymizu._channel_new(1024, 1 << 16, 1 << 24, False, b"")
         p, _ = _pymizu._channel_attach(h.token, _ident=ident)
@@ -928,8 +931,11 @@ def mizh_foreign():
     )
     n = 10
     for label, ident in [
-        ("stage f64 matrix 0x0f", (2, 0)),  # no caps: the attr-tag copy
-        ("stage f64 matrix MIZH", (2, 2)),  # MIZU_CAP_ATTRS: layout + blob
+        ("stage f64 matrix 0x0f", (_pymizu.MIZU_LANG_R, 0)),
+        (
+            "stage f64 matrix MIZH",
+            (_pymizu.MIZU_LANG_R, _pymizu.MIZU_CAP_ATTRS),
+        ),
     ]:
         h = _pymizu._channel_new(1024, 1 << 16, 1 << 24, False, b"")
         p, _ = _pymizu._channel_attach(h.token, _ident=ident)
@@ -1199,7 +1205,7 @@ else:
     # the _ShmView half over a {0, 0} region (the conversion tier's):
     # uint64 crosses as a converted f64 copy with no validity stamp
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token, _ident=(2, 0))
+    p, _ = _pymizu._channel_attach(h.token, _ident=(_pymizu.MIZU_LANG_R, 0))
     p.ready_set()
     assert h.ready_wait(10)
     try:

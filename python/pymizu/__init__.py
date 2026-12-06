@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     from pymizu._map import Map, PreparedMap
     from pymizu._r import r_launcher
 
-_DROP_SOURCE = 0x53  # 'S': UTF-8 source text in the peer's language
+_DROP_SOURCE = _pymizu.MIZU_DROP_SOURCE
 _TOKEN_RE = _re.compile(r"[0-9a-f]+_[0-9a-f]+\Z")
 
 
@@ -597,8 +597,8 @@ def _launch_workers(
         )
 
 
-_LANG_R = 2
-_LANG_PYTHON = 3
+_LANG_R = _pymizu.MIZU_LANG_R
+_LANG_PYTHON = _pymizu.MIZU_LANG_PYTHON
 
 _R_NAME_RE = _re.compile(r"[A-Za-z0-9.]+:{2,3}[A-Za-z.][A-Za-z0-9._]*\Z")
 _PY_NAME_RE = _re.compile(

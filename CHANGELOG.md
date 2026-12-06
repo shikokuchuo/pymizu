@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Faster sends of small Arrow tables and `Frame`s, especially with string or
-  dictionary columns and wide schemas.
+  dictionary columns, wide schemas, custom row names, or R attributes.
+- Clearer errors when sending ordered Arrow dictionaries to a peer without
+  ordered-factor support.
 - A `Frame` string column now always exports to Arrow as `large_string`.
   Columns of a frame built with `Frame.from_arrow()` or received below the
   shared-memory size floor exported as `string` before.

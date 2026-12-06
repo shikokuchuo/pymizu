@@ -12,7 +12,9 @@ from tests.helpers import foreign_pair
 import pymizu
 from pymizu import _pymizu
 
-LABELED = 1 << 7
+LABELED = _pymizu.MIZU_CAP_LABELED
+ATTRS_ONLY = _pymizu.MIZU_CAP_ATTRS
+LABELED_ATTRS = ATTRS_ONLY | LABELED
 
 
 def _dimarray(a):
@@ -205,7 +207,7 @@ def test_labeled_caps_gate():
     # strip (metadata is data) — the inline and layout tiers alike
     a = _dimarray(np.array([1.5, 2.5]))
     a.names = ("x", "y")
-    for caps in (0, 2):  # no LABELED; ATTRS alone
+    for caps in (0, ATTRS_ONLY):  # no LABELED; ATTRS alone
         h, p = foreign_pair(caps)
         try:
             with pytest.raises(pymizu.DeclinedError, match="labeled"):
@@ -222,7 +224,7 @@ def test_labeled_caps_gate():
 def _region_dimarray():
     """A region-backed labeled array (past the zc floor) off a foreign
     receive: (the array, the holding channel pair)."""
-    h, p = foreign_pair(2 | LABELED)  # ATTRS + LABELED
+    h, p = foreign_pair(LABELED_ATTRS)
     m = _dimarray(np.arange(20000, dtype=np.float64).reshape(200, 100))
     m.dimnames = (
         tuple(f"r{i}" for i in range(200)),
@@ -267,7 +269,7 @@ def test_ref_probe_labelless_view_copies():
 def test_labeled_region_tier_round_trips():
     # the labeled blobs on the region tier (past the zc floor): {names}
     # for a 1-D array, the 1-D dim scalar with dimnames, class = "table"
-    h, p = foreign_pair(2 | LABELED)  # ATTRS + LABELED
+    h, p = foreign_pair(LABELED_ATTRS)
     try:
         a = _dimarray(np.arange(100000, dtype=np.float64))
         a.names = tuple(f"n{i}" for i in range(100000))
@@ -301,7 +303,7 @@ def test_labeled_region_tier_round_trips():
 def _region_named_vec():
     """A region-backed 1-D named array off a foreign receive: (the array,
     the holding channel pair)."""
-    h, p = foreign_pair(2 | LABELED)  # ATTRS + LABELED
+    h, p = foreign_pair(LABELED_ATTRS)
     a = _dimarray(np.arange(100000, dtype=np.float64))
     a.names = tuple(f"n{i}" for i in range(100000))
     h.send(a)
@@ -329,7 +331,7 @@ def test_ref_probe_names_compare():
 def test_ref_probe_added_names_copy():
     # labels added over an unlabeled region's bytes: the compare rejects
     # and the send copies — the region's lack of names is not a match
-    h, p = foreign_pair(2 | LABELED)
+    h, p = foreign_pair(LABELED_ATTRS)
     try:
         h.send(np.arange(100000, dtype=np.float64))
         got = p.recv(10)

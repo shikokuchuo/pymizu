@@ -17,6 +17,7 @@ from tests.helpers import (
     chan_pair,
     fail_at,
     np_f64,
+    raw_pool,
     sleep_ident,
     sleep_on,
     square,
@@ -180,12 +181,12 @@ def test_channel_quantum_split():
     # a burst over the drain quantum splits across callbacks: order
     # preserved, zero loss, and a probe callback runs between quanta
     # (the loop is not starved)
-    h = _pymizu._channel_new(4096, 256, 1 << 16, False, b"")
+    capacity, n = quantum_pair(1000)
+    h = _pymizu._channel_new(capacity, 256, 1 << 16, False, b"")
     p, _ = _pymizu._channel_attach(h.token)
     p.ready_set()
     assert h.ready_wait(5)
     host, peer = pymizu.Channel._wrap(h), pymizu.Channel._wrap(p)
-    n = _quantum_n() + 1000
     try:
 
         async def main():
@@ -230,6 +231,11 @@ def _quantum_n():
     from pymizu import _aio
 
     return _aio._QUANTUM_N
+
+
+def quantum_pair(extra):
+    n = _quantum_n() + extra
+    return 1 << (n - 1).bit_length(), n
 
 
 def test_channel_closed_loop_mid_arm(ch):
@@ -640,7 +646,8 @@ def test_recv_batch_async_armed_refuses_blocking_recv(ch):
 def test_recv_batch_async_quantum():
     # an n past the drain quantum resolves with exactly one quantum per
     # pass; the rest follows, and the burst cost one wake (clear-on-send)
-    h = _pymizu._channel_new(4096, 256, 1 << 16, False, b"")
+    capacity, burst = quantum_pair(500)
+    h = _pymizu._channel_new(capacity, 256, 1 << 16, False, b"")
     p, _ = _pymizu._channel_attach(h.token)
     p.ready_set()
     assert h.ready_wait(5)
@@ -650,9 +657,9 @@ def test_recv_batch_async_quantum():
 
         async def main():
             fut = host.recv_batch_async(n + 1000)
-            assert peer.send_batch(list(range(n + 500))) == n + 500
+            assert peer.send_batch(list(range(burst))) == burst
             assert await fut == list(range(n))
-            assert await host.recv_batch_async(1000) == list(range(n, n + 500))
+            assert await host.recv_batch_async(1000) == list(range(n, burst))
             assert peer.info()["notify_sends"] == 1
 
         asyncio.run(main())
@@ -665,7 +672,8 @@ def test_channel_quantum_cap_reschedule():
     # a decline carrying the pass's work to exactly the quantum skips the
     # post-burst reschedule, so the loop-top cap reschedules instead —
     # the tail waiter resolving proves the next pass ran
-    h = _pymizu._channel_new(4096, 256, 1 << 16, False, b"")
+    capacity, _ = quantum_pair(1)
+    h = _pymizu._channel_new(capacity, 256, 1 << 16, False, b"")
     p, _ = _pymizu._channel_attach(h.token)
     p.ready_set()
     assert h.ready_wait(5)
@@ -908,7 +916,7 @@ def test_tasks_enroll_stale_task_rolls_back():
 
 
 def test_tasks_enroll_reports_readiness():
-    h = _pymizu._pool_new(1, 1, 64, 64, 64, 512)
+    h = raw_pool(max_submitters=1)
     wk = _pymizu._pool_worker_join(h.token, 0)
     th = None
     try:
@@ -1434,8 +1442,8 @@ def test_blocking_collect_beside_an_armed_pool(pool):
 
 
 def test_task_verbs_reject_foreign_pool_tasks():
-    h1 = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
-    h2 = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h1 = raw_pool()
+    h2 = raw_pool()
     try:
         p2 = pymizu.Pool._wrap(h2)
         task = p2.submit(square, 2)  # queued: no worker ever claims it
@@ -1889,7 +1897,7 @@ def test_map_collect_async_on_destroyed_pool_raises():
 def test_pool_edge_trigger():
     # several tasks publishing to one armed submitter send one signal
     # per burst (the submitter word is clear-on-send)
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     wk = _pymizu._pool_worker_join(h.token, 0)
     th = None
     try:
@@ -1933,7 +1941,7 @@ def test_pool_edge_trigger():
 def test_pool_signal_coalesces_into_one_wake():
     # the submitter word's two armed transitions while a wake is queued
     # collapse to one scheduled pump: nothing is lost
-    h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
+    h = raw_pool()
     wk = _pymizu._pool_worker_join(h.token, 0)
     th = None
     try:
@@ -1976,8 +1984,8 @@ def test_pool_signal_coalesces_into_one_wake():
 def test_pool_pump_quantum_split():
     # a terminal burst over the drain quantum splits the pump across
     # callbacks: order preserved, zero loss, the loop not starved
-    n = _quantum_n() + 1
-    h = _pymizu._pool_new(1, 1, 4096, 64, 4096, 512)
+    cap, n = quantum_pair(1)
+    h = raw_pool(max_submitters=1, injection_cap=cap, result_slots=cap)
     wk = _pymizu._pool_worker_join(h.token, 0)
     th = None
     try:
@@ -2009,8 +2017,8 @@ def test_pool_pump_quantum_split():
 
 def test_collection_pump_quantum_split():
     # the same split on the pump's collection pass
-    n = _quantum_n() + 1
-    h = _pymizu._pool_new(1, 1, 4096, 64, 4096, 512)
+    cap, n = quantum_pair(1)
+    h = raw_pool(max_submitters=1, injection_cap=cap, result_slots=cap)
     wk = _pymizu._pool_worker_join(h.token, 0)
     th = None
     try:
