@@ -41,7 +41,9 @@ from tests.helpers import (
     result_inline_budget,
     takes_timeout,
     trace_to_file,
+    wait_collect_parked,
     wait_guard_held,
+    wait_worker_parked,
     warn_then,
 )
 
@@ -119,10 +121,7 @@ def test_destroy_defers_to_in_flight_collect(pool):
     # destroy(); teardown completes when the collect returns
     t = pool.submit(time.sleep, 0.3)
     th, got = parked_thread(lambda: t.collect(timeout=5))
-    deadline = time.monotonic() + 5  # the collect is parked, not just started
-    while pool.dump()["local"]["collect_parks"] == 0:
-        assert time.monotonic() < deadline
-        time.sleep(0.001)
+    wait_collect_parked(pool)
     pool.destroy()
     th.join(timeout=5)
     assert got == [None]
@@ -138,10 +137,7 @@ def test_destroy_defers_to_worker_run():
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
         th, got = parked_thread(wk.run)
-        deadline = time.monotonic() + 5  # the run is parked, not just started
-        while not h.dump()["workers"][0]["parked"]:
-            assert time.monotonic() < deadline
-            time.sleep(0.001)
+        wait_worker_parked(h)
         wk.destroy()
         h.destroy()  # the worker observes the shutdown broadcast and exits
         th.join(timeout=5)
@@ -167,7 +163,7 @@ def test_destroy_breaks_indefinite_collect(pool):
 
     th = threading.Thread(target=collect, daemon=True)
     th.start()
-    time.sleep(0.1)  # the collect is parked with the GIL released
+    wait_collect_parked(pool)
     pool.destroy()
     th.join(timeout=5)
     assert len(got) == 1
@@ -187,7 +183,7 @@ def test_destroy_breaks_indefinite_collect_any(pool):
 
     th = threading.Thread(target=collect, daemon=True)
     th.start()
-    time.sleep(0.1)
+    wait_collect_parked(pool)
     pool.destroy()
     th.join(timeout=5)
     assert len(got) == 1
@@ -212,7 +208,14 @@ def test_destroy_breaks_indefinite_submit():
 
         th = threading.Thread(target=sub, daemon=True)
         th.start()
-        time.sleep(0.1)  # the submit is parked on ring space
+
+        def poll():
+            try:
+                h.submit(frame, 0)
+            except pymizu.SubmitTimeoutError:
+                pass
+
+        wait_guard_held(poll)
         h.destroy()
         th.join(timeout=5)
         assert len(got) == 1
@@ -233,7 +236,7 @@ def test_destroy_breaks_indefinite_collect_all(pool):
 
     th = threading.Thread(target=collect, daemon=True)
     th.start()
-    time.sleep(0.1)
+    wait_collect_parked(pool)
     pool.destroy()
     th.join(timeout=5)
     assert len(got) == 1
@@ -1285,7 +1288,9 @@ def test_retired_worker_lingers_for_uncollected_result():
         while t.state != "ok" and time.monotonic() < deadline:
             time.sleep(0.01)
         p.retire(0)
-        time.sleep(2.5)  # a linger beat
+        from pymizu.worker import _LINGER_BEAT
+
+        time.sleep(2 * _LINGER_BEAT + 0.5)
         assert procs[0].poll() is None
         assert len(t.collect(timeout=10)) == 100000
         # the keeper dropped: the next lame_duck reap ends the linger

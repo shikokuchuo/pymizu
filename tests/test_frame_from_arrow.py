@@ -12,7 +12,14 @@ import struct
 import warnings
 
 import pytest
-from tests.helpers import CAPS_R, CAPS_R_TASKREF, RawArrowStream
+from tests.helpers import (
+    CAPS_R,
+    CAPS_R_TASKREF,
+    RawArrowStream,
+    _ArrowArrayStream,
+    _ArrowSchema,
+    kill_and_reap,
+)
 
 import pymizu
 from pymizu import _pymizu
@@ -161,6 +168,28 @@ def test_export_nullfree_scan_memoizes():
     t2 = pa.table(f)
     assert [c.null_count for c in t2.columns] == [0, 0, 500]
     assert t2.column("y").slice(0, 3).to_pylist() == [1.5, None, 1.5]
+
+
+def test_export_double_na_quiet_forms_and_nan_payload():
+    bits = [
+        0x7FF00000000007A2,
+        0x7FF80000000007A2,
+        0x7FF8000000001234,
+        0x3FF0000000000000,
+    ]
+    values = np.array(bits, dtype=np.uint64).view(np.float64)
+    f = pickle.loads(
+        pickle.dumps(
+            pymizu.Frame.from_arrow(
+                pa.table({"x": pa.array(values, type=pa.float64())})
+            )
+        )
+    )
+    out = pa.table(f).column("x").chunk(0)
+    assert out.null_count == 2
+    assert out[:3].to_pylist()[:2] == [None, None]
+    assert np.isnan(out[2].as_py()) and out[3].as_py() == 1.0
+    assert np.frombuffer(out.buffers()[1], dtype=np.uint64).tolist() == bits
 
 
 def test_from_arrow_mixed_frame():
@@ -1143,11 +1172,7 @@ def test_frame_export_after_producer_death():
     ch = pymizu.Channel.create(FRAME_PEER)
     f = ch.recv(30)
     assert type(f).__name__ == "Frame"
-    ch._proc.kill()
-    assert ch.close() is True
-    ch._proc.wait(timeout=10)
-    pymizu.prune()  # a killed producer runs no teardown: the reaper
-    # unlinks its orphaned regions
+    kill_and_reap(ch)
     assert f.to_dict()["i"][3] == 3
     with pytest.raises(pymizu.MizuError):
         f.__arrow_c_stream__()
@@ -1169,28 +1194,20 @@ def test_frame_export_stream_schema_served_once():
     get_ptr.restype = ctypes.c_void_p
     get_ptr.argtypes = [ctypes.py_object, ctypes.c_char_p]
     addr = get_ptr(cap, b"arrow_array_stream")
-    fields = ctypes.cast(addr, ctypes.POINTER(ctypes.c_void_p))
-    iint = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
-    get_schema = iint(fields[0])
-    get_last_error = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p)(
-        fields[2]
-    )
-    release = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(fields[3])
-    schema = (ctypes.c_byte * 96)()  # ArrowSchema is 72 bytes (9 fields)
+    stream = _ArrowArrayStream.from_address(addr)
+    schema = _ArrowSchema()
     try:
-        assert get_schema(addr, schema) == 0
-        sfields = ctypes.cast(schema, ctypes.POINTER(ctypes.c_void_p))
-        children = ctypes.cast(sfields[5], ctypes.POINTER(ctypes.c_void_p))
-        for i in range(sfields[4]):  # n_children: each child holds a ref
-            cfields = ctypes.cast(children[i], ctypes.POINTER(ctypes.c_void_p))
-            ctypes.CFUNCTYPE(None, ctypes.c_void_p)(cfields[7])(children[i])
-        ctypes.CFUNCTYPE(None, ctypes.c_void_p)(sfields[7])(
-            ctypes.addressof(schema)
+        assert stream.get_schema(addr, ctypes.byref(schema)) == 0
+        for i in range(schema.n_children):  # each child holds a ref
+            child = schema.children[i]
+            child.contents.release(child)
+        schema.release(ctypes.byref(schema))
+        assert stream.get_schema(addr, ctypes.byref(schema)) != 0
+        assert ctypes.string_at(stream.get_last_error(addr)) == (
+            b"the schema was already served"
         )
-        assert get_schema(addr, schema) != 0
-        assert get_last_error(addr) == b"the schema was already served"
     finally:
-        release(addr)
+        stream.release(addr)
 
 
 def test_frame_type_not_constructible():

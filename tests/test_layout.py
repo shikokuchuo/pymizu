@@ -372,33 +372,20 @@ def test_mizl_tree_write_pass_leaf_failure():
         h.destroy()
 
 
-def test_mizl_tree_remote_leaves():
+@pytest.fixture
+def fresh_foreign_pair():
+    h, p = foreign_pair()
+    yield h, p
+    p.destroy()
+    h.destroy()
+
+
+@pytest.mark.parametrize("scenario", ["flat", "string", "nested", "duplicate"])
+def test_mizl_tree_remote_leaves(fresh_foreign_pair, scenario):
     # a re-sendable view nested in a tree crosses as a remote leaf
-    # (directory tag 33): REFHELD set, the resolve one counted add.
-    # Each scenario is its own pair: a received view held across two
-    # region sends trips the Linux-only churn fallback (a spill miss
-    # with lent regions outstanding declines the layout tiers), so no
-    # pair makes a third region send.
-    h, p = foreign_pair()
-    try:
-        assert h.send(np.arange(200000, dtype=np.float64)) is None
-        view = p.recv(5)
-        assert _pymizu._view_check(view)
-        assert h.send([view, 1] + big_ints()) is None
-        rc = view.base.refcount
-        got = p.recv(5)
-        assert _pymizu._view_check(got[0])
-        assert got[0].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD  # REFHELD
-        assert view.base.refcount == rc + 1
-        assert np.array_equal(np.asarray(got[0]), np.asarray(view))
-        # a resolved remote leaf is itself a re-sendable view (a chained
-        # send is impossible by design on Linux: churn never clears
-        # while the referenced view stays outstanding)
-    finally:
-        p.destroy()
-        h.destroy()
-    h, p = foreign_pair()
-    try:
+    # (directory tag 33): REFHELD set, the resolve one counted add
+    h, p = fresh_foreign_pair
+    if scenario == "string":
         assert h.send(["x", "y"] * 10000) is None
         sview = p.recv(5)
         assert h.send({"s": sview, "v": big_ints()}) is None
@@ -406,35 +393,32 @@ def test_mizl_tree_remote_leaves():
         assert _pymizu._view_check(got["s"])
         assert got["s"].flags & _pymizu.MIZU_ZC_FLAG_REFHELD
         assert got["s"].to_list()[:4] == ["x", "y", "x", "y"]
-    finally:
-        p.destroy()
-        h.destroy()
-    # nested a level down (the child node's own validity tail)
-    h, p = foreign_pair()
-    try:
-        assert h.send(np.arange(200000, dtype=np.float64)) is None
-        view = p.recv(5)
-        assert h.send({"a": {"b": view}, "c": big_ints()}) is None
-        got = p.recv(5)
+        return
+
+    assert h.send(np.arange(200000, dtype=np.float64)) is None
+    view = p.recv(5)
+    assert _pymizu._view_check(view)
+    if scenario == "flat":
+        outgoing = [view, 1] + big_ints()
+    elif scenario == "nested":
+        outgoing = {"a": {"b": view}, "c": big_ints()}
+    else:
+        outgoing = [view, view, 1] + big_ints()
+    assert h.send(outgoing) is None
+    rc = view.base.refcount
+    got = p.recv(5)
+    if scenario == "flat":
+        assert _pymizu._view_check(got[0])
+        assert got[0].base.flags & _pymizu.MIZU_ZC_FLAG_REFHELD
+        assert view.base.refcount == rc + 1
+        assert np.array_equal(np.asarray(got[0]), np.asarray(view))
+    elif scenario == "nested":
         assert _pymizu._view_check(got["a"]["b"])
         assert np.array_equal(np.asarray(got["a"]["b"]), np.asarray(view))
-    finally:
-        p.destroy()
-        h.destroy()
-    # two leaves referencing one region: one counted add each
-    h, p = foreign_pair()
-    try:
-        assert h.send(np.arange(200000, dtype=np.float64)) is None
-        view = p.recv(5)
-        assert h.send([view, view, 1] + big_ints()) is None
-        rc = view.base.refcount
-        got = p.recv(5)
+    else:
         assert _pymizu._view_check(got[0]) and _pymizu._view_check(got[1])
         assert view.base.refcount == rc + 2
         assert np.array_equal(np.asarray(got[1]), np.asarray(view))
-    finally:
-        p.destroy()
-        h.destroy()
 
 
 def test_mizl_tree_remote_leaf_caps_decline():

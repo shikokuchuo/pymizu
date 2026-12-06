@@ -369,31 +369,32 @@ with_pool(4, fanout_pool)
 
 print("\n== 5. streaming (one-way const messages, batched) ==")
 n = 200000
+stream_batch = 4096
 k = 10  # rounds per rep
 
 # the peer counts arrivals and sends one receipt per n, so the same channel
 # serves the warm-up round and every rep
-STREAM_PEER = """
+STREAM_PEER = f"""
 import pymizu
 total = 0
 while True:
-    xs = ch.recv_batch(4096)
+    xs = ch.recv_batch({stream_batch})
     if xs is pymizu.CLOSED or xs is pymizu.PEER_GONE:
         break
     total += len(xs)
-    if total >= 200000:
+    if total >= {n}:
         ch.send(total)
         total = 0
 """
 
 
 def stream_channel(ch):
-    batch = [1] * 4096
+    batch = [1] * stream_batch
 
     def stream_round():
         sent = 0
         while sent < n:
-            want = min(4096, n - sent)
+            want = min(stream_batch, n - sent)
             sent += ch.send_batch(batch[:want])
         if ch.recv(timeout=60) != n:
             raise RuntimeError("stream count mismatch")

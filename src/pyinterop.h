@@ -54,6 +54,8 @@ MIZU_STATIC_ASSERT(PYMIZU_IX_HEADER_SIZE == 2 &&
                    1 + sizeof(uint64_t) == 9,
                    "IX headers keep their wire sizes");
 
+#define IX_NDIM_MAX 32
+
 /* The attr vocabulary single-sources through the core's MIZU_IX_ATTR_* /
    MIZU_IX_CLASS_* / MIZU_IX_UNIT_* macros (the byte-shape helper
    registry); a key crosses with its length as sizeof - 1. */
@@ -207,8 +209,9 @@ int mizu_py_arrow_export_alloc(int nbufs, mizu_shm *shm,
    _ShmView and _MapOutView exports. build_valid: no validity section
    exists — scan sentinels into an owned bitmap (loan->valid, freed when
    clean). The scan stays gated on the tag's want_valid, so build_valid=1
-   on a RAW export builds nothing; REAL scans by payload bits (is_na_r:
-   NA_real_ an Arrow null, a genuine NaN a value). null_count is in/out:
+   on a RAW export builds nothing; REAL scans by payload bits
+   (mizu_ext_na_real_bits: NA_real_ an Arrow null, a genuine NaN a value).
+   null_count is in/out:
    a caller with a borrowed validity section pre-seeds it (the helper
    then leaves it alone); either way the caller wires buffers[0] itself —
    the borrowed section, or loan->valid when the scan found nulls. Fills
@@ -249,9 +252,24 @@ uint8_t *mizu_py_stage_reserve(size_t n, mizu_slot_hdr *hdr,
 PyObject *mizu_py_numpy_module(void);
 PyObject *mizu_py_numpy_empty(void);    /* cached np.empty, a new reference */
 int mizu_py_buffer_subclass_reject(PyObject *obj);
-/* 1 exact ndarray, 2 a numpy scalar, 0 neither. */
-int mizu_py_np_kind(PyObject *obj);
-int mizu_py_np_temporal(PyObject *obj);
+static inline int mizu_py_wire_type_of_row(const cvt_row *row) {
+  return row != NULL && row->cvt == CVT_COPY ? row->wire : 0;
+}
+
+enum mizu_py_np_kind {
+  NP_NONE = 0,
+  NP_ARRAY = 1,
+  NP_SCALAR = 2
+};
+
+typedef enum {
+  NP_TEMPORAL_NONE = 0,
+  NP_TEMPORAL_DATETIME = 1,
+  NP_TEMPORAL_TIMEDELTA = 2
+} mizu_py_np_temporal_kind;
+
+enum mizu_py_np_kind mizu_py_np_kind(PyObject *obj);
+mizu_py_np_temporal_kind mizu_py_np_temporal(PyObject *obj);
 int mizu_py_wire_type_of(const Py_buffer *v);
 int mizu_py_wire_type_of_fmt(const char *f, Py_ssize_t itemsize);
 const cvt_row *mizu_py_cvt_for_buffer(const char *f, Py_ssize_t itemsize);
@@ -271,12 +289,23 @@ int mizu_py_cvt_warn(const cvt_warn *warn, uint32_t peer_lang);
 
 // The temporal vocabulary (the 'I' writer's and layout.c's) ---------------------
 
-enum { TU_DAY, TU_WEEK, TU_HOUR, TU_MIN, TU_SEC, TU_MS, TU_US, TU_NS,
-       TU_CAL, TU_SUB, TU_NONE };
+typedef enum {
+  TU_DAY = 0,
+  TU_WEEK = 1,
+  TU_HOUR = 2,
+  TU_MIN = 3,
+  TU_SEC = 4,
+  TU_MS = 5,
+  TU_US = 6,
+  TU_NS = 7,
+  TU_CAL = 8,
+  TU_SUB = 9,
+  TU_NONE = 10
+} mizu_py_tunit;
 
 /* The per-unit scale to seconds (a day/week unit is the caller's: the
    Date form wants days, the difftime form seconds). */
-static inline double mizu_py_temporal_scale(int unit) {
+static inline double mizu_py_temporal_scale(mizu_py_tunit unit) {
   switch (unit) {
   case TU_HOUR: return 3600.0;
   case TU_MIN: return 60.0;
@@ -284,13 +313,21 @@ static inline double mizu_py_temporal_scale(int unit) {
   case TU_MS: return 1e-3;
   case TU_US: return 1e-6;
   case TU_NS: return 1e-9;
+  case TU_DAY:
+  case TU_WEEK:
+  case TU_CAL:
+  case TU_SUB:
+  case TU_NONE:
+    PYMIZU_ASSERT(!"temporal unit has no generic seconds scale");
+    return 1.0;
   }
+  PYMIZU_ASSERT(!"unknown temporal unit");
   return 1.0;
 }
 
 /* A timedelta64 unit's counts-to-seconds scale: a day/week unit first,
    then the sub-day scales. */
-static inline double mizu_py_difftime_scale(int unit) {
+static inline double mizu_py_difftime_scale(mizu_py_tunit unit) {
   return unit == TU_DAY ? 86400.0 : unit == TU_WEEK ? 604800.0 :
     mizu_py_temporal_scale(unit);
 }
@@ -327,10 +364,9 @@ static inline int mizu_py_temporal_counts(PyObject *obj, PyObject **view,
 }
 
 /* The temporal dtype probe off .dtype.str, ahead of any buffer
-   acquisition (numpy refuses the buffer protocol for temporal dtypes):
-   1 datetime64 / 2 timedelta64 with the TU_* unit and the delta flag,
-   0 not a temporal numpy object. */
-int mizu_py_np_temporal_unit(PyObject *obj, int *unit, int *delta);
+   acquisition (numpy refuses the buffer protocol for temporal dtypes). */
+mizu_py_np_temporal_kind mizu_py_np_temporal_unit(PyObject *obj,
+                                                  mizu_py_tunit *unit);
 
 /* The F-order gather shared by the 'I' writer's dim bodies and the
    layout leaves: the contiguous convert (a memcpy for identity rows)
@@ -344,6 +380,12 @@ void mizu_py_nd_gather(uint8_t *dst, const uint8_t *src, int nd,
 
 // What _pymizu.c calls in layout.c -------------------------------------------
 
+typedef enum {
+  PY_STAGE_OK = 0,
+  PY_STAGE_RAISED = 1,
+  PY_STAGE_DECLINE = -1
+} mizu_py_stage_rc;
+
 /* The top-level layout dispatch (stage_impl's foreign order, after the
    Arrow front-ends, before the 'I' writer): a list[str | None] past the
    zc floor as one MIZS region, a buffer (any strides) or temporal array
@@ -351,9 +393,9 @@ void mizu_py_nd_gather(uint8_t *dst, const uint8_t *src, int nd,
    list, a tuple or a dict past the zc floor as one MIZL tree region.
    0 staged, -1 decline to the 'I' writer (the copy tier is the
    fallback), 1 a raised MizuError past the checkout. */
-int pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
-                        uint8_t *payload, uint32_t inline_max,
-                        mizu_handle *h, uint32_t peer_caps);
+mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
+                                     uint8_t *payload, uint32_t inline_max,
+                                     mizu_handle *h, uint32_t peer_caps);
 
 /* Module init: stash the shared MizuError, add _layout_leaf. */
 int mizu_py_layout_register(PyObject *m, PyObject *mizu_error);
@@ -364,8 +406,9 @@ int mizu_py_layout_register(PyObject *m, PyObject *mizu_error);
    in one pass, then writes and stages INLINE/ARENA/SHM_RAW. caps is the
    peer's word (the labeled shapes' send gate). 0 staged, 1 declined
    (DeclinedError set) or another exception. */
-int pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
-                    uint32_t inline_max, mizu_handle *h, uint32_t caps);
+mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
+                                 uint8_t *payload, uint32_t inline_max,
+                                 mizu_handle *h, uint32_t caps);
 
 /* This binding's capability mask and identity word, the one binding fill
    (channel and pool). */
@@ -381,9 +424,9 @@ int pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload,
    the pool word's language byte. 0 staged, 1 error (DeclinedError for a
    non-portable argument — a foreign task with non-portable args can
    never run, so no fallback — MizuError otherwise). */
-int pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
-                         uint8_t *payload, uint32_t inline_max,
-                         mizu_handle *h, uint64_t ident);
+mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
+                                      uint8_t *payload, uint32_t inline_max,
+                                      mizu_handle *h, uint64_t ident);
 
 /* The exec-hook decode and run of a task stream: validates the
    header and the per-kind shape off the cursor — ident_out takes the
@@ -413,14 +456,22 @@ PyObject *pymizu_ix_write_map_desc(PyObject *code, long kind,
                                    PyObject *x, uint32_t target);
 PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n);
 
+typedef enum {
+  RUNNERFRAME_NAME = 0,
+  RUNNERFRAME_ORDINAL = 1,
+  RUNNERFRAME_GENERATION = 2,
+  RUNNERFRAME_SEED = 3,
+  RUNNERFRAME_ITEMS = 4
+} runnerframe_index;
+
 /* The kind-2 (runner) task stream: staged off a _RunnerFrame
    (the Pool.map path, the _CallFrame pattern), written as bytes (the test
    hook), and decoded + run by the worker's exec hook — the binding's own
    runner loop against the named region, the submitter identity stashed
    ahead of every field read. */
-int pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
-                           uint8_t *payload, uint32_t inline_max,
-                           mizu_handle *h, uint64_t ident);
+mizu_py_stage_rc pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
+                                        uint8_t *payload, uint32_t inline_max,
+                                        mizu_handle *h, uint64_t ident);
 PyObject *pymizu_ix_write_runner_stream(PyObject *name, uint32_t ordinal,
                                         uint32_t generation, PyObject *seed,
                                         uint32_t target, uint64_t ident);
@@ -435,34 +486,33 @@ PyObject *pymizu_ix_runner_run(const uint8_t *src, size_t n,
    MIZL region (or REF on an unmodified round trip). peer_lang gates the
    conversion warnings' two R-semantics sentinel counts. 0 staged, 1 error
    (DeclinedError for a value without a portable home), -1 not a producer. */
-int pymizu_ix_stage_arrow(PyObject *obj, mizu_slot_hdr *hdr,
-                          uint8_t *payload, uint32_t inline_max,
-                          mizu_handle *h, uint32_t peer_lang,
-                          uint32_t peer_caps);
+mizu_py_stage_rc pymizu_ix_stage_arrow(PyObject *obj, mizu_slot_hdr *hdr,
+                                       uint8_t *payload, uint32_t inline_max,
+                                       mizu_handle *h, uint32_t peer_lang,
+                                       uint32_t peer_caps);
 
 /* The foreign exact-Frame branch: the cached Arrow export feeds the core
    frame writer (region past the zero-copy floor, the 'I' frame form below
    it, custom root metadata included). 0 staged, 1 error, -1 use the
    binding's by-value frame emitter (a complex column). */
-int pymizu_frame_stage_foreign(PyObject *obj, mizu_slot_hdr *hdr,
-                               uint8_t *payload, uint32_t inline_max,
-                               mizu_handle *h, uint32_t peer_lang,
-                               uint32_t peer_caps);
+mizu_py_stage_rc pymizu_frame_stage_foreign(
+  PyObject *obj, mizu_slot_hdr *hdr, uint8_t *payload, uint32_t inline_max,
+  mizu_handle *h, uint32_t peer_lang, uint32_t peer_caps);
 
 /* The same-language MIZL branch (stage_impl's, ahead of pickle): an exact
    pymizu.Frame past the zero-copy floor stages as one MIZL region
    (container-exact). 0 staged, -1 fall back to pickle (never an error).
    peer_caps is the real capability word (the core stage's conjunction
    keys off it): the peer's on a channel, this build's on a pool. */
-int pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
-                            uint8_t *payload, uint32_t inline_max,
-                            mizu_handle *h, uint32_t peer_caps);
+mizu_py_stage_rc pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
+                                         uint8_t *payload, uint32_t inline_max,
+                                         mizu_handle *h, uint32_t peer_caps);
 
 /* The REF emit shared by the whole-view re-sends and the provenance
    match: REFHELD OR'd, the region name the payload. 0 staged, -1 the name
    cannot ride the payload. */
-int mizu_py_ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr, uint8_t *payload,
-                     uint32_t inline_max);
+mizu_py_stage_rc mizu_py_ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr,
+                                  uint8_t *payload, uint32_t inline_max);
 
 /* The 'I' ref gate's view probe (the stage_ref rules): the region
    behind a re-sendable view — an exact _ShmView / _ShmStrView, or a
@@ -578,23 +628,42 @@ PyObject *mizu_py_task_error_build(PyObject *tn, PyObject *ms,
 
 // The MIZL tree wrap ---------------------------------------------------------------
 
+typedef struct {
+  const uint8_t *bitmap;
+  int64_t nulls;
+} mizu_py_validity;
+
+static inline mizu_py_validity mizu_py_validity_section(
+  const uint8_t *bitmap, int64_t nulls) {
+  const mizu_py_validity validity = { bitmap, nulls };
+  return validity;
+}
+
+static inline mizu_py_validity mizu_py_validity_known_free(void) {
+  const mizu_py_validity validity = { NULL, -1 };
+  return validity;
+}
+
+static inline mizu_py_validity mizu_py_validity_lazy(void) {
+  const mizu_py_validity validity = { NULL, 0 };
+  return validity;
+}
+
 /* What interop.c calls in _pymizu.c: the tree-borrow constructors. owner
-   is a _ShmOwner; the loan anchor holds the tree's
-   one zc loan, referenced by every element view the walk builds, so the
-   sub fires at the last view's release. valid/nulls are the leaf's
-   validity verdict (bitmap + count, NULL + -1 known-NA-free, NULL + 0
-   the lazy scan) — a borrowed view never reads the region root's words. */
+   is a _ShmOwner; the loan anchor holds the tree's one zc loan, referenced
+   by every element view the walk builds, so the sub fires at the last
+   view's release. A borrowed view never reads the region root's words. */
 /* to_dict's remote-column wrap: a fresh view open of the referenced
    region (its own counted add, the loan's sub at the view's death), the
    column's pointers rebased off the hold's mapping. NULL with an
    exception on a gone region (the caller's fallback is the copy forms). */
 PyObject *mizu_py_view_borrow_remote(mizu_shm *hold, uint8_t *values,
-                                     const uint8_t *valid, Py_ssize_t len,
-                                     int type, int64_t nulls);
+                                     mizu_py_validity validity,
+                                     Py_ssize_t len, int type);
 
 PyObject *mizu_py_view_borrow(PyObject *owner, PyObject *loan,
                               uint8_t *data, Py_ssize_t len, int type,
-                              const uint8_t *valid, int64_t nulls);
+                              mizu_py_validity validity);
 PyObject *mizu_py_strview_borrow(PyObject *owner, PyObject *loan,
                                  const uint8_t *block, int64_t n,
                                  int64_t str_bytes);
@@ -609,7 +678,7 @@ void mizu_py_debug_span_remove(void *base);
    the blob's shape decision (factor / dim / Date / POSIXct / no-home). */
 PyObject *mizu_py_atomic_home(PyObject *owner, PyObject *loan, int type,
                               uint8_t *data, int64_t n,
-                              const uint8_t *valid, int64_t nulls,
+                              mizu_py_validity validity,
                               const uint8_t *blob, size_t blob_size);
 
 /* The MIZL walk and shape decision: one counted zc-ref per root (the

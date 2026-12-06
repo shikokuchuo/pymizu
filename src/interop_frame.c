@@ -86,14 +86,16 @@ frame_cols *frame_cols_new(int ncols, int64_t nrow) {
   return fc;
 }
 
-int fcol_fixed_size(int kind) {
+int fcol_fixed_size(fcol_kind kind) {
   switch (kind) {
   case FCOL_F64: case FCOL_I64: case FCOL_TS: case FCOL_TD:
   case FCOL_U64: return 8;
   case FCOL_I32: case FCOL_LGL: case FCOL_DATE: case FCOL_DICT: return 4;
   case FCOL_C128: return 16;
   case FCOL_U8: return 1;
+  case FCOL_STR: case FCOL_STR64: return 0;
   }
+  PYMIZU_ASSERT(!"unknown frame column kind");
   return 0;
 }
 
@@ -115,7 +117,9 @@ uint64_t frame_data_size(const frame_cols *fc) {
     case FCOL_STR64:
       total += (uint64_t) c->bytes_len;
       break;
-    default:
+    case FCOL_F64: case FCOL_I32: case FCOL_I64: case FCOL_U8:
+    case FCOL_C128: case FCOL_LGL: case FCOL_DATE: case FCOL_TS:
+    case FCOL_TD: case FCOL_U64:
       total += (uint64_t) c->n * (uint64_t) fcol_fixed_size(c->kind);
       break;
     }
@@ -174,8 +178,20 @@ static PyObject *Frame_r_attrs_get(MizuFrame *self,
 }
 
 /* Arrow unit -> numpy datetime64/timedelta64 unit code (u/n widen). */
-static const char *np_tunit(char unit) {
-  return unit == 's' ? "s" : unit == 'm' ? "ms" : unit == 'n' ? "ns" : "us";
+static const char *np_tunit(fcol_unit unit) {
+  switch (unit) {
+  case FCOL_UNIT_SEC: return "s";
+  case FCOL_UNIT_MS: return "ms";
+  case FCOL_UNIT_US: return "us";
+  case FCOL_UNIT_NS: return "ns";
+  }
+  PYMIZU_ASSERT(!"unknown Arrow temporal unit");
+  return "us";
+}
+
+static PyObject *fcol_unit_obj(fcol_unit unit) {
+  const char c = (char) unit;
+  return PyUnicode_FromStringAndSize(&c, 1);
 }
 
 static PyObject *fcol_to_list(const fcol *c) {
@@ -260,21 +276,12 @@ static PyObject *fcol_to_list(const fcol *c) {
   return out;
 }
 
-/* The column's region validity state for a borrowed view: the section
-   bitmap and count, known-NA-free, or the lazy-scan default. An owned
-   (lazily built) bitmap is not the region's — the view re-scans. */
-static void fcol_view_valid(const fcol *c, const uint8_t **valid,
-                            int64_t *nulls) {
-  if (c->valid != NULL && !c->valid_owned) {
-    *valid = c->valid;
-    *nulls = c->vnulls;
-  } else if (c->known_free) {
-    *valid = NULL;
-    *nulls = -1;
-  } else {
-    *valid = NULL;
-    *nulls = 0;
-  }
+/* An owned (lazily built) bitmap is not the region's — the view re-scans. */
+static mizu_py_validity fcol_view_valid(const fcol *c) {
+  if (c->valid != NULL && !c->valid_owned)
+    return mizu_py_validity_section(c->valid, c->vnulls);
+  if (c->known_free) return mizu_py_validity_known_free();
+  return mizu_py_validity_lazy();
 }
 
 /* to_dict's column object: a borrowed fixed-width column wraps as a view
@@ -287,19 +294,17 @@ static PyObject *fcol_to_obj(const fcol *c, PyObject *owner,
   uint64_t n = (uint64_t) c->n;
   const int type = c->borrowed ? fcol_type_of(c->kind) : 0;
   if (type != 0) {
-    const uint8_t *valid;
-    int64_t nulls;
-    fcol_view_valid(c, &valid, &nulls);
+    const mizu_py_validity validity = fcol_view_valid(c);
     const Py_ssize_t nbytes =
       (Py_ssize_t) c->n * (Py_ssize_t) mizu_type_elt_size(type);
     if (c->hold != NULL) {
-      PyObject *v = mizu_py_view_borrow_remote(c->hold, c->values, valid,
-                                               nbytes, type, nulls);
+      PyObject *v = mizu_py_view_borrow_remote(c->hold, c->values, validity,
+                                               nbytes, type);
       if (v != NULL) return v;
       PyErr_Clear();   /* a gone referenced region: the copy forms below */
     } else {
       return mizu_py_view_borrow(owner, loan, c->values, nbytes, type,
-                                 valid, nulls);
+                                 validity);
     }
   }
   switch (c->kind) {
@@ -312,16 +317,16 @@ static PyObject *fcol_to_obj(const fcol *c, PyObject *owner,
   case FCOL_U64:
     return ixr_masked_u64(c->values, c->valid, n);
   case FCOL_U8:
-    return ixr_vec_raw("uint8", c->values, n, 1);
+    return ixr_vec_raw(IXR_DT_U8, c->values, n, 1);
   case FCOL_C128:
-    return ixr_vec_raw("complex128", c->values, n, 16);
+    return ixr_vec_raw(IXR_DT_C128, c->values, n, 16);
   case FCOL_LGL: {
     PyObject *np = mizu_py_numpy_module();
     if (np == NULL) return ixr_memoryview(c->values, (size_t) c->n * 4);
     if (span_has_na32(c->values, (size_t) c->n))
-      return ixr_vec_conv("int32", c->values, n, 4, NULL, NULL);
+      return ixr_vec_conv(IXR_DT_I32, c->values, n, 4, NULL, NULL);
     i32_span s = { c->values, n };
-    return ixr_vec_conv("bool", c->values, n, 1, conv_lgl_bool, &s);
+    return ixr_vec_conv(IXR_DT_BOOL, c->values, n, 1, conv_lgl_bool, &s);
   }
   case FCOL_STR:
   case FCOL_STR64:
@@ -456,7 +461,7 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
     if (!c->enc_ok) {
       int64_t nn = fcol_str64_check(c);
       if (nn < 0) return -1;
-      c->vnulls = nn;   /* the block's validity is borrowed */
+      fcol_set_valid(c, c->valid, nn);
     }
     return c->vnulls;
   }
@@ -472,7 +477,7 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
       case FCOL_F64: {
         uint64_t b;
         memcpy(&b, c->values + 8 * i, 8);
-        na = is_na_r(b);
+        na = mizu_ext_na_real_bits(b);
         break;
       }
       case FCOL_I64: case FCOL_TS: case FCOL_TD: {
@@ -510,9 +515,8 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
          later export (each send re-exports) skips the per-element walk */
       c->known_free = 1;
     } else {
-      c->valid = valid;
+      fcol_set_valid(c, valid, nulls);
       c->valid_owned = 1;
-      c->vnulls = nulls;
     }
   }
   /* the bit-packed values build at export, nulls or not */
@@ -554,9 +558,12 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
 
 // The Frame's Arrow export ------------------------------------------------------------
 
+enum { FRAME_FMT_MAX = 64 };
+MIZU_STATIC_ASSERT(sizeof(((fcol *) 0)->tz) + sizeof("ts?:") <= FRAME_FMT_MAX,
+                   "a timestamp format fits its carved storage");
+
 /* The carve shared by the public export and the stage cache: one block
-   holds every per-column Arrow struct (col_s anchors it; the fmts are 64
-   bytes per column). */
+   holds every per-column Arrow struct (col_s anchors it). */
 typedef struct {
   ArrowSchema *col_s;       /* [ncols] — the carved block's anchor */
   ArrowSchema **col_s_ptr;  /* [ncols] */
@@ -566,14 +573,14 @@ typedef struct {
   ArrowArray *dict_a;       /* [ncols], DICT columns only */
   const void **bufs;        /* [3 * ncols] */
   const void **dict_bufs;   /* [3 * ncols] */
-  char (*fmts)[64];         /* [ncols] */
+  char (*fmts)[FRAME_FMT_MAX]; /* [ncols] */
 } frame_arrow_carve;
 
 static size_t frame_arrow_carve_size(int ncols) {
   return (size_t) ncols *
     (2 * sizeof(ArrowSchema) + sizeof(ArrowSchema *) +
      2 * sizeof(ArrowArray) + sizeof(ArrowArray *) + 6 * sizeof(void *) +
-     64);
+     FRAME_FMT_MAX);
 }
 
 static void frame_arrow_carve_init(frame_arrow_carve *cv, uint8_t *blk,
@@ -587,7 +594,7 @@ static void frame_arrow_carve_init(frame_arrow_carve *cv, uint8_t *blk,
   cv->dict_a = (ArrowArray *) (cv->col_a_ptr + nn);
   cv->bufs = (const void **) (cv->dict_a + nn);
   cv->dict_bufs = (const void **) (cv->bufs + 3 * nn);
-  cv->fmts = (char (*)[64]) (cv->dict_bufs + 3 * nn);
+  cv->fmts = (char (*)[FRAME_FMT_MAX]) (cv->dict_bufs + 3 * nn);
 }
 
 /* The root + per-column fill shared by the public export and the stage
@@ -639,13 +646,16 @@ static void frame_arrow_fill(const frame_cols *fc, const int64_t *nulls,
     case FCOL_DATE: fmt = "tdD"; break;
     case FCOL_TD:
       fmt = cv->fmts[i];
-      snprintf(cv->fmts[i], 64, "tD%c", c->unit);
+      snprintf(cv->fmts[i], FRAME_FMT_MAX, "tD%c", c->unit);
       break;
     case FCOL_TS:
       fmt = cv->fmts[i];
-      snprintf(cv->fmts[i], 64, "ts%c:%s", c->unit, c->tz);
+      snprintf(cv->fmts[i], FRAME_FMT_MAX, "ts%c:%s", c->unit, c->tz);
       break;
-    default: fmt = "g"; break;
+    case FCOL_C128:
+      PYMIZU_ASSERT(!"complex columns have no Arrow export");
+      fmt = "g";
+      break;
     }
     s->format = fmt;
     s->name = fc->cname_ptrs[i];
@@ -1271,13 +1281,13 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
       Py_DECREF(levels);
     } else if (c->kind == FCOL_TS) {
       PyObject *tzobj = PyUnicode_FromString(c->tz);
-      PyObject *uobj = PyUnicode_FromStringAndSize(&c->unit, 1);
+      PyObject *uobj = fcol_unit_obj(c->unit);
       tuple = tzobj != NULL && uobj != NULL ?
         PyTuple_Pack(4, kobj, payload, tzobj, uobj) : NULL;
       Py_XDECREF(tzobj);
       Py_XDECREF(uobj);
     } else if (c->kind == FCOL_TD) {
-      PyObject *uobj = PyUnicode_FromStringAndSize(&c->unit, 1);
+      PyObject *uobj = fcol_unit_obj(c->unit);
       tuple = uobj != NULL ? PyTuple_Pack(3, kobj, payload, uobj) : NULL;
       Py_XDECREF(uobj);
     } else {
@@ -1289,8 +1299,10 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
     PyList_SET_ITEM(columns, i, tuple);
   }
   PyObject *row_names = self->row_names;
+  const mizu_py_row_names_kind rn_kind =
+    mizu_py_row_names_classify(row_names);
   PyObject *rn = NULL;
-  if (row_names == Py_None || PyList_Check(row_names)) {
+  if (rn_kind == ROW_NAMES_AUTO || rn_kind == ROW_NAMES_STRINGS) {
     rn = row_names;
     Py_INCREF(rn);
   } else {
@@ -1404,8 +1416,7 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
       c->values = (uint8_t *) offs;
       c->bytes = bytes;
       c->bytes_len = (int64_t) blen;
-      c->valid = valid;
-      c->vnulls = nulls;
+      fcol_set_valid(c, valid, nulls);
       goto next_col;
     str_nomem:
       free(offs);
@@ -1504,9 +1515,8 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
         }
       }
       c->values = (uint8_t *) vals;
-      c->valid = valid;
+      fcol_set_valid(c, valid, nulls);
       c->valid_owned = valid != NULL;
-      c->vnulls = nulls;
       if (valid == NULL) c->known_free = 1;
       goto next_col;
     }
@@ -1589,13 +1599,16 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
         memcpy(c->values + 8 * j, &x, 8);
         break;
       }
+      case FCOL_STR: case FCOL_STR64: case FCOL_DICT: case FCOL_U64:
+        PYMIZU_ASSERT(!"non-fixed column reached the fixed-width rebuild");
+        goto malformed;
       }
     }
     if (c->kind == FCOL_TS || c->kind == FCOL_TD) {
       /* (kind, payload[, tz][, unit]): a pre-unit pickle restores as µs */
       const Py_ssize_t tn = PyTuple_GET_SIZE(t);
       const int ui = c->kind == FCOL_TS ? 3 : 2;
-      c->unit = 'u';
+      c->unit = FCOL_UNIT_US;
       if (c->kind == FCOL_TS && tn >= 3) {
         PyObject *tz = PyTuple_GET_ITEM(t, 2);
         if (tz != NULL && PyUnicode_Check(tz)) {
@@ -1607,10 +1620,8 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
       if (tn > ui) {
         PyObject *un = PyTuple_GET_ITEM(t, ui);
         const char *us = PyUnicode_Check(un) ? PyUnicode_AsUTF8(un) : NULL;
-        if (us == NULL || us[1] != '\0' ||
-            (us[0] != 's' && us[0] != 'm' && us[0] != 'u' && us[0] != 'n'))
+        if (us == NULL || us[1] != '\0' || !fcol_set_unit(c, us[0]))
           goto malformed;
-        c->unit = us[0];
       }
     }
     goto next_col;
@@ -1660,7 +1671,7 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
       }
       buf[j] = (int32_t) x;
     }
-    rownames = ixr_vec_raw("int32", (const uint8_t *) buf, (uint64_t) nrow,
+    rownames = ixr_vec_raw(IXR_DT_I32, (const uint8_t *) buf, (uint64_t) nrow,
                            4);
     free(buf);
     if (rownames == NULL) goto fc_fail;
@@ -1813,7 +1824,7 @@ static PyObject *frame_debug(PyObject *Py_UNUSED(m), PyObject *arg) {
     Py_INCREF(b);
     PyTuple_SET_ITEM(kfree, i, b);
     if (c->kind == FCOL_TS || c->kind == FCOL_TD) {
-      PyObject *u = PyUnicode_FromStringAndSize(&c->unit, 1);
+      PyObject *u = fcol_unit_obj(c->unit);
       if (u == NULL) {
         Py_DECREF(adopted);
         Py_DECREF(kfree);

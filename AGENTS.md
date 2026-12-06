@@ -112,10 +112,10 @@ great-docs check-links # validate links in the built site
 
 Docs: great-docs is installed from git main (unreleased; 0.17.0 lacks
 repo-root config discovery, so the install floats `@main` rather than a
-release pin — the docs workflow and local builds both use
-`pip install "great-docs @ git+https://github.com/posit-dev/great-docs.git@main"`;
-pin a release in the `docs` extra once one has the discovery, as a direct
-reference blocks PyPI uploads). A local install goes stale against main
+release pin). The docs workflow and local builds install the toolchain with
+`pip install -r docs/requirements.txt`, then the render dependencies with
+`pip install -e ".[docs]"`; pin a release in that requirements file once one
+has the discovery, as a direct reference blocks PyPI uploads. A local install goes stale against main
 silently — compare the installed commit in site-packages' `direct_url.json`
 with `git ls-remote` before a render. The
 build puts `python/` on PYTHONPATH, so the render imports pymizu from the
@@ -173,8 +173,8 @@ problem.
 
 `.pre-commit-config.yaml` runs the standard hygiene hooks plus
 `ruff-check --fix` and `ruff-format`. The ruff version is pinned
-identically in three places — the pre-commit rev, the `dev` extra, and
-the CI lint install (currently 0.14.0); bump all three together. A
+identically in the pre-commit rev and `dev` extra (currently 0.14.0);
+CI installs the `dev` extra, and `test_package.py` checks the two pins. A
 formatter version skew fails the `ruff format --check` gate, and the
 tree is format-clean under the pinned version (keep it that way: run
 `ruff format` before committing).
@@ -792,8 +792,8 @@ the preinstalled LLVM to PATH for clang-cl. Linux legs run the
 cross-language R tests only when the `CROSSLANG_PAT` secret is set (mizu
 is a private repo; without it the steps skip and the tests probe-skip).
 
-`.github/workflows/docs.yml`: on pushes to main, installs great-docs from
-git main and the package editable with the `docs` extra (the render deps),
+`.github/workflows/docs.yml`: on pushes to main, installs the toolchain from
+`docs/requirements.txt` and the package editable with the `docs` extra,
 runs `great-docs build`, and publishes `docs/_site` to
 GitHub Pages via the gh-pages branch (Pages must be enabled on the repo;
 the custom domain lives in the repo's Pages settings, canonical URLs come
@@ -811,7 +811,8 @@ manylinux x86_64/aarch64, macOS arm64/x86_64 and Windows amd64/arm64
 (musllinux, i686, win32, PyPy and free-threaded are out). Every wheel
 runs `tools/smoke_wheel.py` from a temporary directory, so the import
 and a pool round trip come from the installed wheel alone. An x86_64
-override pins `MACOSX_DEPLOYMENT_TARGET` to 10.15, the parker's ulock
+override inherits the base macOS environment and pins
+`MACOSX_DEPLOYMENT_TARGET` to 10.15, the parker's ulock
 opcode floor: cibuildwheel's own default is 10.13 for cp311-cp313 on
 x86_64, which would tag those wheels installable on systems where the
 park loop spins (arm64's floor is 11.0 already, and a lower value there

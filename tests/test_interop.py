@@ -21,6 +21,8 @@ from tests.helpers import (
     FOREIGN_SLOT,
     BufferFailAfterFirst,
     foreign_pair,
+    kill_and_reap,
+    task_field_offsets,
 )
 
 import pymizu
@@ -1725,10 +1727,7 @@ def test_map_desc_view_ref_resolve_and_gone():
     assert (kind, code, pos, kw) == (0, "os.getpid", [], {})
     assert pymizu._pymizu._view_check(x)
     assert np.asarray(x)[3] == 3.0
-    ch._proc.kill()
-    assert ch.close() is True
-    ch._proc.wait(timeout=10)
-    pymizu.prune()
+    kill_and_reap(ch)
     with pytest.raises(pymizu.MizuError, match="not found"):
         _pymizu._map_desc_read(b)
     ch.destroy()
@@ -2137,12 +2136,15 @@ def test_arrow_pair_bad_capsule_names():
 
 def test_map_desc_read_malformed_forms():
     base = _pymizu._map_desc_write("math.sqrt", 0, (), {"a": 1}, [1, 2], 3)
+    task = base.index(b"\x12", 2)
+    off = task_field_offsets(base, task)
     b = bytearray(base)
-    b[47] = 0x0C  # the named field as a list
+    assert b[off["named"]] == 0x0D
+    b[off["named"]] = 0x0C
     with pytest.raises(pymizu.MizuError, match="named field"):
         _pymizu._map_desc_read(bytes(b))
-    with pytest.raises(pymizu.MizuError):  # ends after the first key
-        _pymizu._map_desc_read(bytes(base[:61]))
+    with pytest.raises(pymizu.MizuError):
+        _pymizu._map_desc_read(bytes(base[: off["key_ends"][0]]))
     with pytest.raises(pymizu.MizuError):  # trailing garbage
         _pymizu._map_desc_read(base + b"\x00")
 

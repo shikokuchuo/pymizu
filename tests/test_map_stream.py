@@ -11,6 +11,8 @@ import time
 
 import pytest
 from tests.helpers import (
+    DeadlineScript,
+    assert_map_region_unlinked,
     fail_at,
     fail_on,
     fail_with_map_index,
@@ -25,6 +27,7 @@ from tests.helpers import (
     sleep_ident,
     sleep_on,
     square,
+    wait_worker_parked,
 )
 
 import pymizu
@@ -44,11 +47,7 @@ def test_stream_roundtrip(pool):
     name = m.name
     assert m.collect() == [i * i for i in x]
     assert m.capsule is None
-    # POSIX unlinks the name at close; a Win32 file mapping's name lives
-    # on while any handle (a worker's cached context) is open
-    if os.name != "nt":
-        with pytest.raises(pymizu.ShmError, match="cannot open map region"):
-            pymizu._pymizu._map_open(name)
+    assert_map_region_unlinked(name)
 
 
 def test_stream_matches_non_streaming(pool):
@@ -248,7 +247,7 @@ def _stage_stream_region(fn, n):
 def test_stream_window_expired_at_collect(pool):
     # the loop-head deadline check: refill passes, then expiry lands
     name, capsule = _stage_stream_region(identity, 2)
-    script = iter([False, True])  # refill pre-check, then the loop head
+    script = DeadlineScript("refill", "drive")
     win = _map_mod._StreamWindow(
         pool,
         name,
@@ -259,9 +258,10 @@ def test_stream_window_expired_at_collect(pool):
         False,
     )
     try:
-        assert win.refill(lambda: None, lambda: next(script, True))
-        out = win.drive(lambda: None, lambda: next(script, True))
+        assert win.refill(lambda: None, script.at("refill"))
+        out = win.drive(lambda: None, script.at("drive"))
         assert out is pymizu.TIMEOUT
+        script.assert_consumed()
     finally:
         for h in win.handles:
             if h is not None:
@@ -273,8 +273,7 @@ def test_stream_window_expired_at_refill(pool):
     # the post-completion refill's deadline check: one chunk completes,
     # then the deadline expires before its replacement submits
     name, capsule = _stage_stream_region(identity, 2)
-    # prime pre-check, the loop head, then the refill pre-check
-    script = iter([False, False, True])
+    script = DeadlineScript("refill", "drive", "drive")
     win = _map_mod._StreamWindow(
         pool,
         name,
@@ -285,9 +284,10 @@ def test_stream_window_expired_at_refill(pool):
         False,
     )
     try:
-        assert win.refill(lambda: None, lambda: next(script, True))
-        out = win.drive(lambda: None, lambda: next(script, True))
+        assert win.refill(lambda: None, script.at("refill"))
+        out = win.drive(lambda: None, script.at("drive"))
         assert out is pymizu.TIMEOUT
+        script.assert_consumed()
     finally:
         for h in win.handles:
             if h is not None:
@@ -599,12 +599,11 @@ def test_stream_ctx_cache_swept_on_idle():
         pm = p.map_prepare(square, list(range(16)), n_chunks=4, stream=True)
         try:
             assert pm.run().collect() == [i * i for i in range(16)]
-            # poll until the completed map's context clears; the sleeps let
-            # the worker park — a busy worker never reaches the idle sweep
+            # the idle sweep runs once the worker parks after each probe
             names = None
             deadline = time.monotonic() + 15
             while names != [] and time.monotonic() < deadline:
-                time.sleep(0.1)
+                wait_worker_parked(p, timeout=15)
                 names = p.submit(map_ctx_names, []).collect(timeout=15)
             assert names == []
         finally:
@@ -803,9 +802,10 @@ def test_stream_window_spec_submit_expiry(pool):
         None,
     )
     remaining, _ = _map_mod._deadline(10)
-    checks = iter([False, True])
-    assert not win.refill(remaining, lambda: next(checks))
+    script = DeadlineScript("refill", "refill")
+    assert not win.refill(remaining, script.at("refill"))
     assert win.capsules == [None, None]  # the staged chunk was closed
+    script.assert_consumed()
 
 
 def test_stream_window_spec_loop_expiry(pool):
@@ -827,10 +827,11 @@ def test_stream_window_spec_loop_expiry(pool):
         None,
     )
     remaining, _ = _map_mod._deadline(10)
-    checks = iter([False, False, True])
-    assert win.refill(remaining, lambda: next(checks))
-    out = win.drive(remaining, lambda: next(checks))
+    script = DeadlineScript("refill", "refill", "drive")
+    assert win.refill(remaining, script.at("refill"))
+    out = win.drive(remaining, script.at("drive"))
     assert out is pymizu.TIMEOUT
+    script.assert_consumed()
     win.handles[0].cancel()
     pymizu._pymizu._map_close(win.capsules[0])
 
@@ -855,9 +856,10 @@ def test_stream_window_spec_refill_expiry(pool):
         None,
     )
     remaining, _ = _map_mod._deadline(10)
-    checks = iter([False, False, False, True])
-    assert win.refill(remaining, lambda: next(checks))
-    out = win.drive(remaining, lambda: next(checks))
+    script = DeadlineScript("refill", "refill", "drive", "drive")
+    assert win.refill(remaining, script.at("refill"))
+    out = win.drive(remaining, script.at("drive"))
     assert out is pymizu.TIMEOUT
+    script.assert_consumed()
     assert win.capsules == [None, None]
     assert win.handles == [None, None]

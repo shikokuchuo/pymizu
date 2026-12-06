@@ -9,20 +9,42 @@
 
 #include "pyinterop.h"
 
-enum {
-  FCOL_F64, FCOL_I32, FCOL_I64, FCOL_U8, FCOL_C128,
-  FCOL_LGL,   /* i32 0/1, MIZU_NA_INT32 null — exports Arrow bool */
-  FCOL_STR,   /* values = i32 offsets (n+1); bytes packed — exports
-                 Arrow large_utf8 like STR64, off the widened offs64 */
-  FCOL_DICT,  /* values = i32 codes 0-based (MIZU_NA_INT32 null) + levels */
-  FCOL_DATE,  /* i32 days, MIZU_NA_INT32 null — Arrow date32 */
-  FCOL_TS,    /* i64 counts of unit, MIZU_NA_INT64 null — Arrow timestamp */
-  FCOL_TD,    /* i64 counts of unit, MIZU_NA_INT64 null — Arrow duration */
-  FCOL_STR64, /* a region MIZS block (the tree wrap): values = the block,
-                 validity/i64 offsets/bytes in place — Arrow large_utf8 */
-  FCOL_U64    /* u64 lanes, MIZU_NA_INT64 a *value* (the verbatim uint64
-                 form): nulls bitmap-only, never sentinel-derived */
-};
+typedef enum {
+  FCOL_F64 = 0,
+  FCOL_I32 = 1,
+  FCOL_I64 = 2,
+  FCOL_U8 = 3,
+  FCOL_C128 = 4,
+  FCOL_LGL = 5,   /* i32 0/1, MIZU_NA_INT32 null — exports Arrow bool */
+  FCOL_STR = 6,   /* values = i32 offsets (n+1); bytes packed — exports
+                     Arrow large_utf8 like STR64, off the widened offs64 */
+  FCOL_DICT = 7,  /* values = i32 codes 0-based (MIZU_NA_INT32 null) + levels */
+  FCOL_DATE = 8,  /* i32 days, MIZU_NA_INT32 null — Arrow date32 */
+  FCOL_TS = 9,    /* i64 counts of unit, MIZU_NA_INT64 null — Arrow timestamp */
+  FCOL_TD = 10,   /* i64 counts of unit, MIZU_NA_INT64 null — Arrow duration */
+  FCOL_STR64 = 11, /* a region MIZS block (the tree wrap): values = the block,
+                     validity/i64 offsets/bytes in place — Arrow large_utf8 */
+  FCOL_U64 = 12   /* u64 lanes, MIZU_NA_INT64 a *value* (the verbatim uint64
+                     form): nulls bitmap-only, never sentinel-derived */
+} fcol_kind;
+
+typedef enum {
+  FCOL_UNIT_SEC = 's',
+  FCOL_UNIT_MS = 'm',
+  FCOL_UNIT_US = 'u',
+  FCOL_UNIT_NS = 'n'
+} fcol_unit;
+
+typedef enum {
+  IXR_DT_F64,
+  IXR_DT_BOOL,
+  IXR_DT_C128,
+  IXR_DT_I32,
+  IXR_DT_I64,
+  IXR_DT_U8,
+  IXR_DT_U64,
+  IXR_DT_TEMPORAL
+} ixr_dt;
 
 /* The adoption hold: one per single-batch Frame.from_arrow construction.
    The batch struct's release covers its children and their dictionaries
@@ -43,7 +65,7 @@ static inline void ahold_decref(mizu_py_arrow_hold *h) {
 }
 
 typedef struct {
-  int kind;
+  fcol_kind kind;
   int64_t n;
   uint8_t *values;    /* the data / i32 offsets (STR) / i32 codes (DICT) */
   uint8_t *bytes;     /* STR: packed utf8; DICT: packed level bytes */
@@ -51,7 +73,7 @@ typedef struct {
   int32_t *lev_off;   /* DICT: level offsets, nlev + 1 */
   int64_t nlev;       /* DICT */
   char tz[48];        /* TS: the tzone name ("" is naive) */
-  char unit;          /* TS/TD: the Arrow unit s/m/u/n */
+  fcol_unit unit;     /* TS/TD */
   uint8_t *valid;     /* validity bitmap: the region's section (borrowed)
                          or built lazily at export (owned) */
   int64_t vnulls;     /* valid's null count, recorded at the read or the
@@ -82,6 +104,17 @@ typedef struct {
                               arms never take it */
 } fcol;
 
+static inline int fcol_set_unit(fcol *c, char unit) {
+  switch (unit) {
+  case 's': c->unit = FCOL_UNIT_SEC; break;
+  case 'm': c->unit = FCOL_UNIT_MS; break;
+  case 'u': c->unit = FCOL_UNIT_US; break;
+  case 'n': c->unit = FCOL_UNIT_NS; break;
+  default: return 0;
+  }
+  return 1;
+}
+
 /* The column block: C-owned (no PyObject inside — the Arrow export's
    release callbacks are pure C, callable from any thread) and refcounted
    between the Frame and its exported streams. */
@@ -106,15 +139,16 @@ typedef struct frame_cols {
   char **cname_ptrs;  /* [ncols] */
 } frame_cols;
 
-/* The f64 NA test, payload-aware: a NaN whose low word is R's 1954
-   (0x7A2) — ISNA's own test, so a genuine NaN stays a value. */
-static inline int is_na_r(uint64_t bits) {
-  return ((bits >> 52) & 0x7FF) == 0x7FF && (uint32_t) bits == 0x7A2;
-}
-
 /* The validity bitmap's bit i (LSB-first, Arrow's order). */
 static inline int bitmap_at(const uint8_t *bm, int64_t i) {
   return (bm[i >> 3] >> (i & 7)) & 1;
+}
+
+static inline void fcol_set_valid(fcol *c, uint8_t *bitmap, int64_t nulls) {
+  PYMIZU_ASSERT(nulls >= 0);
+  PYMIZU_ASSERT(bitmap != NULL || nulls == 0);
+  c->valid = bitmap;
+  c->vnulls = nulls;
 }
 
 /* The lazy validity bitmap: starts NULL (all-valid implied); the first
@@ -145,7 +179,7 @@ static inline int fcol_of_type(int wire_type) {
 }
 
 /* The inverse: kind -> wire type, 0 a kind with no view form. */
-static inline int fcol_type_of(int kind) {
+static inline int fcol_type_of(fcol_kind kind) {
   switch (kind) {
   case FCOL_F64: return MIZU_TYPE_REAL;
   case FCOL_I32: return MIZU_TYPE_INT;
@@ -241,6 +275,21 @@ static inline void bytes_shrink(uint8_t **bytes, size_t len) {
   if (nb != NULL) *bytes = nb;
 }
 
+typedef enum {
+  ROW_NAMES_AUTO,
+  ROW_NAMES_STRINGS,
+  ROW_NAMES_I32,
+  ROW_NAMES_INVALID
+} mizu_py_row_names_kind;
+
+static inline mizu_py_row_names_kind mizu_py_row_names_classify(
+  PyObject *row_names) {
+  if (row_names == Py_None) return ROW_NAMES_AUTO;
+  if (PyList_Check(row_names)) return ROW_NAMES_STRINGS;
+  if (PyObject_CheckBuffer(row_names)) return ROW_NAMES_I32;
+  return ROW_NAMES_INVALID;
+}
+
 typedef struct {
   PyObject_HEAD
   frame_cols *fc;
@@ -271,7 +320,7 @@ extern PyTypeObject MizuFrameType;
 void fcol_free(fcol *c);
 void frame_cols_decref(frame_cols *fc);
 frame_cols *frame_cols_new(int ncols, int64_t nrow);
-int fcol_fixed_size(int kind);
+int fcol_fixed_size(fcol_kind kind);
 
 /* The FRAMEREF gate's data-size lower bound (the task codec's size pass):
    the column-body bytes only. */
@@ -301,10 +350,10 @@ int mizu_py_frame_register(PyObject *m, PyObject *mizu_error);
 PyObject *ixr_memoryview(const void *src, size_t n);
 void conv_lgl_bool(uint8_t *dst, const void *ctx);
 void conv_days_i64(uint8_t *dst, const void *ctx);
-PyObject *ixr_vec_conv(const char *dt, const uint8_t *ptr, uint64_t count,
+PyObject *ixr_vec_conv(ixr_dt dt, const uint8_t *ptr, uint64_t count,
                        size_t elt, void (*conv)(uint8_t *, const void *),
                        const void *ctx);
-PyObject *ixr_vec_raw(const char *dt, const uint8_t *ptr, uint64_t count,
+PyObject *ixr_vec_raw(ixr_dt dt, const uint8_t *ptr, uint64_t count,
                       size_t elt);
 
 /* to_dict's null-fidelity reads (fcol_to_obj's fixed-width arms): a

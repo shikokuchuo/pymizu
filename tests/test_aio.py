@@ -14,13 +14,19 @@ import time
 
 import pytest
 from tests.helpers import (
+    assert_map_region_unlinked,
     chan_pair,
     fail_at,
     np_f64,
+    observe_wakes,
     raw_pool,
     sleep_ident,
     sleep_on,
     square,
+    wait_for_file,
+    wait_in_flight,
+    wait_queued,
+    wait_until,
 )
 
 import pymizu
@@ -203,23 +209,26 @@ def test_channel_quantum_split():
         peer.destroy()
 
 
-def test_channel_signal_coalesces_into_one_wake():
+def test_channel_signal_coalesces_into_one_wake(monkeypatch):
     # two armed transitions while a wake is still queued collapse to one
     # scheduled drain: nothing is lost, order is preserved
     host, peer = chan_pair()
     try:
 
         async def main():
+            calls = observe_wakes(asyncio.get_running_loop(), monkeypatch)
             f1 = host.recv_async()
             peer.send(1)  # transition 1: signals
-            time.sleep(0.05)  # the wake is queued behind the busy loop
+            wait_until(lambda: calls, message="wake was not scheduled")
             host._h._notify_rearm()  # re-arm ahead of the drain
             peer.send(2)  # transition 2: coalesces into the queued wake
-            time.sleep(0.05)
             f2 = host.recv_async()
             assert await f1 == 1
             assert await f2 == 2
             assert peer.info()["notify_sends"] == 2
+            host.destroy()  # unwatch synchronizes the listener's queue
+            wakes = [c for c in calls if c[0].__name__ == "_notify_trampoline"]
+            assert len(wakes) == 1
 
         asyncio.run(main())
     finally:
@@ -238,17 +247,19 @@ def quantum_pair(extra):
     return 1 << (n - 1).bit_length(), n
 
 
-def test_channel_closed_loop_mid_arm(ch):
+def test_channel_closed_loop_mid_arm(ch, monkeypatch):
     # a closed loop at wake time: the schedule fails, the core disarms,
     # and a later arm on a fresh loop resolves
     holder = []
+    probes = []
 
     async def first():
+        probes.append(observe_wakes(asyncio.get_running_loop(), monkeypatch))
         holder.append(ch.recv_async())
 
     asyncio.run(first())
     ch.send(1)
-    time.sleep(0.2)  # the wake bounces off the closed loop
+    wait_until(lambda: probes[0], message="closed-loop wake did not fire")
 
     async def second():
         assert await ch.recv_async() == 1
@@ -258,20 +269,22 @@ def test_channel_closed_loop_mid_arm(ch):
     assert holder[0].exception() is not None
 
 
-def test_channel_closed_loop_settle_with_callback(ch):
+def test_channel_closed_loop_settle_with_callback(ch, monkeypatch):
     # a stale waiter carrying a done callback: the loop-change failure's
     # settle raises inside asyncio's own callback scheduling (the loop is
     # closed) — swallowed, the waiter's exception is the user's signal
     holder = []
+    probes = []
 
     async def first():
+        probes.append(observe_wakes(asyncio.get_running_loop(), monkeypatch))
         fut = ch.recv_async()
         fut.add_done_callback(lambda f: None)
         holder.append(fut)
 
     asyncio.run(first())
     ch.send(1)
-    time.sleep(0.2)
+    wait_until(lambda: probes[0], message="closed-loop wake did not fire")
 
     async def second():
         assert await ch.recv_async() == 1
@@ -1031,19 +1044,20 @@ def test_pool_pump_error_fails_waiters():
         p.destroy()
 
 
-def test_single_cancel_at_settle_detaches_late(pool):
+def test_single_cancel_at_settle_detaches_late(pool, monkeypatch):
     # a future cancelled as its wake is queued: the pump skips the
     # resolve, the late detach no-ops, and the result stays collectible
     async def main():
+        calls = observe_wakes(asyncio.get_running_loop(), monkeypatch)
         task = pool.submit(sleep_ident, 0.2)
         fut = task.collect_async()
-        deadline = time.monotonic() + 5
-        while not pool._h._tasks_terminal([task])[0]:
-            assert time.monotonic() < deadline
-            time.sleep(0.001)  # hold the loop: the wake queues behind it
-        time.sleep(0.05)  # the wake's trampoline is queued
+        wait_until(
+            lambda: pool._h._tasks_terminal([task])[0],
+            message="task did not settle",
+        )
+        wait_until(lambda: calls, message="wake was not scheduled")
         fut.cancel()
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0)
         assert fut.cancelled()
         assert task.collect(timeout=5) == 0.2
 
@@ -1293,7 +1307,6 @@ def test_waiter_future_does_not_pin_pool():
         return weakref.ref(pool)
 
     ref = make()
-    time.sleep(0.5)  # the publish bounces off the closed loop: C disarm
     deadline = time.monotonic() + 5
     while ref() is not None:
         gc.collect()
@@ -1464,16 +1477,24 @@ def test_task_verbs_reject_foreign_pool_tasks():
 # -- pool: collections ------------------------------------------------------
 
 
-def test_collect_any_async(pool):
+def test_collect_any_async(pool, tmp_path):
+    marker = tmp_path / "release-losers"
+
     async def main():
-        # the 0.5s spacing keeps the winner deterministic on loaded runners
-        tasks = [pool.submit(sleep_ident, 0.5 * (i + 1)) for i in range(3)]
+        tasks = [pool.submit(square, 2)] + [
+            pool.submit(wait_for_file, str(marker)) for _ in range(2)
+        ]
         idx, val = await pool.collect_any_async(tasks)
-        assert idx == 0
-        assert abs(val - 0.5) < 1e-9
-        rest = [t.collect(timeout=5) for t in tasks[1:]]
-        assert rest[0] == pytest.approx(1.0)
-        assert rest[1] == pytest.approx(1.5)
+        assert (idx, val) == (0, 4)
+        wait_until(lambda: all(t.state == "running" for t in tasks[1:]))
+        for task in tasks[1:]:
+            task.cancel()
+        try:
+            for task in tasks[1:]:
+                with pytest.raises(pymizu.CancelledError):
+                    task.collect(timeout=5)
+        finally:
+            marker.write_text("")
 
     asyncio.run(main())
 
@@ -1584,13 +1605,16 @@ def test_reenroll_on_a_fresh_loop_rechecks(pool, monkeypatch):
     asyncio.run(second())
 
 
-def test_wake_to_a_closed_loop_does_not_brick(pool):
+def test_wake_to_a_closed_loop_does_not_brick(pool, monkeypatch):
     # a wake scheduled against a closed loop fails its call_soon_threadsafe
     # with no trampoline ever running: the coalesce flag must release with
     # it, or every later signal is absorbed as already-scheduled and the
     # next loop's waiters hang. The publish below fires exactly that wake;
     # second() settles only if a fresh signal still pumps.
+    probes = []
+
     async def first():
+        probes.append(observe_wakes(asyncio.get_running_loop(), monkeypatch))
         t = pool.submit(sleep_ident, 0.1)
         assert await pool.collect_all_async([t]) == [0.1]
 
@@ -1598,7 +1622,7 @@ def test_wake_to_a_closed_loop_does_not_brick(pool):
 
     t = pool.submit(sleep_ident, 0.1)
     pool._h._task_notify([t], 1)  # announced: its publish signals the
-    time.sleep(0.3)  # endpoint on the closed loop before a blocking
+    wait_until(lambda: probes[0], message="closed-loop wake did not fire")
     assert t.collect(timeout=5) == 0.1  # collect swaps the announce
 
     async def second():
@@ -1642,19 +1666,20 @@ def test_collection_enrollment_conflict_rolls_back(pool):
     asyncio.run(main())
 
 
-def test_collection_cancel_at_settle_detaches_late(pool):
+def test_collection_cancel_at_settle_detaches_late(pool, monkeypatch):
     # a collection future cancelled as its wake is queued: the pump's
     # settle skips it, the late detach no-ops, the task stays collectible
     async def main():
+        calls = observe_wakes(asyncio.get_running_loop(), monkeypatch)
         task = pool.submit(sleep_ident, 0.2)
         fut = pool.collect_all_async([task])
-        deadline = time.monotonic() + 5
-        while not pool._h._tasks_terminal([task])[0]:
-            assert time.monotonic() < deadline
-            time.sleep(0.001)
-        time.sleep(0.05)
+        wait_until(
+            lambda: pool._h._tasks_terminal([task])[0],
+            message="task did not settle",
+        )
+        wait_until(lambda: calls, message="wake was not scheduled")
         fut.cancel()
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0)
         assert fut.cancelled()
         assert task.collect(timeout=5) == 0.2
 
@@ -1707,13 +1732,7 @@ def test_map_await(pool):
         name = m.name
         assert await m == [i * i for i in range(2000)]
         assert m.capsule is None
-        # POSIX unlinks the name at close; a Win32 file mapping's name
-        # lives on while any handle (a worker's cached context) is open
-        if sys.platform != "win32":
-            with pytest.raises(
-                pymizu.ShmError, match="cannot open map region"
-            ):
-                pymizu._pymizu._map_open(name)
+        assert_map_region_unlinked(name)
 
     asyncio.run(main())
 
@@ -1813,7 +1832,7 @@ def test_map_cancel_rejects_future(pool):
     async def main():
         m = pool.map(sleep_ident, [0.5] * 4)
         fut = m.collect_async()
-        await asyncio.sleep(0.1)  # the runners are in flight
+        wait_in_flight(pool)
         m.cancel()
         with pytest.raises(pymizu.CancelledError, match="cancelled"):
             await fut
@@ -1831,6 +1850,7 @@ def test_map_cancel_rejects_future_with_queued_runners(pool):
             sleep_on, list(range(2000)), args=(set(range(2000)), 0.05)
         )
         fut = m.collect_async()
+        wait_queued(pool)
         m.cancel()
         with pytest.raises(pymizu.CancelledError, match="cancelled"):
             await fut
@@ -1938,7 +1958,7 @@ def test_pool_edge_trigger():
         wk.destroy()
 
 
-def test_pool_signal_coalesces_into_one_wake():
+def test_pool_signal_coalesces_into_one_wake(monkeypatch):
     # the submitter word's two armed transitions while a wake is queued
     # collapse to one scheduled pump: nothing is lost
     h = raw_pool()
@@ -1949,6 +1969,7 @@ def test_pool_signal_coalesces_into_one_wake():
 
         async def main():
             nonlocal th
+            calls = observe_wakes(asyncio.get_running_loop(), monkeypatch)
             t1 = pool.submit(square, 1)
             f1 = t1.collect_async()
             th = threading.Thread(target=wk.run, daemon=True)
@@ -1957,7 +1978,7 @@ def test_pool_signal_coalesces_into_one_wake():
             while t1.state in ("pending", "running"):
                 assert time.monotonic() < deadline
                 time.sleep(0.001)  # hold the loop: the wake queues
-            time.sleep(0.05)  # the wake is queued behind the busy loop
+            wait_until(lambda: calls, message="wake was not scheduled")
             pool._h._notify_rearm()  # re-arm ahead of the pump
             blocker = pool.submit(sleep_ident, 0.5)  # occupy the worker
             t2 = pool.submit(square, 2)
@@ -1966,11 +1987,13 @@ def test_pool_signal_coalesces_into_one_wake():
             while t2.state in ("pending", "running"):
                 assert time.monotonic() < deadline
                 time.sleep(0.001)
-            time.sleep(0.05)  # the second wake coalesces into the first
             assert await f1 == 1
             assert await f2 == 4
             assert wk.dump()["local"]["notify_sends"] == 2
             assert blocker.collect(timeout=5) == 0.5
+            h.destroy()  # unwatch synchronizes the listener's queue
+            wakes = [c for c in calls if c[0].__name__ == "_notify_trampoline"]
+            assert len(wakes) == 1
 
         asyncio.run(main())
     finally:

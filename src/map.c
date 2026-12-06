@@ -4,6 +4,7 @@
    caller created in-process. */
 
 #include <limits.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -108,19 +109,18 @@ static int pymap_ordinal(mizu_pymap *mh, PyObject *ord, uint32_t *out) {
    eligible (*tag the wire tag either way), 0 not. */
 static int pymap_raw_x_gate(Py_buffer *b, int convert, int *tag,
                             const cvt_row **row) {
-  int t = b->strides == NULL ? mizu_py_wire_type_of(b) : 0;
+  const cvt_row *r = b->strides == NULL && b->ndim <= 1 ?
+    mizu_py_cvt_for_buffer(b->format, b->itemsize) : NULL;
+  const int t = mizu_py_wire_type_of_row(r);
   if (t != 0 && mizu_type_elt_size(t) != 0) {
     *tag = t;
     *row = NULL;
     return 1;
   }
-  if (convert && b->strides == NULL && b->ndim <= 1) {
-    const cvt_row *r = mizu_py_cvt_for_buffer(b->format, b->itemsize);
-    if (r != NULL) {
-      *tag = r->wire;
-      *row = r;
-      return 1;
-    }
+  if (convert && r != NULL) {
+    *tag = r->wire;
+    *row = r;
+    return 1;
   }
   return 0;
 }
@@ -691,8 +691,7 @@ typedef struct {
   uint8_t *data;
   Py_ssize_t len;           /* bytes */
   uint32_t tag;
-  signed char na_state;     /* the Arrow export's cached clean verdict:
-                               0 unknown, 1 known NA-free */
+  bool na_free_known;       /* the Arrow export's cached clean verdict */
   Py_ssize_t shape[1];
   Py_ssize_t strides[1];
 } MizuMapView;
@@ -808,14 +807,14 @@ static PyObject *mapview_arrow_c_array(PyObject *obj, PyObject *args,
      collection per handle), so a re-export skips the sentinel scan — the
      full saving is INT/INT64/REAL; LGL's scan fuses with the mandatory
      bit-pack, RAW never scans */
-  const int build_valid = v->na_state != 1;
+  const int build_valid = !v->na_free_known;
   if (mizu_py_arrow_fill((int) v->tag, data, n, build_valid, loan,
                          &fmt, &values, &null_count) < 0) {
     Py_DECREF(scap);
     Py_DECREF(acap);
     return NULL;
   }
-  if (build_valid && null_count == 0) v->na_state = 1;
+  if (build_valid && null_count == 0) v->na_free_known = true;
   buffers[0] = loan->valid;   /* the built bitmap, or NULL when clean */
   buffers[1] = values;
   schema->format = fmt;

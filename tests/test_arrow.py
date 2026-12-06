@@ -13,12 +13,15 @@ import warnings
 import pytest
 from tests.helpers import (
     RawArrowStream,
+    _exporter,
     foreign_pair,
     identity,
+    kill_and_reap,
     na_int,
     na_int64,
     pair_up,
     past_floor,
+    r_view_peer,
     ret_arrow_nulls,
     ret_int64_array,
     scalar_cplx,
@@ -161,13 +164,6 @@ def r_case(ch, spec, payload):
     if isinstance(got, str):
         raise AssertionError(f"R check failed for {spec!r}: {got}")
     return got
-
-
-def _exporter(arr):
-    base = getattr(arr, "base", None)
-    while base is not None and not hasattr(base, "refcount"):
-        base = getattr(base, "base", None)
-    return base
 
 
 def _mapview(arr):
@@ -1092,11 +1088,7 @@ def test_view_export_after_producer_death():
     # itself still readable off its surviving mapping
     ch = pymizu.Channel.create(VIEW_PEER)
     view = _exporter(ch.recv(30))
-    ch._proc.kill()
-    assert ch.close() is True
-    ch._proc.wait(timeout=10)
-    pymizu.prune()  # a killed producer runs no teardown: the reaper
-    # unlinks its orphaned regions
+    kill_and_reap(ch)
     assert view.to_numpy()[3] == 3.0
     with pytest.raises(pymizu.MizuError):
         view.__arrow_c_array__()
@@ -1105,16 +1097,12 @@ def test_view_export_after_producer_death():
 def test_export_r_logical_and_na(r_mizu):
     # every Arrow export of LGL is Arrow bool with a validity bitmap (the
     # bit-pack built at export); an INT with NAs exports int32 with the
-    # validity bitmap built off the sentinels. The peer waits for
-    # the host's ack: a clean exit would otherwise race the payload
-    # regions' teardown against the host's reads
+    # validity bitmap built off the sentinels
     src = """
 mizu::mizu_send(ch, rep(c(TRUE, FALSE, NA), length.out = 100000))
 mizu::mizu_send(ch, rep(c(1L, NA), length.out = 100000))
-mizu::mizu_recv(ch, timeout = 30)
 """
-    ch = pymizu.Channel.create(src, launcher=r_mizu)
-    try:
+    with r_view_peer(src, r_mizu) as ch:
         view = _exporter(np.asarray(ch.recv(timeout=30)))
         arr = pa.array(view)
         assert arr.type == pa.bool_()
@@ -1125,34 +1113,40 @@ mizu::mizu_recv(ch, timeout = 30)
         assert arr.type == pa.int32()
         assert arr[:2].to_pylist() == [1, None]
         assert arr.null_count == 50000
-        ch.send("ack")
-    finally:
-        ch.close()
 
 
-def test_export_r_double_na_and_nan(r_mizu):
-    # the flat reserve's {0, 0} section (the common path): NA_real_
-    # exports as an Arrow null off the lazy payload scan, a genuine NaN
-    # stays a valid value. The peer waits for the host's ack against the
-    # payload regions' teardown
+def test_export_r_double_na_quiet_forms_and_nan_payload(r_mizu):
+    # both NA_real_ quiet-bit forms are nulls; a non-NA NaN keeps its
+    # payload and validity through the lazy scan
     src = """
-x <- as.numeric(seq_len(100000)) + 0   # past the zc floor: a view crosses
-x[2] <- NA_real_
-x[3] <- NaN
+na_bits <- function(quiet) {
+  b <- writeBin(NA_real_, raw(), size = 8L, endian = "little")
+  if (quiet) b[7] <- as.raw(0xf8)
+  readBin(b, double(), n = 1L, size = 8L, endian = "little")
+}
+nan_payload <- readBin(
+  as.raw(c(0x34, 0x12, 0, 0, 0, 0, 0xf8, 0x7f)),
+  double(), n = 1L, size = 8L, endian = "little"
+)
+x <- as.numeric(seq_len(100000)) + 0
+x[2] <- na_bits(FALSE)
+x[3] <- na_bits(TRUE)
+x[4] <- nan_payload
 mizu::mizu_send(ch, x)
-mizu::mizu_recv(ch, timeout = 30)
 """
-    ch = pymizu.Channel.create(src, launcher=r_mizu)
-    try:
+    with r_view_peer(src, r_mizu) as ch:
         view = _exporter(np.asarray(ch.recv(timeout=30)))
         arr = pa.array(view)
         assert arr.type == pa.float64()
-        assert arr.null_count == 1
-        assert arr[1].as_py() is None
-        assert np.isnan(arr[2].as_py())  # a valid value, not a null
-        ch.send("ack")
-    finally:
-        ch.close()
+        assert arr.null_count == 2
+        assert arr[1].as_py() is None and arr[2].as_py() is None
+        assert np.isnan(arr[3].as_py())
+        bits = np.frombuffer(arr.buffers()[1], dtype=np.uint64)
+        assert bits[1:4].tolist() == [
+            0x7FF00000000007A2,
+            0x7FF80000000007A2,
+            0x7FF8000000001234,
+        ]
 
 
 def test_export_r_double_attributed_na(r_mizu):
@@ -1163,19 +1157,14 @@ x <- matrix(as.numeric(seq_len(100000)) + 0, nrow = 100)
 x[2] <- NA_real_
 x[3] <- NaN
 mizu::mizu_send(ch, x)
-mizu::mizu_recv(ch, timeout = 30)
 """
-    ch = pymizu.Channel.create(src, launcher=r_mizu)
-    try:
+    with r_view_peer(src, r_mizu) as ch:
         view = _exporter(ch.recv(timeout=30))
         assert view is not None
         arr = pa.array(view)
         assert arr.null_count == 1
         assert arr[1].as_py() is None
         assert np.isnan(arr[2].as_py())
-        ch.send("ack")
-    finally:
-        ch.close()
 
 
 def test_export_r_frame_double_column_na(r_mizu):
@@ -1186,10 +1175,8 @@ df <- data.frame(x = as.numeric(seq_len(100000)) + 0)
 df$x[2] <- NA_real_
 df$x[3] <- NaN
 mizu::mizu_send(ch, df)
-mizu::mizu_recv(ch, timeout = 30)
 """
-    ch = pymizu.Channel.create(src, launcher=r_mizu)
-    try:
+    with r_view_peer(src, r_mizu) as ch:
         f = ch.recv(timeout=30)
         assert isinstance(f, pymizu.Frame)
         view = _exporter(f.to_dict()["x"])
@@ -1198,9 +1185,6 @@ mizu::mizu_recv(ch, timeout = 30)
         assert arr.null_count == 1
         assert arr[1].as_py() is None
         assert np.isnan(arr[2].as_py())
-        ch.send("ack")
-    finally:
-        ch.close()
 
 
 def test_export_double_known_free_no_bitmap(echo):

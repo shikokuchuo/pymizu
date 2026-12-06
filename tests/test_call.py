@@ -381,23 +381,29 @@ def test_a_wrong_shape_task_fails_naming_the_shape():
     with pymizu.Pool.create(1) as p:
         # code as an int where kind 0 wants a string (a crafted stream)
         bad = _pymizu._write_task("f", 0, (), {}, 3, 30064771075)
-        assert bad[15] == 0x04 and bad[20] == ord("f")
-        bad = bad[:15] + bytes([0x02]) + (1).to_bytes(8, "little") + bad[21:]
+        off = helpers.task_field_offsets(bad)
+        assert bad[off["code"]] == 0x04
+        assert bad[off["code_value"]] == ord("f")
+        bad = (
+            bad[: off["code"]]
+            + bytes([0x02])
+            + (1).to_bytes(8, "little")
+            + bad[off["code_value"] + 1 :]
+        )
         t = p._h.submit(bad, None)
         with pytest.raises(pymizu.TaskError) as ei:
             t.collect()
         assert "the code field is not a string" in str(ei.value)
 
 
-def test_a_foreign_private_frame_gets_the_neutral_err_stream():
+@pytest.mark.parametrize("payload", [b"Rtask", b"Binary", b"XDR", b"ASCII"])
+def test_a_foreign_private_frame_gets_the_neutral_err_stream(payload):
     with pymizu.Pool.create(1) as p:
-        # 'R' (mizu codec magic) and R_Serialize 'B' first bytes
-        t1 = p._h.submit(b"Rtask", None)
-        t2 = p._h.submit(b"Binary", None)
-        for t in (t1, t2):
-            with pytest.raises(pymizu.TaskError) as ei:
-                t.collect()
-            assert "foreign private codec" in str(ei.value)
+        # literal first bytes pin the R compact codec and native serializations
+        t = p._h.submit(payload, None)
+        with pytest.raises(pymizu.TaskError) as ei:
+            t.collect()
+        assert "foreign private codec" in str(ei.value)
 
 
 def test_non_portable_args_decline_at_submit():
@@ -560,17 +566,20 @@ def test_spec_rewrite_when_no_candidate_fits():
 def test_task_run_malformed_streams():
     # the worker's task decode refusals, each crossing as the task's error
     base = _pymizu._write_task("math.sqrt", 0, (), {"a": 1, "b": 2}, 3, 7)
+    off = helpers.task_field_offsets(base)
     cases = [
         (base[:3], "truncated interop stream"),
         (base[:4], "truncated interop stream"),
     ]
     b = bytearray(base)
-    b[29] = 0x0D  # the positional field as a dict
+    assert b[off["positional"]] == 0x0C
+    b[off["positional"]] = 0x0D
     cases.append((bytes(b), "positional field is not a list"))
     b = bytearray(base)
-    b[38] = 0x0C  # the named field as a list
+    assert b[off["named"]] == 0x0D
+    b[off["named"]] = 0x0C
     cases.append((bytes(b), "named field is not a dict"))
-    cases.append((bytes(base[:52]), None))  # ends after the first key
+    cases.append((bytes(base[: off["key_ends"][0]]), None))
     cases.append((base + b"\x00", None))  # trailing garbage
     with pymizu.Pool.create(1) as p:
         for raw, match in cases:
@@ -582,12 +591,14 @@ def test_task_run_malformed_streams():
 def test_read_task_malformed_named():
     # the same arms on the _read_task hook, plus the duplicate-key check
     base = _pymizu._write_task("math.sqrt", 0, (), {"a": 1, "b": 2}, 3, 7)
+    off = helpers.task_field_offsets(base)
     with pytest.raises(pymizu.MizuError):
-        _pymizu._read_task(bytes(base[:52]))
+        _pymizu._read_task(bytes(base[: off["key_ends"][0]]))
     with pytest.raises(pymizu.MizuError):
         _pymizu._read_task(base + b"\x00")
     b = bytearray(base)
-    b[65] = ord("a")  # two "a" keys
+    assert b[off["keys"][1]] == ord("b")
+    b[off["keys"][1]] = ord("a")
     with pytest.raises(pymizu.MizuError, match="a duplicate dict key"):
         _pymizu._read_task(bytes(b))
 
