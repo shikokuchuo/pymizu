@@ -820,7 +820,7 @@ def test_buffer_type_table_exhaustive():
                     == expected
                 ), (prefix + fmt, width)
     assert pymizu._pymizu._buffer_type_probe(None, 1) == (raw, raw, 0, 1, 1)
-    for fmt in (None, "dd", "Z", "ZZd", "<", "é"):
+    for fmt in (None, "", "=", "<", "dd", "Z", "ZZd", "é"):
         for width in range(18):
             expected = (
                 (raw, raw, 0, 1, 1)

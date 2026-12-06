@@ -109,19 +109,18 @@ static int pymap_ordinal(mizu_pymap *mh, PyObject *ord, uint32_t *out) {
    eligible (*tag the wire tag either way), 0 not. */
 static int pymap_raw_x_gate(Py_buffer *b, int convert, int *tag,
                             const cvt_row **row) {
-  int t = b->strides == NULL ? mizu_py_wire_type_of(b) : 0;
+  const cvt_row *r = b->strides == NULL && b->ndim <= 1 ?
+    mizu_py_cvt_for_buffer(b->format, b->itemsize) : NULL;
+  const int t = mizu_py_wire_type_of_row(r);
   if (t != 0 && mizu_type_elt_size(t) != 0) {
     *tag = t;
     *row = NULL;
     return 1;
   }
-  if (convert && b->strides == NULL && b->ndim <= 1) {
-    const cvt_row *r = mizu_py_cvt_for_buffer(b->format, b->itemsize);
-    if (r != NULL) {
-      *tag = r->wire;
-      *row = r;
-      return 1;
-    }
+  if (convert && r != NULL) {
+    *tag = r->wire;
+    *row = r;
+    return 1;
   }
   return 0;
 }

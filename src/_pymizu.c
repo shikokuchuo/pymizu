@@ -520,8 +520,7 @@ int mizu_py_stage_bytes(const uint8_t *src, size_t n, mizu_slot_hdr *hdr,
 static const cvt_row *cvt_for_buffer(const char *f, Py_ssize_t itemsize);
 
 static int wire_type_of_fmt(const char *f, Py_ssize_t itemsize) {
-  const cvt_row *row = cvt_for_buffer(f, itemsize);
-  return row != NULL && row->cvt == CVT_COPY ? row->wire : 0;
+  return mizu_py_wire_type_of_row(cvt_for_buffer(f, itemsize));
 }
 
 /* The O(1) raw-tier gate (the mirror of R's attribute-free/non-ALTREP gate):
@@ -741,6 +740,7 @@ static const cvt_row CVT_ROW_C128 = { MIZU_TYPE_CPLX, CVT_COPY, 16, 16 };
 static const cvt_row *cvt_for_buffer(const char *f, Py_ssize_t itemsize) {
   if (f == NULL) return itemsize == 1 ? &CVT_ROW_U8 : NULL;
   if (f[0] == '=' || f[0] == '<') f++;
+  if (f[0] == '\0') return NULL;
   if (f[1] == '\0') {
     switch (f[0]) {
     case 'B': return itemsize == 1 ? &CVT_ROW_U8 : NULL;
@@ -784,7 +784,7 @@ static PyObject *pymizu_buffer_type_probe(PyObject *Py_UNUSED(module),
   if (!PyArg_ParseTuple(args, "zn:_buffer_type_probe", &f, &itemsize))
     return NULL;
   const cvt_row *row = cvt_for_buffer(f, itemsize);
-  return Py_BuildValue("(iiiii)", wire_type_of_fmt(f, itemsize),
+  return Py_BuildValue("(iiiii)", mizu_py_wire_type_of_row(row),
                        row != NULL ? row->wire : 0,
                        row != NULL ? row->cvt : -1,
                        row != NULL ? row->w_in : 0,
@@ -840,23 +840,6 @@ static mizu_py_stage_rc stage_convert(const uint8_t *src, size_t nelts,
   cvt_warn warn = { 0, 0, 0 };
   mizu_cvt_convert(dst, src, valid, off, nelts, row, &warn);
   return mizu_py_cvt_warn(&warn, peer_lang) ? PY_STAGE_RAISED : PY_STAGE_OK;
-}
-
-/* The buffer-protocol front-end: key the table by the (char, itemsize)
-   pair. 0 staged, 1 error, -1 not convertible (fall to pickle). The
-   foreign-reader gate is the caller's. */
-static mizu_py_stage_rc stage_convert_buffer(const Py_buffer *v,
-                                             mizu_slot_hdr *hdr,
-                                             uint8_t *payload,
-                                             uint32_t inline_max,
-                                             mizu_handle *h,
-                                             uint32_t peer_lang) {
-  if (v->ndim > 1) return PY_STAGE_DECLINE;
-  const cvt_row *row = cvt_for_buffer(v->format, v->itemsize);
-  if (row == NULL) return PY_STAGE_DECLINE;
-  return stage_convert((const uint8_t *) v->buf,
-                       (size_t) v->len / row->w_in, row, NULL, 0,
-                       hdr, payload, inline_max, h, peer_lang);
 }
 
 // Fast-path codec --------------------------------------------------------------
@@ -2475,7 +2458,9 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
            foreign handle — bare bytes cannot carry the labels (honest
            loss is the same-language doctrine, never the foreign one) */
         if (rc < 0 && !(foreign && labeled)) {
-          int type = wire_type_of(&v);
+          const cvt_row *row = v.ndim <= 1 ?
+            cvt_for_buffer(v.format, v.itemsize) : NULL;
+          const int type = mizu_py_wire_type_of_row(row);
           /* a temporal numpy scalar exports its bytes as uint8: the byte
              view is not the value — leave the buffer tiers entirely so
              the 'I' writer (foreign) or pickle (same-language) sees it */
@@ -2486,11 +2471,12 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
               rc = stage_np0(obj, &v, type, hdr, payload, inline_max, h);
             else
               rc = stage_raw(&v, type, hdr, payload, inline_max, h);
-          } else if (type == 0 && foreign) {
+          } else if (type == 0 && foreign && row != NULL) {
             /* the conversion pass is foreign-only: same-language
                handles keep identity dtypes and pickle the rest */
-            rc = stage_convert_buffer(&v, hdr, payload, inline_max, h,
-                                      peer_lang);
+            rc = stage_convert((const uint8_t *) v.buf,
+                               (size_t) v.len / row->w_in, row, NULL, 0,
+                               hdr, payload, inline_max, h, peer_lang);
           }
         }
       }
@@ -9625,14 +9611,9 @@ claims its submitter slot here, exactly as a first nested submit does.");
 static PyObject *Pool_map_caps(MizuPool *self, PyObject *Py_UNUSED(args)) {
   mizu_pool *p = pool_get(self);
   if (p == NULL) return NULL;
-  uint32_t free_rs, inj_cap, inline_entry;
-  if (mizu_pool_map_caps(p, &free_rs, &inj_cap, &inline_entry) != 0)
+  uint32_t live, free_rs, inj_cap, inline_entry;
+  if (mizu_pool_map_caps(p, &free_rs, &inj_cap, &inline_entry, &live) != 0)
     return pool_raise(p);
-  mizu_pool_info st = { .size = sizeof(mizu_pool_info) };
-  if (mizu_pool_info_get(p, &st) != MIZU_OK) return pool_raise(p);
-  uint32_t live = 0;
-  for (uint32_t i = 0; i < st.max_workers; i++)
-    live += st.worker_state[i] == MIZU_WK_LIVE;
   return Py_BuildValue("(IIII)", live, free_rs, inj_cap, inline_entry);
 }
 

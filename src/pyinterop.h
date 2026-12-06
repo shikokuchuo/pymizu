@@ -252,6 +252,10 @@ uint8_t *mizu_py_stage_reserve(size_t n, mizu_slot_hdr *hdr,
 PyObject *mizu_py_numpy_module(void);
 PyObject *mizu_py_numpy_empty(void);    /* cached np.empty, a new reference */
 int mizu_py_buffer_subclass_reject(PyObject *obj);
+static inline int mizu_py_wire_type_of_row(const cvt_row *row) {
+  return row != NULL && row->cvt == CVT_COPY ? row->wire : 0;
+}
+
 enum mizu_py_np_kind {
   NP_NONE = 0,
   NP_ARRAY = 1,

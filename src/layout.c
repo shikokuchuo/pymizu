@@ -309,7 +309,8 @@ static int leaf_classify(PyObject *obj, pymizu_leaf *lf) {
     return 0;
   }
   const int nd = lf->v.ndim;
-  const int type = mizu_py_wire_type_of_fmt(lf->v.format, lf->v.itemsize);
+  const cvt_row *row = mizu_py_cvt_for_buffer(lf->v.format, lf->v.itemsize);
+  const int type = mizu_py_wire_type_of_row(row);
   if (lf->v.suboffsets != NULL || nd < 1 || nd > PYMIZU_LEAF_ND_MAX ||
       type == 0 || lf->v.len < 0)
     goto fail;
@@ -349,7 +350,7 @@ static int leaf_classify(PyObject *obj, pymizu_leaf *lf) {
     expect *= lf->shape[i];
   }
   lf->type = type;
-  lf->row = mizu_py_cvt_for_buffer(lf->v.format, lf->v.itemsize);
+  lf->row = row;
   lf->nd = nd;
   lf->total = total;
   lf->f_contig = f_contig;
