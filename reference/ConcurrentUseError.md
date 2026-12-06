@@ -4,7 +4,7 @@ A verb ran concurrently with another verb in the same handle role: each handle r
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L132-L134)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L239-L241)
 
 ``` python
 ConcurrentUseError()
