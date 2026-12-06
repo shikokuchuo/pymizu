@@ -572,7 +572,7 @@ def test_read_task_malformed_named():
 
 def test_runner_run_malformed_streams():
     # the kind-2 decode refusals: name, generation, seed, trailing bytes
-    base = _pymizu._write_runner("/mizu_xyz", 5, None, 3, 7)
+    base = _pymizu._write_runner("/mizu_xyz", 0, 5, None, 3, 7)
     cases = [(base[:5], "truncated interop stream")]
     b = bytearray(base)
     b[15] = 0x02  # the name as an int
@@ -596,13 +596,15 @@ def test_runner_frame_stage_gates():
     h = _pymizu._pool_new(1, 8, 64, 64, 64, 512)
     try:
         with pytest.raises(UnicodeEncodeError):
-            h.submit(_pymizu._runner_frame("\ud800", 0, None), None)
-        with pytest.raises(OverflowError, match="int64 range"):
-            h.submit(_pymizu._runner_frame("n", 2**63, None), None)
+            h.submit(_pymizu._runner_frame("\ud800", 0, 0, None), None)
+        with pytest.raises(OverflowError, match="uint32 range"):
+            _pymizu._runner_frame("n", 2**32, 0, None)
+        with pytest.raises(OverflowError):
+            _pymizu._runner_frame("n", 0, -1, None)
         with pytest.raises(pymizu.MizuError, match="malformed map runner"):
-            h.submit(_pymizu._runner_frame("n", 0, ("a", "b")), None)
+            h.submit(_pymizu._runner_frame("n", 0, 0, ("a", "b")), None)
         with pytest.raises(pymizu.MizuError, match="no worker has joined"):
-            h.submit(_pymizu._runner_frame("n", 0, None), None)
+            h.submit(_pymizu._runner_frame("n", 0, 0, None), None)
     finally:
         h.destroy()
 

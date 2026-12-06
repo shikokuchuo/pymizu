@@ -608,7 +608,7 @@ static int mizh_leaf_body_write(uint8_t *dst, size_t cap, pymizu_leaf *lf) {
     lf->nat = 0;
     for (uint64_t i = 0; i < lf->total; i++) {
       if (lf->counts[i] == INT64_MIN) {
-        const uint64_t bits = PYMIZU_NA_REAL_BITS;
+        const uint64_t bits = MIZU_NA_REAL_R_BITS;
         memcpy(dst + 8 * i, &bits, 8);
         lf->nat++;
       } else {
@@ -864,7 +864,7 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
     uint32_t need = 0;
     if (mizu_py_view_ref_probe(elt, &shm, &view, &need)) {
       Py_DECREF(view);
-      if (shm->name_len < 1 || shm->name_len > 255) return 0;
+      if (shm->name_len < 1 || shm->name_len > MIZU_REF_ID_MAX) return 0;
       *size = (uint64_t) shm->name_len;
       *caps |= MIZU_CAP_MIZL_REF | need;
       *remote = 1;
@@ -1113,7 +1113,7 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
                         "resolves its region");
         return 1;
       }
-      if (shm->name_len <= 0 || shm->name_len > 255 ||
+      if (shm->name_len <= 0 || shm->name_len > MIZU_REF_ID_MAX ||
           !layout_span(cap, off, (size_t) shm->name_len)) {
         Py_DECREF(view);
         return layout_fail();
@@ -1121,7 +1121,7 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
       memcpy(dst, shm->name, (size_t) shm->name_len);
       atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(shm)),
                                MIZU_ZC_FLAG_REFHELD, memory_order_acq_rel);
-      ent->sexptype = PYMIZU_MIZL_TAG_REF;
+      ent->sexptype = MIZU_MIZL_TAG_REMOTE;
       ent->attrs_size = (int32_t) rattrs;
       ent->length = rlength;
       ent->data_size = (int64_t) shm->name_len;
@@ -1186,7 +1186,7 @@ static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
       int8_t claim;
       ent.data_offset = (int64_t) cur;
       if (tree_elt_write(base, cap, &ent, v, &claim) != 0) goto fail;
-      wrote_remote |= ent.sexptype == PYMIZU_MIZL_TAG_REF;
+      wrote_remote |= ent.sexptype == MIZU_MIZL_TAG_REMOTE;
       if (claim != 0) {
         if (claims == NULL &&
             (claims = calloc((size_t) n, 1)) == NULL) {
@@ -1208,7 +1208,7 @@ static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
       int8_t claim;
       ent.data_offset = (int64_t) cur;
       if (tree_elt_write(base, cap, &ent, elt, &claim) != 0) goto fail;
-      wrote_remote |= ent.sexptype == PYMIZU_MIZL_TAG_REF;
+      wrote_remote |= ent.sexptype == MIZU_MIZL_TAG_REMOTE;
       if (claim != 0) {
         if (claims == NULL &&
             (claims = calloc((size_t) n, 1)) == NULL) {

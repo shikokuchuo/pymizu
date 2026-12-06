@@ -627,10 +627,14 @@ Install custom Arrow root metadata only after `mizu_arrow_validate()`.
     (`_pymizu._map_desc_write` / `_map_desc_read`: `list[task, x|nil]`,
     the spec a nested kind 0/1 task tag); runners submit as kind-2
     task streams off the submit-private `_RunnerFrame`
-    (`pymizu_ix_stage_runner`: region name, ordinal<<32|generation in
-    one i64, seed nil or the `(seed, offset)` i64 pair). The exec hook
-    dispatches kind 2 (`pymizu_ix_runner_run` → `_map._runner_ix`),
-    so the runner is always same-language as the worker; `_map_ctx`
+    `(name, ordinal, generation, seed)`: both numeric fields validate as
+    uint32 in C, `pymizu_ix_stage_runner` packs them only in C with
+    `mizu_ix_runner_gen_pack()`, and the seed is nil or the
+    `(seed, offset)` i64 pair. The exec hook dispatches kind 2, unpacks
+    with `mizu_ix_runner_gen_unpack()` and calls
+    `_map._runner_ix(name, ordinal, generation, seed)` — production
+    Python never packs or unpacks the word — so the runner is always
+    same-language as the worker; `_map_ctx`
     picks the descriptor reader on the first byte, with source-kind
     specs becoming per-element closures (`_source_fn`, the ast split
     hoisted per runner, the element bound as `x`). A spec map takes

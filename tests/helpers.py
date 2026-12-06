@@ -331,7 +331,7 @@ def nested_stale_runner(marker):
     _map._pymizu._map_open = counted_open
     try:
         # The one-shot map is generation 0; generation 1 claims no morsel.
-        out = _map._runner_ix(name, 1, None)
+        out = _map._runner_ix(name, 0, 1, None)
     finally:
         _map._pymizu._map_open = map_open
     assert out == _map._pymizu._map_result([], [])

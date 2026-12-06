@@ -58,9 +58,6 @@ except ImportError:  # pragma: no cover - environment-dependent
 # The region header's x_kind values (src/map.c).
 _X_RAWBUF = 1
 
-# The runner stream's gen_field packing: (ordinal << 32) | generation.
-_GEN_SHIFT = 32
-
 # The wire tags of the raw-x gate (mizu.h's MIZU_TYPE_*), and their numpy /
 # memoryview spellings. Complex needs numpy (a memoryview cannot cast to
 # it); the gate falls back to the descriptor path when numpy is absent.
@@ -280,19 +277,19 @@ def _source_fn(code: str, positional: list, named: dict) -> _Callable:
 
 
 def _runner_ix(
-    region_name: str, gen_field: int, seed_pair: tuple[int, int] | None
+    region_name: str,
+    ordinal: int,
+    generation: int,
+    seed_pair: tuple[int, int] | None,
 ) -> tuple:
     """Worker-side kind-2 runner entry (the cross-language map): the exec
-    hook hands the decoded runner stream's fields here — the ordinal and
-    generation packed in one i64 (the ordinal the high 32 bits), the
-    (seed, offset) pair when seeded. The runner is always same-language
-    as the worker: unpack and run the native loop, rebuilding this
-    language's own seed spec from the neutral pair (an int seed's bytes
-    are its ascii form, exactly as `_seed_spec` builds them)."""
-    k = gen_field >> _GEN_SHIFT
-    gen = gen_field % (1 << _GEN_SHIFT)
+    hook hands the decoded runner stream's fields here — separate ordinal
+    and generation, the (seed, offset) pair when seeded. The runner is
+    always same-language as the worker: run the native loop, rebuilding
+    this language's own seed spec from the neutral pair (an int seed's
+    bytes are its ascii form, exactly as `_seed_spec` builds them)."""
     ctx = _map_ctx(region_name, private_single=True)
-    if k >= ctx.claim_n:
+    if ordinal >= ctx.claim_n:
         raise pymizu.MizuError(
             "pymizu: malformed runner stream: the runner ordinal is out "
             "of range"
@@ -302,7 +299,7 @@ def _runner_ix(
         if seed_pair is None
         else (str(seed_pair[0]).encode("ascii"), seed_pair[1])
     )
-    return _runner(region_name, k, gen, seed_spec, ctx)
+    return _runner(region_name, ordinal, generation, seed_spec, ctx)
 
 
 def _view_accessor(x: _Any) -> _Callable[[int], _Any]:
@@ -1386,13 +1383,13 @@ def _submit_runners(
     payload carries the run's generation: a stale straggler from a prior
     run of a prepared map fails its first-call CAS against the re-armed
     CLAIM word. A spec map's runner is the kind-2 task stream — region
-    name, ordinal and generation packed in one i64, the (seed, offset)
-    pair — framed off a `_RunnerFrame`."""
+    name, ordinal, generation and the (seed, offset) pair — framed off a
+    `_RunnerFrame`."""
     for k in range(r):
         if expired():
             return True
         payload = (
-            _pymizu._runner_frame(name, (k << _GEN_SHIFT) + gen, seed_spec)
+            _pymizu._runner_frame(name, k, gen, seed_spec)
             if spec
             else (_runner, (name, k, gen, seed_spec), {})
         )

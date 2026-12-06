@@ -199,7 +199,7 @@ def test_runner_underwrite_is_unpublished_and_next_submit_succeeds():
     worker = None
     try:
         worker = _pymizu._pool_worker_join(h.token, 0)
-        runner = _pymizu._runner_frame("not-a-region", 1, None)
+        runner = _pymizu._runner_frame("not-a-region", 0, 1, None)
         before = _pymizu._test_fail_hits("short-rewrite")
         _pymizu._test_fail("short-rewrite")
         with pytest.raises(pymizu.MizuError, match="runner write mismatch"):

@@ -487,7 +487,7 @@ def test_submit_runner_ring_full_raises():
     p = pymizu.Pool.create(1, injection_cap=2)
     try:
         blocker = p.submit(time.sleep, 2)
-        runner = _pymizu._runner_frame("/mizu_x", 0, None)
+        runner = _pymizu._runner_frame("/mizu_x", 0, 0, None)
         with pytest.raises(pymizu.SubmitTimeoutError):
             for _ in range(8):
                 p._h._submit_runner(runner, timeout=0)
@@ -1433,13 +1433,19 @@ def test_pool_new_geometry_validation():
         ((1, 0, *ok[2:]), "max_submitters"),
         ((1, 65, *ok[2:]), "max_submitters"),
         ((*ok[:2], 3, *ok[3:]), "injection_cap"),
+        ((*ok[:2], 2**24 + 1, *ok[3:]), "injection_cap"),
         ((*ok[:3], 3, *ok[4:]), "per_worker_cap"),
+        ((*ok[:3], 2**24 + 1, *ok[4:]), "per_worker_cap"),
         ((*ok[:4], 4, ok[5]), "result_slots"),
+        ((*ok[:4], 2**24 + 1, ok[5]), "result_slots"),
+        ((*ok[:5], 64), "slot_size"),
         ((*ok[:5], 100), "slot_size"),
     ]
     for args, msg in cases:
         with pytest.raises(ValueError, match=msg):
             _pymizu._pool_new(*args)
+    valid = _pymizu._pool_new(1, 64, 2, 2, 64, 128)
+    valid.destroy()
     with pytest.raises(ValueError, match="malformed join token"):
         _pymizu._pool_attach("not-a-token")
     with pytest.raises(ValueError, match="malformed join token"):
