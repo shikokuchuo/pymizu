@@ -1551,6 +1551,7 @@ class Pool:
 
 
 _worker_local = _threading.local()
+_worker_thread_ident: int | None = None
 
 # The process-wide default pool registry: one (pool, pid-at-set) tuple, so
 # a reader never sees a torn pair across threads. The registry anchors the

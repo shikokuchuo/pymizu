@@ -1303,6 +1303,17 @@ def test_mapview_export_roundtrip(pool):
     assert arr.to_pylist() == (np.arange(100) * 2.0).tolist()
 
 
+def test_mapview_export_after_map_close(pool):
+    handle = pool.map(
+        scalar_double, list(range(100)), template=np.empty(1), collect="view"
+    )
+    capsule = handle.capsule
+    out = handle.collect()
+    pymizu._pymizu._map_close(capsule)
+    arr = pa.array(_mapview(out))
+    assert arr.to_pylist() == (np.arange(100) * 2.0).tolist()
+
+
 def test_mapview_export_types(pool):
     for dtype, atype in (
         (np.int32, pa.int32()),

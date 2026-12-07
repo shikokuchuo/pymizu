@@ -2404,3 +2404,39 @@ baseline; it was reverted, restoring the originally validated candidate
 byte-for-byte. Focused factory, writer, real in-process runner and typed-result
 checks are neutral to faster and agree with that decision. Phase 3's release
 performance gate is clear for the retained candidate.
+
+## 2026-12-07 — Phase 6 ownership and validation guards (b1f65d0 + working tree)
+
+A/B isolation, log only: `b1f65d0` against the final Phase 6 working tree.
+Python 3.14.8, Apple clang 21 with the project's release `-O3 -flto`, M4 Pro;
+fresh non-editable release installs with identical flags and no debug, test
+hooks or sanitizers. Thirty alternating AB/BA pairs per row, three driver
+warmups per arm. No best-known update.
+
+Each map uses one worker and 2000 elements, with one warmup map followed by
+the mean of five maps per invocation. The rows cover a raw NumPy x section,
+seeded batches and a float64 template collected as a view. Each task row
+contains 500 individually submitted and collected `pymizu.call` specs with
+positional and keyword arguments: a source task and `builtins.sorted` with
+`reverse=True`. Every task result is checked.
+
+All spreads are IQR followed by MAD.
+
+| row | baseline median (IQR; MAD) | candidate median (IQR; MAD) | paired difference median (IQR; MAD) | paired ratio median (IQR; MAD) | slower pairs |
+|---|---:|---:|---:|---:|---:|
+| `raw-x` (ms/map) | 0.261938 (0.0650729; 0.0270417) | 0.261721 (0.0608936; 0.0245250) | -0.0012709 (0.0522042; 0.0266499) | 0.994911 (0.196495; 0.100463) | 15/30 |
+| `seed` (ms/map) | 11.9913 (0.927454; 0.342208) | 12.0457 (1.76759; 0.408517) | +0.0841376 (0.595925; 0.292829) | 1.00718 (0.0476476; 0.0245685) | 18/30 |
+| `view` (ms/map) | 0.190904 (0.0769625; 0.0178751) | 0.196388 (0.0374352; 0.0189791) | +0.0052708 (0.0213709; 0.0113001) | 1.03014 (0.109067; 0.0573062) | 18/30 |
+| `spec-source` (us/task) | 13.3943 (1.74279; 0.394541) | 13.5711 (1.06381; 0.566875) | +0.0212080 (0.786229; 0.558376) | 1.00139 (0.0586171; 0.0380495) | 16/30 |
+| `spec-name` (us/task) | 1.62600 (0.345019; 0.252583) | 1.63425 (0.471750; 0.253791) | -0.0042500 (0.636561; 0.316499) | 0.997270 (0.403106; 0.204346) | 15/30 |
+
+No repeatable slowdown remains. The view row's 3.0% median paired ratio sits
+inside its 0.109 paired-ratio IQR with 18/30 slower pairs; every other paired
+difference likewise sits inside its spread with a balanced direction count.
+No correctness or safety cost needs an explicit performance exception.
+
+Status: 1335 release passes with 65 expected skips, including all
+Python-driven cross-language files; 1398 debug/hook passes with two skips;
+1218 Linux ASan/UBSan debug/hook passes with 182 expected environment skips.
+Ruff, format, pyrefly, optimized-interpreter, release-symbol and vendor gates
+are green.

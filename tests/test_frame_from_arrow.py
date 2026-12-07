@@ -6,6 +6,7 @@ decline surface (unsupported types name their column; malformed producer
 geometry is never silently trusted)."""
 
 import gc
+import operator
 import os
 import pickle
 import struct
@@ -1181,6 +1182,33 @@ def test_frame_export_after_producer_death():
 def test_frame_repr():
     f = pymizu.Frame.from_arrow(pa.table({"i": pa.array([1, 2, 3])}))
     assert repr(f) == "pymizu.Frame(3 rows x 1 cols)"
+
+
+def test_frame_rejects_mutation_without_invalidating_caches():
+    f = pymizu.Frame.from_arrow(pa.table({"i": pa.array([1, 2, 3])}))
+    attrs = f._r_attrs
+    debug = _pymizu._frame_debug(f)
+
+    name = "extra"
+    with pytest.raises(AttributeError):
+        setattr(f, name, 1)
+    with pytest.raises(AttributeError):
+        delattr(f, name)
+    with pytest.raises(TypeError):
+        operator.setitem(f, 0, 4)
+    with pytest.raises(TypeError):
+        operator.delitem(f, 0)
+    for name in ("names", "row_names", "_r_attrs"):
+        with pytest.raises(AttributeError):
+            setattr(f, name, None)
+        with pytest.raises(AttributeError):
+            delattr(f, name)
+
+    assert f.names == ("i",)
+    assert f.row_names is None
+    assert f._r_attrs is attrs
+    assert f.to_dict()["i"].tolist() == [1, 2, 3]
+    assert _pymizu._frame_debug(f) == debug
 
 
 def test_frame_export_stream_schema_served_once():

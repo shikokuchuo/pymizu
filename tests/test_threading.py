@@ -8,6 +8,7 @@ slots, duplicated or dropped channel messages.
 
 import asyncio
 import os
+import random
 import threading
 import time
 
@@ -28,6 +29,38 @@ from pymizu import _pymizu
 
 PAYLOAD = b"x" * (1 << 20)  # 1 MB: a staging window wide enough for overlap
 TASK_S = 2.0
+
+
+def test_seeded_batch_asserts_worker_thread(monkeypatch):
+    from pymizu import _map
+
+    monkeypatch.setattr(pymizu, "_worker_thread_ident", threading.get_ident())
+    get = [0].__getitem__
+    if not __debug__:
+        assert _map._run_batch(lambda i: i, (), {}, get, 0, 1, (b"s", 0)) == [
+            0
+        ]
+        return
+    state = random.getstate()
+    caught = []
+
+    def off_worker():
+        try:
+            _map._run_batch(lambda i: i, (), {}, get, 0, 1, (b"s", 0))
+        except AssertionError as e:
+            caught.append(e)
+
+    th = threading.Thread(target=off_worker)
+    th.start()
+    th.join(timeout=5)
+    assert not th.is_alive()
+    assert len(caught) == 1
+    assert _map._elt_key is None and _map._rng_key is None
+    assert random.getstate() == state
+
+    assert _map._run_batch(lambda i: i, (), {}, get, 0, 1, (b"s", 0)) == [0]
+    assert _map._elt_key is None and _map._rng_key is None
+    assert random.getstate() == state
 
 
 def test_channel_concurrent_verbs_raise():

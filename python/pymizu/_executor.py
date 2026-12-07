@@ -48,10 +48,13 @@ def _result_or_cancel(fut, timeout=None):
 
 def _chain_from_iterable_of_lists(iterable):
     # unlike chain.from_iterable, do not retain each yielded result
-    for element in iterable:
-        element.reverse()
-        while element:
-            yield element.pop()
+    try:
+        for element in iterable:
+            element.reverse()
+            while element:
+                yield element.pop()
+    finally:
+        iterable.close()
 
 
 class _TaskFuture(_Future):

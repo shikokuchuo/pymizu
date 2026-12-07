@@ -1,5 +1,6 @@
 import os
 import pickle
+import sys
 import threading
 import warnings
 
@@ -588,6 +589,22 @@ def test_task_run_malformed_streams():
                 t.collect(timeout=15)
 
 
+def test_task_run_validates_before_named_resolution():
+    raw = (
+        _pymizu._write_task(
+            "pymizu_missing_validation_module.fn", 0, (), {}, 3, 7
+        )
+        + b"\x00"
+    )
+    with pymizu.Pool.create(1) as p:
+        t = p._h.submit(raw, None)
+        with pytest.raises(
+            pymizu.TaskError, match="bytes past the one value"
+        ) as ei:
+            t.collect(timeout=15)
+    assert "ModuleNotFoundError" not in str(ei.value)
+
+
 def test_read_task_malformed_named():
     # the same arms on the _read_task hook, plus the duplicate-key check
     base = _pymizu._write_task("math.sqrt", 0, (), {"a": 1, "b": 2}, 3, 7)
@@ -642,6 +659,22 @@ def test_runner_frame_stage_gates():
         h.destroy()
 
 
+@pytest.mark.parametrize(
+    "seed", [(5,), (5, 7.0), (1, 2, 3), (True, 2), (1, True)]
+)
+def test_runner_seed_shape_parity(seed):
+    with pytest.raises(pymizu.MizuError, match="malformed map runner frame"):
+        _pymizu._write_runner("/mizu_abc", 0, 0, seed, 2, 0)
+    h = helpers.raw_pool()
+    try:
+        with pytest.raises(
+            pymizu.MizuError, match="malformed map runner frame"
+        ):
+            h.submit(_pymizu._runner_frame("n", 0, 0, seed), None)
+    finally:
+        h.destroy()
+
+
 def test_spec_strided_array_arg_crosses():
     # a non-contiguous argument: the plan's candidate probe clears the
     # buffer refusal, and the value walk gathers it strided like any
@@ -671,6 +704,43 @@ def test_spec_view_arg_pinned_on_the_zc_path():
             )
             assert out[1] == 2.0
     finally:
+        h1.destroy()
+        p1.destroy()
+
+
+def test_spec_ref_pin_releases_at_the_entry_release():
+    np = pytest.importorskip("numpy")
+    from tests.helpers import foreign_pair
+
+    h1, p1 = foreign_pair()
+    h = helpers.raw_pool()
+    loop = None
+    try:
+        p1.send(np.arange(200_000, dtype=np.float64))
+        v = h1.recv(10)
+        wk = _pymizu._pool_worker_join(h.token, 0)
+        pool = pymizu.Pool._wrap(h)
+        spec = pymizu.call("numpy.size", v)
+        before = sys.getrefcount(spec)
+        t = pool.submit(spec, timeout=0)
+        assert sys.getrefcount(spec) == before + 1
+        loop = threading.Thread(
+            target=lambda: (wk.run(), wk.leave()), daemon=True
+        )
+        loop.start()
+        assert t.collect(timeout=10) == 200_000
+        assert sys.getrefcount(spec) == before + 1
+        assert pool.submit(helpers.square, 2).collect(timeout=10) == 4
+        assert sys.getrefcount(spec) == before
+        pool.stop()
+        loop.join(timeout=10)
+        assert not loop.is_alive()
+        wk.destroy()
+    finally:
+        if loop is not None and loop.is_alive():
+            h.stop()
+            loop.join(timeout=10)
+        h.destroy()
         h1.destroy()
         p1.destroy()
 
