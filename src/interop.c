@@ -471,8 +471,8 @@ int mizu_py_strlist_probe(PyObject *obj, int64_t *str_bytes) {
 static void ixe_strlist(ixw *w, PyObject *obj) {
   const Py_ssize_t n = PyList_GET_SIZE(obj);
   if (n == 1) {
-    /* the probe's any_str rule: the single element is always a string */
     PyObject *elt = PyList_GET_ITEM(obj, 0);
+    PYMIZU_ASSERT(PyUnicode_CheckExact(elt));
     Py_ssize_t len;
     const char *s = PyUnicode_AsUTF8AndSize(elt, &len);
     if (s == NULL) {
@@ -3199,7 +3199,7 @@ fail:
 static void tree_valid(fcol *c, const uint8_t *base, const int64_t valid[2]) {
   if (valid[0] > 0) {
     fcol_set_valid(c, (uint8_t *) (base + valid[0]), valid[1]);
-  } else if (valid[1] == -1) {
+  } else if (mizu_valid_kind(valid) == MIZU_VALIDITY_NA_FREE) {
     c->known_free = 1;
   }
 }
@@ -3355,7 +3355,7 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
       ref.length = n;
       ref.valid[0] = valid[0];
       ref.valid[1] = valid[1];
-      na_free = valid[0] == 0 && valid[1] == -1;
+      na_free = mizu_valid_kind(valid) == MIZU_VALIDITY_NA_FREE;
     } else if (magic == MIZU_MAGIC_STR) {
       int64_t n, block, attrs;
       if (mizu_mizs_check(rbase, rsize, &n, &block, &attrs) != 0)
@@ -3386,12 +3386,12 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
                       &ref) != 0)
       goto corrupt_release;
     const int32_t rtag = ref.sexptype & ~(int32_t) MIZU_MIZL_S4;
-    na_free = ref.valid[0] == 0 && ref.valid[1] == -1 &&
+    na_free = mizu_valid_kind(ref.valid) == MIZU_VALIDITY_NA_FREE &&
       (mizu_type_elt_size(rtag) != 0 || rtag == MIZU_MIZL_TAG_REMOTE);
   }
 
   if (ref.length != e->length || ref.attrs_size != e->attrs_size ||
-      (e->valid[0] == 0 && e->valid[1] == -1 && !na_free)) {
+      (mizu_valid_kind(e->valid) == MIZU_VALIDITY_NA_FREE && !na_free)) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region (a remote "
                     "leaf's claims do not match the referenced region)");
     goto release;
@@ -3844,7 +3844,7 @@ static PyObject *tree_element(PyObject *owner, PyObject *loan,
     id[e.data_size] = '\0';
     return mizu_py_view_resolve_checked_depth(
       id, (size_t) e.data_size, NULL, e.length, (int64_t) e.attrs_size,
-      e.valid[0] == 0 && e.valid[1] == -1, depth + 1);
+      mizu_valid_kind(e.valid) == MIZU_VALIDITY_NA_FREE, depth + 1);
   }
   const size_t elt = mizu_type_elt_size(tag);
   if (elt == 0) {
@@ -7013,10 +7013,7 @@ mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
       rc = PY_STAGE_OK;
       goto out;
     }
-    /* candidates recorded, none fitting (or the zc write abandoned): the
-       record walk counted the by-value stream — always past inline here
-       (a recorded candidate is itself at or past the zc gate), so the
-       rewrite rides the reservation, which stamps hdr */
+    PYMIZU_ASSERT(total > (size_t) inline_max);
     uint8_t *dst = mizu_py_stage_reserve(total, hdr, payload, inline_max, h);
     if (dst == NULL) goto out;
     ixw w2;
@@ -7946,7 +7943,7 @@ PyObject *pymizu_ix_runner_run(const uint8_t *src, size_t n,
   if (mizu_ixt_open(&cur, src, n, &it, MIZU_IX_TASK_RUNNER) != MIZU_OK)
     return ixt_stop_tls();
   *ident_out = it.u64[0];
-  /* kind 2 by construction: the exec dispatch keys the same kind byte */
+  PYMIZU_ASSERT(it.task_kind == MIZU_IX_TASK_RUNNER);
   if (ixt_next(&cur, &name) < 0) return NULL;
   if (name.kind != MIZU_IX_STR1 || name.na) {
     PyErr_SetString(MizuError, "pymizu: malformed runner stream: the "

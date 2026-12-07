@@ -6,7 +6,7 @@ shareable — builtin scalars and plain containers, or buffer-protocol
 objects — so the numpy rows report unsupported) — matched
 scenario-for-scenario on one machine: the Python mirror of mizu's
 dev/bench/mizu-mirai.R. Prints each number as it lands and a summary
-table at the end; asserts nothing.
+table at the end; asserts nothing about timings.
 
   1. sequential round-trip  const task, 1 worker: submit + collect loop
   2. pipelined throughput   const task, 1 worker: fire n, collect n
@@ -113,6 +113,11 @@ def pipeline(fire, reap, n):
         reap(t)
 
 
+def assert_result_slot_share(pool, n):
+    info = pool.info()
+    assert info["result_slots"] // info["max_submitters"] >= n
+
+
 def worker_launcher(token, slot):
     # cwd pins the workers' sys.path[0] to the repo root, wherever the
     # bench itself was invoked from
@@ -198,6 +203,8 @@ def main():
     # share, so fire-n-then-collect needs result_slots / max_submitters
     # >= n
     def pipe_pool(p):
+        assert_result_slot_share(p, n)
+
         def fire():
             return p.submit(const)
 
@@ -286,6 +293,8 @@ def main():
     )
 
     def fanout_pool(p):
+        assert_result_slot_share(p, n)
+
         def fire():
             return p.submit(winsum, 0)
 

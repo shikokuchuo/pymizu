@@ -1,7 +1,7 @@
 """Report-only benchmark: the pymizu channel and pool, the Python mirror of
 mizu's dev/bench/mizu-mirai.R (without the mirai/nanonext comparison rows).
 Prints each number as it lands and a summary table at the end; asserts
-nothing.
+nothing about timings.
 
   1. sequential round-trip  const task, 1 worker: submit + collect loop
   2. pipelined throughput   const task, 1 worker: fire n, collect n;
@@ -103,6 +103,11 @@ def pipeline(fire, reap, n):
     ts = [fire() for _ in range(n)]
     for t in ts:
         reap(t)
+
+
+def assert_result_slot_share(pool, n):
+    info = pool.info()
+    assert info["result_slots"] // info["max_submitters"] >= n
 
 
 def worker_launcher(token, slot):
@@ -276,6 +281,8 @@ with_channel(BATCH_PEER, pipe_channel_batch)
 # a submitter's outstanding tasks are bounded by its result-slot share, so
 # fire-n-then-collect needs result_slots / max_submitters >= n
 def pipe_pool(p):
+    assert_result_slot_share(p, n)
+
     def fire():
         return p.submit(const)
 
@@ -291,6 +298,7 @@ with_pool(1, pipe_pool, result_slots=20480)
 
 # the batch pair: one submit crossing + one collect crossing per burst
 def pipe_pool_batch(p):
+    assert_result_slot_share(p, n)
     fns = [const] * n
     warmup(
         lambda: p.collect_all(
@@ -353,6 +361,8 @@ note_rate("fan-out", "in-process", n, lambda: [winsum(i) for i in range(n)])
 
 
 def fanout_pool(p):
+    assert_result_slot_share(p, n)
+
     def fire():
         return p.submit(winsum, 0)
 
@@ -1332,6 +1342,8 @@ with_channel(ECHO_PEER, cancel_async_channel, capacity=1024)
 def collect_async_pool(p):
     # one enrollment per task: the per-enroll/settle cost the collection
     # forms below amortize
+    assert_result_slot_share(p, n)
+
     async def warm():
         for t in [p.submit(const) for _ in range(200)]:
             await t.collect_async()
@@ -1352,6 +1364,7 @@ with_pool(1, collect_async_pool, result_slots=20480)
 
 def collect_all_async_pool(p):
     # one future per collection: the async counterpart of the pool batch row
+    assert_result_slot_share(p, n)
     fns = [const] * n
 
     async def warm():
@@ -1376,7 +1389,8 @@ with_pool(1, collect_all_async_pool, result_slots=20480)
 def many_waiters_pool(p):
     # w concurrent collections: every wake scans every enrolled waiter on
     # the submitter's one coalescing word
-    w, t = 64, 156  # 9,984 tasks <= the 10,240 result-slot share
+    w, t = 64, 156
+    assert_result_slot_share(p, w * t)
     fns = [const] * t
 
     async def rep():
@@ -1405,6 +1419,7 @@ def executor_rows():
         4, max_submitters=2, result_slots=16384, launcher=worker_launcher
     ) as ex:
         for m in (500, 1000, 2000, 4000):
+            assert_result_slot_share(ex._pool, m)
 
             async def rep(m=m):
                 futs = [
@@ -1431,6 +1446,7 @@ def executor_sync_row():
     with pymizu.PoolExecutor.create(
         4, max_submitters=2, result_slots=16384, launcher=worker_launcher
     ) as ex:
+        assert_result_slot_share(ex._pool, 1000)
 
         def rep():
             futs = [ex.submit(const) for _ in range(1000)]

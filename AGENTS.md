@@ -719,13 +719,17 @@ Install custom Arrow root metadata only after `mizu_arrow_validate()`.
 
 ## Testing
 
-- Run pytest from the repository root so spawned workers can import
-  `tests.helpers`.
+- Always run pytest with the repository root as the process working directory.
+  Absolute test paths, `-c /path/to/pyproject.toml` and `--rootdir` do not set
+  the working directory. From another checkout, change into the repository
+  first or use `make -C /path/to/pymizu test`; do not invoke pytest from a
+  sibling checkout against `/path/to/pymizu/tests`. Otherwise spawned workers
+  fail remotely with `ModuleNotFoundError: No module named 'tests.helpers'`.
 - Task callables used in pool tests live in `tests/helpers.py`, not the
   test modules: pickle sends them by reference, so spawned workers must
-  import them. The root `conftest.py` puts the repo root on `sys.path`,
-  making `tests.helpers` importable to the test process and the workers
-  (whose `sys.path[0]` is the repo root).
+  import them. The root `conftest.py` puts the repo root on the test process's
+  `sys.path`; workers inherit the repository-root working directory and get it
+  as `sys.path[0]`.
 - `tests/ix_notation.py` loads the vendored corpus and the hand-authored
   `attribute-shapes.txt` verdict table. `tests/test_interop.py` consumes every
   attribute table ID exactly once through `_read_stream`: accepted rows match
