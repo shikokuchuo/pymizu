@@ -163,9 +163,7 @@ static inline int bitmap_mark_null(uint8_t **valid, uint64_t n, int64_t i) {
   return 0;
 }
 
-/* The MIZU_TYPE -> FCOL correspondence for the fixed-width vector kinds;
-   -1 a type with no column kind (unreachable behind the cursor's closed
-   type set and the element-size gates). */
+/* The MIZU_TYPE -> FCOL correspondence for the fixed-width vector kinds. */
 static inline int fcol_of_type(int wire_type) {
   switch (wire_type) {
   case MIZU_TYPE_REAL: return FCOL_F64;
@@ -174,7 +172,9 @@ static inline int fcol_of_type(int wire_type) {
   case MIZU_TYPE_RAW: return FCOL_U8;
   case MIZU_TYPE_CPLX: return FCOL_C128;
   case MIZU_TYPE_LGL: return FCOL_LGL;
-  default: return -1;
+  default:
+    PYMIZU_ASSERT(!"fcol_of_type: no column kind");
+    return -1;
   }
 }
 

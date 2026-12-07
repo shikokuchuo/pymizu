@@ -4553,7 +4553,7 @@ static int root_descriptor(const uint8_t *base, size_t size, leaf_desc *d) {
     memcpy(&attrs, base + 16, 8);
     d->length = n;
     d->attrs_size = attrs;
-    d->na_free = valid[0] == 0 && valid[1] == -1;
+    d->na_free = mizu_valid_kind(valid) == MIZU_VALIDITY_NA_FREE;
     return 0;
   }
   if (magic == MIZU_MAGIC_STR) {
@@ -4591,8 +4591,8 @@ static int leaf_descriptor(MizuShmOwner *owner, const char *path,
   const int32_t tag = e.sexptype & ~(int32_t) MIZU_MIZL_S4;
   d->length = e.length;
   d->attrs_size = e.attrs_size;
-  d->na_free = e.valid[0] == 0 && e.valid[1] == -1 &&
-    (mizu_type_elt_size(tag) != 0 || tag == MIZU_MIZL_TAG_REMOTE);
+  d->na_free = mizu_valid_kind(e.valid) == MIZU_VALIDITY_NA_FREE &&
+    (mizu_ext_atomic_tag_ok(tag) || tag == MIZU_MIZL_TAG_REMOTE);
   return 0;
 }
 
@@ -4749,7 +4749,8 @@ static PyObject *np_scalar_cls(PyObject *np, int type) {
     }
     return Py_NewRef(np_scalar_types[i].cls);
   }
-  return NULL;   /* unreachable: the caller's switch gates the type */
+  PYMIZU_ASSERT(!"np_scalar_cls: unmapped wire type");
+  return NULL;
 }
 
 /* The numpy row's value: the exact-dtype scalar off the payload bytes,
@@ -8639,7 +8640,8 @@ static PyObject *pool_submit_impl(MizuPool *self, PyObject *const *args,
     pool_get(self);
     return NULL;
   }
-  PyErr_SetString(MizuSubmitTimeoutError,   /* st == MIZU_FULL */
+  PYMIZU_ASSERT(st == MIZU_FULL);
+  PyErr_SetString(MizuSubmitTimeoutError,
                   "pymizu: submission timed out (injection ring full)");
   return NULL;
 }
