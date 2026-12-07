@@ -29,13 +29,13 @@ static PyObject *MizuShmErr;
    at stage — and cached process-local behind the capsule, so the per-call
    primitives pay a bounds check instead of a full re-validation. The local
    copy is immune to concurrent scribbling over shm that per-call re-reads
-   would re-trust. The capsule pins the context, so the mapping outlives
-   any view handed out over it as long as the Python side caches them
-   together. */
+   would re-trust. The capsule pins the context, and every buffer handed
+   out over it owns the capsule independently of the Python caches. */
 typedef struct mizu_pymap_s {
   mizu_shm *shm;
   mizu_morsel_hdr h;
   int owner;             /* stage side: the destructor unlinks */
+  bool view_owned;
   /* Batch sizing state (map_next), process-private and never wire state,
      reset at each run's first-call CLAIM CAS. */
   mizu_morsel_sizer sizer;
@@ -355,7 +355,8 @@ PyDoc_STRVAR(map_close_doc,
 "_map_close(capsule) -> None\n\n\
 Explicitly release a map context: the stage side unlinks the region (the\n\
 clean-collect / timeout path; the capsule destructor is only the GC\n\
-backstop), the worker side drops its mapping. Idempotent.");
+backstop), the worker side drops its mapping. After an x or output view\n\
+export this is a no-op: ownership has transferred to the view. Idempotent.");
 
 static PyObject *py_map_close(PyObject *Py_UNUSED(module), PyObject *caps) {
   if (!PyCapsule_CheckExact(caps)) {
@@ -368,8 +369,10 @@ static PyObject *py_map_close(PyObject *Py_UNUSED(module), PyObject *caps) {
     Py_RETURN_NONE;
   }
   if (p == MIZU_PYMAP_CLOSED) Py_RETURN_NONE;
+  mizu_pymap *mh = (mizu_pymap *) p;
+  if (mh->view_owned) Py_RETURN_NONE;
   if (PyCapsule_SetPointer(caps, MIZU_PYMAP_CLOSED) < 0) return NULL;
-  pymap_free((mizu_pymap *) p);
+  pymap_free(mh);
   Py_RETURN_NONE;
 }
 
@@ -444,9 +447,42 @@ static PyObject *py_map_desc(PyObject *Py_UNUSED(module), PyObject *caps) {
 
 PyDoc_STRVAR(map_x_view_doc,
 "_map_x_view(capsule) -> memoryview\n\n\
-A read-only view over the raw x section. The view owns no reference: it\n\
-must not outlive the context capsule (the Python cache holds them\n\
-together).");
+A read-only view over the raw x section. Its exporter owns the context\n\
+capsule, so the mapping outlives the Python context and its cache entry.");
+
+typedef struct {
+  PyObject_HEAD
+  PyObject *capsule;
+  uint8_t *data;
+  Py_ssize_t len;
+} MizuMapXView;
+
+static int mapxview_getbuffer(PyObject *obj, Py_buffer *view, int flags) {
+  MizuMapXView *v = (MizuMapXView *) obj;
+  return PyBuffer_FillInfo(view, obj, v->data, v->len, 1, flags);
+}
+
+static PyTypeObject MizuMapXViewType;
+
+static void mapxview_dealloc(MizuMapXView *self) {
+  Py_XDECREF(self->capsule);
+  MizuMapXViewType.tp_free((PyObject *) self);
+}
+
+static PyBufferProcs mapxview_as_buffer = {
+  .bf_getbuffer = mapxview_getbuffer,
+  .bf_releasebuffer = NULL,
+};
+
+static PyTypeObject MizuMapXViewType = {
+  PyVarObject_HEAD_INIT(NULL, 0)
+  .tp_name = "_pymizu._MapXView",
+  .tp_basicsize = sizeof(MizuMapXView),
+  .tp_flags = Py_TPFLAGS_DEFAULT,
+  .tp_doc = "A map x-section exporter owning its context capsule.",
+  .tp_dealloc = (destructor) mapxview_dealloc,
+  .tp_as_buffer = &mapxview_as_buffer,
+};
 
 static PyObject *py_map_x_view(PyObject *Py_UNUSED(module), PyObject *caps) {
   mizu_pymap *mh = pymap_get(caps);
@@ -455,9 +491,17 @@ static PyObject *py_map_x_view(PyObject *Py_UNUSED(module), PyObject *caps) {
     PyErr_SetString(MizuErr, "pymizu: map region has no x section");
     return NULL;
   }
-  return PyMemoryView_FromMemory(
-    (char *) mh->shm->addr + mh->h.x_off, (Py_ssize_t) mh->h.x_len,
-    PyBUF_READ);
+  MizuMapXView *v = (MizuMapXView *) MizuMapXViewType.tp_alloc(
+    &MizuMapXViewType, 0);
+  if (v == NULL) return NULL;
+  Py_INCREF(caps);
+  v->capsule = caps;
+  v->data = (uint8_t *) mh->shm->addr + mh->h.x_off;
+  v->len = (Py_ssize_t) mh->h.x_len;
+  PyObject *out = PyMemoryView_FromObject((PyObject *) v);
+  Py_DECREF(v);
+  if (out != NULL) mh->view_owned = true;
+  return out;
 }
 
 // Template output area ------------------------------------------------------------
@@ -682,9 +726,9 @@ static PyObject *py_map_gather_into(PyObject *Py_UNUSED(module),
 
 /* collect="view": the output area exported read-only, the map context
    capsule held as the owner — the region's unlink defers to the view's
-   teardown (the capsule destructor), exactly the _ShmView discipline. The
-   stage side must drop its own capsule reference without _map_close:
-   ownership has transferred. */
+   teardown (the capsule destructor), exactly the _ShmView discipline. A
+   successful gather sets view_owned: _map_close is then a no-op, and the
+   stage side drops its own capsule reference without unlinking. */
 typedef struct {
   PyObject_HEAD
   PyObject *capsule;        /* owns the mapping */
@@ -878,6 +922,7 @@ static PyObject *py_map_gather_view(PyObject *Py_UNUSED(module),
   v->data = (uint8_t *) mh->shm->addr + mh->h.out_off;
   v->len = (Py_ssize_t) (mh->h.n * mh->h.out_m * mh->h.out_elt);
   v->tag = mh->h.out_type;
+  mh->view_owned = true;
   return (PyObject *) v;
 }
 
@@ -1243,6 +1288,7 @@ int mizu_py_map_register(PyObject *m, PyObject *mizu_error,
   MizuShmErr = shm_error;
   Py_INCREF(MizuErr);
   Py_INCREF(MizuShmErr);
+  if (PyType_Ready(&MizuMapXViewType) < 0) return -1;
   if (PyType_Ready(&MizuMapViewType) < 0) return -1;
   Py_INCREF(&MizuMapViewType);
   if (PyModule_AddObject(m, "_MapOutView", (PyObject *) &MizuMapViewType) < 0) {

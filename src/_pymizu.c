@@ -70,7 +70,7 @@ static mizu_py_stage_rc stage_ref_str(PyObject *obj, mizu_slot_hdr *hdr,
                                       uint8_t *payload, uint32_t inline_max);
 static int buf_f_contig(const Py_buffer *v);
 static PyObject *strview_to_list(PyObject *obj, PyObject *dummy);
-static PyObject *view_to_object(PyObject *view, int type);
+static PyObject *view_to_object_steal(PyObject *view, int type);
 static mizu_py_stage_rc ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr,
                                  uint8_t *payload, uint32_t inline_max);
 
@@ -246,7 +246,7 @@ static PyTypeObject MizuCaughtType = {
   .tp_dealloc = (destructor) Caught_dealloc,
 };
 
-static PyObject *caught_new(PyObject *exc) {   /* steals exc */
+static PyObject *caught_new_steal(PyObject *exc) {   /* steals exc */
   if (exc == NULL) return NULL;
   MizuCaught *c = (MizuCaught *) MizuCaughtType.tp_alloc(&MizuCaughtType, 0);
   if (c == NULL) {
@@ -1529,7 +1529,7 @@ static int frame_buf_size(PyObject *o, frame_plan *fp) {
    (the top-level REF rule), NULL for a copy-backed one. A pure function of
    the object, so the size and write passes agree. */
 static mizu_shm *frame_named_shm(PyObject *o) {
-  PyObject *flo = mizu_py_frame_loan(o);
+  PyObject *flo = mizu_py_frame_loan_borrowed(o);
   mizu_shm *shm = flo != NULL ? mizu_py_loan_shm(flo) : NULL;
   return shm != NULL && shm->name_len > 0 &&
     shm->name_len < MIZU_NAME_MAX ? shm : NULL;
@@ -2407,7 +2407,7 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     /* a region-backed Frame re-sent whole: the region name (REF, the
        whole-view rule extended to the frame home); anything else takes the
        by-value paths below. Foreign: the frame layouts need ATTRS|MIZL */
-    PyObject *flo = mizu_py_frame_loan(obj);
+    PyObject *flo = mizu_py_frame_loan_borrowed(obj);
     if (flo != NULL &&
         (!foreign ||
          (peer_caps & (MIZU_CAP_ATTRS | MIZU_CAP_MIZL)) ==
@@ -3043,6 +3043,7 @@ static PyTypeObject MizuShmLoanType = {
 /* The anchor behind a tree wrap. Takes over the counted add the open
    already made (subs at dealloc); NULL with an exception. */
 static PyObject *loan_new(MizuShmOwner *owner) {
+  PYMIZU_ASSERT(mizu_zc_refcount(owner->shm) >= 1);
   MizuShmLoan *l = (MizuShmLoan *) MizuShmLoanType.tp_alloc(&MizuShmLoanType, 0);
   if (l == NULL) return NULL;
   Py_INCREF(owner);
@@ -3705,7 +3706,7 @@ static PyObject *view_lgl_to_numpy(MizuShmView *v, int64_t n) {
   mizu_py_na_verdict sec = view_valid_section(v, &bitmap);
   if (sec == NA_PRESENT || v->na_state == NA_PRESENT) {
     Py_INCREF(v);
-    return view_to_object((PyObject *) v, v->type);
+    return view_to_object_steal((PyObject *) v, v->type);
   }
   Py_buffer bv;
   PyObject *arr = numpy_sink(mizu_py_dt_bool, (size_t) n, &bv);
@@ -3726,7 +3727,7 @@ static PyObject *view_lgl_to_numpy(MizuShmView *v, int64_t n) {
   if (!na) return arr;
   Py_DECREF(arr);
   Py_INCREF(v);
-  return view_to_object((PyObject *) v, v->type);
+  return view_to_object_steal((PyObject *) v, v->type);
 }
 
 /* INT: the int32 view itself when NA-free, else a float64 copy with
@@ -3738,7 +3739,7 @@ static PyObject *view_int_to_numpy(MizuShmView *v, int64_t n) {
   mizu_py_na_verdict sec = view_valid_section(v, &bitmap);
   if (sec == NA_FREE || v->na_state == NA_FREE) {
     Py_INCREF(v);
-    return view_to_object((PyObject *) v, v->type);
+    return view_to_object_steal((PyObject *) v, v->type);
   }
   if (sec == NA_UNKNOWN && v->na_state == NA_UNKNOWN) {
     const int32_t *s32 = (const int32_t *) v->data;
@@ -3751,7 +3752,7 @@ static PyObject *view_int_to_numpy(MizuShmView *v, int64_t n) {
     v->na_state = na ? NA_PRESENT : NA_FREE;
     if (!na) {
       Py_INCREF(v);
-      return view_to_object((PyObject *) v, v->type);
+      return view_to_object_steal((PyObject *) v, v->type);
     }
   }
   Py_buffer fv;
@@ -3819,7 +3820,7 @@ static PyObject *view_to_numpy(PyObject *obj, PyObject *Py_UNUSED(dummy)) {
       return NULL;
   }
   Py_INCREF(v);
-  return view_to_object((PyObject *) v, v->type);
+  return view_to_object_steal((PyObject *) v, v->type);
 }
 
 PyDoc_STRVAR(view_to_arrow_doc,
@@ -4163,7 +4164,7 @@ PyObject *mizu_py_view_borrow(PyObject *owner_obj, PyObject *loan,
   Py_INCREF(loan);
   v->loan = loan;
   v->pid = mizu_self_pid();
-  return view_to_object((PyObject *) v, type);
+  return view_to_object_steal((PyObject *) v, type);
 }
 
 PyObject *mizu_py_strview_borrow(PyObject *owner_obj, PyObject *loan,
@@ -4217,7 +4218,7 @@ mizu_shm *mizu_py_loan_shm(PyObject *loan) {
   return l->owner != NULL ? l->owner->shm : NULL;
 }
 
-PyObject *mizu_py_loan_owner(PyObject *loan) {
+PyObject *mizu_py_loan_owner_borrowed(PyObject *loan) {
   MizuShmLoan *l = (MizuShmLoan *) loan;
   return (PyObject *) l->owner;   /* borrowed */
 }
@@ -4236,12 +4237,16 @@ static PyObject *numpy_module(void) {
   return mizu_numpy == Py_None ? NULL : mizu_numpy;
 }
 
+int mizu_py_numpy_loaded(void) {
+  return mizu_numpy_probed && mizu_numpy != NULL && mizu_numpy != Py_None;
+}
+
 /* The user-facing object over the exporter: a numpy array from
    np.frombuffer when numpy is present (zero-copy; the array's base pins
    the exporter), else the view itself — a read-only buffer exporter
    (memoryview() and np.frombuffer() accept it) that also carries the
    __arrow_c_array__ dunder. Steals the view reference. */
-static PyObject *view_to_object(PyObject *view, int type) {
+static PyObject *view_to_object_steal(PyObject *view, int type) {
   static PyObject *frombuffer_fn;   /* np.frombuffer, resolved on first wrap */
   PyObject *np = numpy_module();
   if (np != NULL) {
@@ -4408,7 +4413,7 @@ static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
     v->validity = mizu_py_validity_lazy();
     v->pid = mizu_self_pid();
     zc_loan_disarm(&open_loan);
-    return view_to_object((PyObject *) v, type);
+    return view_to_object_steal((PyObject *) v, type);
   }
 corrupt:
   err = "pymizu: corrupt payload slot";
@@ -4643,7 +4648,7 @@ static MizuShmOwner *resolve_open(const char *id, size_t id_len,
    same wrap as SHM_VEC), a path resolves through the tree walk to the
    element's wrap (the tree's one loan on its anchor). Consumes the owner
    reference either way. */
-static PyObject *resolve_wrap(MizuShmOwner *owner, const char *pp,
+static PyObject *resolve_wrap_steal(MizuShmOwner *owner, const char *pp,
                               unsigned depth) {
   zc_loan open_loan;
   zc_loan_init(&open_loan, owner->shm);
@@ -4674,7 +4679,7 @@ PyObject *mizu_py_view_resolve(const char *id, size_t id_len,
   const char *pp;
   MizuShmOwner *owner = resolve_open(id, id_len, ctx, path, &pp);
   if (owner == NULL) return NULL;
-  return resolve_wrap(owner, pp, 0);
+  return resolve_wrap_steal(owner, pp, 0);
 }
 
 /* The remote-leaf (MIZL tag 33) resolve: mizu_py_view_resolve's open and
@@ -4703,7 +4708,7 @@ PyObject *mizu_py_view_resolve_checked_depth(const char *id, size_t id_len,
     return NULL;
   }
   zc_loan_disarm(&open_loan);
-  return resolve_wrap(owner, pp, depth);
+  return resolve_wrap_steal(owner, pp, depth);
 }
 
 /* Codec read side: strict bounds throughout; anything torn or trailing is
@@ -5644,17 +5649,17 @@ static PyObject *read_impl(const mizu_slot_hdr *hdr, const uint8_t *payload,
     if (env == NULL) return NULL;      /* ctx->gone, or a read failure */
     PyObject *exc = task_error_of(env);
     Py_DECREF(env);
-    return caught_new(exc);
+    return caught_new_steal(exc);
   }
   case MIZU_RS_CANCEL:
-    return caught_new(PyObject_CallFunction(
+    return caught_new_steal(PyObject_CallFunction(
       MizuCancelledError, "s", "pymizu: task cancelled or pool stopped"));
   case MIZU_RS_DIED:
-    return caught_new(worker_died_of(ctx));
+    return caught_new_steal(worker_died_of(ctx));
   case MIZU_RS_LOST:
     /* the claimant published LOST itself (no death verdict), so ctx
        carries no claimant record */
-    return caught_new(PyObject_CallFunction(
+    return caught_new_steal(PyObject_CallFunction(
       MizuTaskLostError, "s", "pymizu: task lost: payload region vanished"));
   }
   PyErr_SetString(MizuError, "pymizu: corrupt payload slot");

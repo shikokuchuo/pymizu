@@ -789,6 +789,7 @@ static PyObject *ixr_dt_cached(ixr_dt dt) {
 /* Every caller has already gated on numpy's presence. */
 static PyObject *ixr_np_alloc(const Py_ssize_t *dims, int nd, ixr_dt dt,
                               const char *temporal, int fortran) {
+  PYMIZU_ASSERT(mizu_py_numpy_loaded());
   PyObject *empty = mizu_py_numpy_empty();
   if (empty == NULL) return NULL;
   /* a 1-D shape is the scalar itself, saving the one-tuple */
@@ -5952,12 +5953,11 @@ static int ixs_run(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
 
 /* An __arrow_c_array__ producer, the capsule pair as one borrowed batch:
    a struct pair takes the frame path, every other schema the single
-   path. fn is the front-end's probed bound method, stolen. */
+   path. fn is the front-end's probed bound method, borrowed. */
 static mizu_py_stage_rc ixs_stage_arrow_pair(
   PyObject *fn, mizu_slot_hdr *hdr, uint8_t *payload, uint32_t inline_max,
   mizu_handle *h, uint32_t peer_lang, uint32_t peer_caps) {
   PyObject *pair = PyObject_CallNoArgs(fn);
-  Py_DECREF(fn);
   if (pair == NULL) return PY_STAGE_RAISED;
   if (!PyTuple_Check(pair) || PyTuple_GET_SIZE(pair) != 2) {
     Py_DECREF(pair);
@@ -6017,9 +6017,12 @@ mizu_py_stage_rc pymizu_ix_stage_arrow(PyObject *obj, mizu_slot_hdr *hdr,
   PyObject *fn = NULL;
   int prc = mizu_py_get_optional_attr(obj, mizu_py_str_arrow_c_array, &fn);
   if (prc < 0) return PY_STAGE_RAISED;
-  if (fn != NULL)
-    return ixs_stage_arrow_pair(fn, hdr, payload, inline_max, h, peer_lang,
-                                peer_caps);
+  if (fn != NULL) {
+    mizu_py_stage_rc rc = ixs_stage_arrow_pair(
+      fn, hdr, payload, inline_max, h, peer_lang, peer_caps);
+    Py_DECREF(fn);
+    return rc;
+  }
   prc = mizu_py_get_optional_attr(obj, mizu_py_str_arrow_c_stream, &fn);
   if (prc < 0) return PY_STAGE_RAISED;
   if (fn == NULL) return PY_STAGE_DECLINE;
@@ -6859,6 +6862,12 @@ static void ixw_task(ixw *w, const char *code, Py_ssize_t code_n, int kind,
   ixw_task_fields(w, code, code_n, args, kwargs);
 }
 
+static void ixw_pin_spec(mizu_handle *h, PyObject *spec, int emitted) {
+  if (!emitted) return;
+  Py_INCREF(spec);
+  mizu_stage_pin(h, (void *) spec);
+}
+
 mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
                                       uint8_t *payload, uint32_t inline_max,
                                       mizu_handle *h, uint64_t ident) {
@@ -6984,12 +6993,7 @@ mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
         hdr->kind = MIZU_KIND_INLINE;
         hdr->len = (uint32_t) w2.total;
         hdr->aux = 0;      /* no keeperless claim: inert on task entries */
-        if (w2.ref_emitted) {
-          /* the submit-side handoff pins the spec (every view the
-             argument trees carry) until the claim-side release */
-          Py_INCREF(spec);
-          mizu_stage_pin(h, (void *) spec);
-        }
+        ixw_pin_spec(h, spec, w2.ref_emitted);
         rc = PY_STAGE_OK;
         goto out;
       }
@@ -7005,10 +7009,7 @@ mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
       hdr->kind = MIZU_KIND_INLINE;
       hdr->len = (uint32_t) total;
       hdr->aux = 0;        /* no keeperless claim: inert on task entries */
-      if (has_ref) {
-        Py_INCREF(spec);
-        mizu_stage_pin(h, (void *) spec);
-      }
+      ixw_pin_spec(h, spec, has_ref);
       rc = PY_STAGE_OK;
       goto out;
     }
@@ -7050,10 +7051,7 @@ mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
       mizu_stage_rollback(h);
       goto out;
     }
-    if (w2.ref_emitted) {
-      Py_INCREF(spec);
-      mizu_stage_pin(h, (void *) spec);
-    }
+    ixw_pin_spec(h, spec, w2.ref_emitted);
     rc = PY_STAGE_OK;
   }
 out:
@@ -7107,8 +7105,16 @@ static int ixt_next(mizu_ix *cur, mizu_ix_item *it) {
    not the cursor's, and the texts record through the TLS slot, surfacing
    here through ixt_stop_tls like any cursor failure. */
 
+static PyObject *ixt_duplicate_key(PyObject *ko) {
+  Py_DECREF(ko);
+  PyErr_SetString(MizuError, "pymizu: malformed task stream: a "
+                  "duplicate dict key");
+  return NULL;
+}
+
 /* One named-argument key: a bare string under the duplicate-key rule (the
-   builder's check — the cursor holds no key set). */
+   builder's check — the cursor holds no key set). NULL skips the set when
+   the stream's key count makes a duplicate impossible. */
 static PyObject *ixt_key(mizu_ix *cur, PyObject *keyset) {
   mizu_ix_item key;
   if (ixt_next(cur, &key) < 0) return NULL;
@@ -7116,22 +7122,29 @@ static PyObject *ixt_key(mizu_ix *cur, PyObject *keyset) {
      2*count parity), kind and key flag guaranteed */
   PyObject *ko = PyUnicode_FromStringAndSize((const char *) key.ptr,
                                              (Py_ssize_t) key.len);
-  if (ko == NULL) return NULL;
+  if (ko == NULL || keyset == NULL) return ko;
   int dup = PySet_Contains(keyset, ko);
   if (dup < 0) {
     Py_DECREF(ko);
     return NULL;
   }
-  if (dup) {
-    Py_DECREF(ko);
-    PyErr_SetString(MizuError, "pymizu: malformed task stream: a "
-                    "duplicate dict key");
-    return NULL;
-  }
+  if (dup) return ixt_duplicate_key(ko);
   if (PySet_Add(keyset, ko) < 0) {
     Py_DECREF(ko);
     return NULL;
   }
+  return ko;
+}
+
+static PyObject *ixt_dict_key(mizu_ix *cur, PyObject *dict) {
+  PyObject *ko = ixt_key(cur, NULL);
+  if (ko == NULL) return NULL;
+  int dup = PyDict_Contains(dict, ko);
+  if (dup < 0) {
+    Py_DECREF(ko);
+    return NULL;
+  }
+  if (dup) return ixt_duplicate_key(ko);
   return ko;
 }
 
@@ -7189,8 +7202,8 @@ static PyObject *exec_source_fn(void) {
   return fn;
 }
 
-/* The stream is fully validated before the task runs; a kind-0 name
-   resolves (an import included) ahead of the argument fields. */
+/* The stream is fully validated before a kind-0 name resolves (an import
+   included) or a source task's namespace is built. */
 PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
                              uint64_t *ident_out, mizu_read_ctx *ctx) {
   const ixr_mode mode = { IXR_REFS_RESOLVE, ctx };
@@ -7200,19 +7213,8 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
   *ident_out = it.u64[0];
   const int kind = (int) it.task_kind;
   if (mizu_ixt_want_code(&cur, &code) != MIZU_OK) return ixt_stop_tls();
-  PyObject *fn = NULL, *ns = NULL;
-  if (kind == MIZU_IX_TASK_NAME) {
-    fn = ixt_resolve_name(code.ptr, code.len);
-    if (fn == NULL) return NULL;
-  } else {
-    ns = PyDict_New();
-    if (ns == NULL) return NULL;
-    if (PyDict_SetItemString(ns, "__builtins__", PyEval_GetBuiltins()) < 0) {
-      Py_DECREF(ns);
-      return NULL;
-    }
-  }
-  PyObject *result = NULL, *kwnames = NULL, *keyset = NULL;
+  PyObject *result = NULL, *fn = NULL, *ns = NULL;
+  PyObject *kwnames = NULL, *keyset = NULL;
   PyObject **args = NULL;
   size_t nargs = 0, nkw = 0, filled = 0;
   int ok = 0;
@@ -7221,23 +7223,17 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
     goto out;
   }
   nargs = (size_t) pos.count;
-  args = PyMem_Malloc((nargs != 0 ? nargs : 1) * sizeof(PyObject *));
-  if (args == NULL) {
-    PyErr_NoMemory();
-    goto out;
+  if (nargs != 0) {
+    args = PyMem_Malloc(nargs * sizeof(PyObject *));
+    if (args == NULL) {
+      PyErr_NoMemory();
+      goto out;
+    }
   }
   for (size_t i = 0; i < nargs; i++) {
     PyObject *v = ixr_value(&cur, &mode);
     if (v == NULL) goto out;
-    if (kind == MIZU_IX_TASK_NAME) {
-      args[filled++] = v;
-    } else {
-      char key[16];
-      snprintf(key, sizeof key, "_%zu", i + 1);
-      int rc = PyDict_SetItemString(ns, key, v);
-      Py_DECREF(v);
-      if (rc < 0) goto out;
-    }
+    args[filled++] = v;
   }
   if (mizu_ixt_want_dict(&cur, &named) != MIZU_OK) {
     ixt_stop_tls();
@@ -7245,19 +7241,18 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
   }
   nkw = (size_t) named.count;
   if (nkw != 0) {
-    keyset = PySet_New(NULL);
-    if (keyset == NULL) goto out;
-    if (kind == MIZU_IX_TASK_NAME) {
-      kwnames = PyTuple_New((Py_ssize_t) nkw);
-      if (kwnames == NULL) goto out;
-      PyObject **grown =
-        PyMem_Realloc(args, (nargs + nkw) * sizeof(PyObject *));
-      if (grown == NULL) {
-        PyErr_NoMemory();
-        goto out;
-      }
-      args = grown;
+    if (nkw > 1) {
+      keyset = PySet_New(NULL);
+      if (keyset == NULL) goto out;
     }
+    kwnames = PyTuple_New((Py_ssize_t) nkw);
+    if (kwnames == NULL) goto out;
+    PyObject **grown = PyMem_Realloc(args, (nargs + nkw) * sizeof(PyObject *));
+    if (grown == NULL) {
+      PyErr_NoMemory();
+      goto out;
+    }
+    args = grown;
     for (size_t j = 0; j < nkw; j++) {
       PyObject *ko = ixt_key(&cur, keyset);
       if (ko == NULL) goto out;
@@ -7266,27 +7261,40 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
         Py_DECREF(ko);
         goto out;
       }
-      if (kind == MIZU_IX_TASK_NAME) {
-        PyTuple_SET_ITEM(kwnames, (Py_ssize_t) j, ko);
-        args[filled++] = v;
-      } else {
-        int rc = PyDict_SetItem(ns, ko, v);
-        Py_DECREF(ko);
-        Py_DECREF(v);
-        if (rc < 0) goto out;
-      }
+      PyTuple_SET_ITEM(kwnames, (Py_ssize_t) j, ko);
+      args[filled++] = v;
     }
   }
   if (mizu_ix_end(&cur) != MIZU_OK) {
     ixt_stop_tls();
     goto out;
   }
+  if (kind == MIZU_IX_TASK_NAME) {
+    fn = ixt_resolve_name(code.ptr, code.len);
+    if (fn == NULL) goto out;
+  } else {
+    ns = PyDict_New();
+    if (ns == NULL) goto out;
+    if (PyDict_SetItemString(ns, "__builtins__", PyEval_GetBuiltins()) < 0)
+      goto out;
+    for (size_t i = 0; i < nargs; i++) {
+      char key[16];
+      snprintf(key, sizeof key, "_%zu", i + 1);
+      if (PyDict_SetItemString(ns, key, args[i]) < 0) goto out;
+    }
+    for (size_t j = 0; j < nkw; j++)
+      if (PyDict_SetItem(ns, PyTuple_GET_ITEM(kwnames, j), args[nargs + j]) < 0)
+        goto out;
+  }
   ok = 1;
 out:
   if (ok) {
     if (kind == MIZU_IX_TASK_NAME) {
-      result = PyObject_Vectorcall(fn, args, (Py_ssize_t) nargs,
-                                   nkw != 0 ? kwnames : NULL);
+      if (nargs == 0 && nkw == 0)
+        result = PyObject_CallNoArgs(fn);
+      else
+        result = PyObject_Vectorcall(fn, args, (Py_ssize_t) nargs,
+                                     nkw != 0 ? kwnames : NULL);
     } else {
       PyObject *cs = PyUnicode_FromStringAndSize((const char *) code.ptr,
                                                  (Py_ssize_t) code.len);
@@ -7314,7 +7322,7 @@ PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n) {
   if (mizu_ixt_open(&cur, src, n, &it, MIZU_IX_TASK_SOURCE) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_code(&cur, &code) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_list(&cur, &pos) != MIZU_OK) return ixt_stop_tls();
-  PyObject *positional = NULL, *kwargs = NULL, *keyset = NULL, *out = NULL;
+  PyObject *positional = NULL, *kwargs = NULL, *out = NULL;
   positional = PyList_New((Py_ssize_t) pos.count);
   if (positional == NULL) return NULL;
   for (uint64_t i = 0; i < pos.count; i++) {
@@ -7328,10 +7336,8 @@ PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n) {
   }
   kwargs = PyDict_New();
   if (kwargs == NULL) goto fail;
-  keyset = PySet_New(NULL);
-  if (keyset == NULL) goto fail;
   for (uint64_t j = 0; j < named.count; j++) {
-    PyObject *ko = ixt_key(&cur, keyset);
+    PyObject *ko = ixt_dict_key(&cur, kwargs);
     if (ko == NULL) goto fail;
     PyObject *v = ixr_value(&cur, &mode);
     if (v == NULL) {
@@ -7359,12 +7365,10 @@ PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n) {
     out = Py_BuildValue("(i i N N N N)", (int) it.target,
                         (int) it.task_kind, idn, cs, positional, kwargs);
   }
-  Py_XDECREF(keyset);
   return out;
 fail:
   Py_XDECREF(positional);
   Py_XDECREF(kwargs);
-  Py_XDECREF(keyset);
   return NULL;
 }
 
@@ -7504,6 +7508,13 @@ MIZU_STATIC_ASSERT(13 + 5 + MIZU_IX_REF_RESERVE + MIZU_IX_TAG8_SIZE +
                      MIZU_IX_TAG8_SIZE + 2 * sizeof(int64_t) <=
                      MIZU_POOL_SLOT_MIN - sizeof(mizu_entry_hdr),
                    "the largest runner stream fits the smallest entry budget");
+static int runner_seed_ok(PyObject *seed) {
+  return seed == Py_None ||
+    (PyTuple_CheckExact(seed) && PyTuple_GET_SIZE(seed) == 2 &&
+     PyLong_CheckExact(PyTuple_GET_ITEM(seed, 0)) &&
+     PyLong_CheckExact(PyTuple_GET_ITEM(seed, 1)));
+}
+
 static size_t ixw_runner(uint8_t *dst, size_t cap, const char *name,
                          Py_ssize_t name_n, uint32_t ordinal,
                          uint32_t generation, PyObject *seed,
@@ -7554,10 +7565,7 @@ mizu_py_stage_rc pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
   Py_ssize_t name_n;
   const char *name_s = PyUnicode_AsUTF8AndSize(name, &name_n);
   if (name_s == NULL) return PY_STAGE_RAISED;
-  if (seed != Py_None &&
-      (!PyTuple_CheckExact(seed) || PyTuple_GET_SIZE(seed) != 2 ||
-       !PyLong_CheckExact(PyTuple_GET_ITEM(seed, 0)) ||
-       !PyLong_CheckExact(PyTuple_GET_ITEM(seed, 1)))) {
+  if (!runner_seed_ok(seed)) {
     PyErr_SetString(MizuError, "pymizu: a malformed map runner frame");
     return PY_STAGE_RAISED;
   }
@@ -7605,18 +7613,13 @@ mizu_py_stage_rc pymizu_ix_stage_runner(PyObject *frame, mizu_slot_hdr *hdr,
   return rc == 0 ? PY_STAGE_OK : PY_STAGE_RAISED;
 }
 
-/* The seed shape check mirrors pymizu_ix_stage_runner's: ixw_runner reads
-   the pair without checks, so every caller validates. */
 PyObject *pymizu_ix_write_runner_stream(PyObject *name, uint32_t ordinal,
                                         uint32_t generation, PyObject *seed,
                                         uint32_t target, uint64_t ident) {
   Py_ssize_t name_n;
   const char *name_s = PyUnicode_AsUTF8AndSize(name, &name_n);
   if (name_s == NULL) return NULL;
-  if (seed != Py_None &&
-      (!PyTuple_CheckExact(seed) || PyTuple_GET_SIZE(seed) != 2 ||
-       !PyLong_CheckExact(PyTuple_GET_ITEM(seed, 0)) ||
-       !PyLong_CheckExact(PyTuple_GET_ITEM(seed, 1)))) {
+  if (!runner_seed_ok(seed)) {
     PyErr_SetString(MizuError, "pymizu: a malformed map runner frame");
     return NULL;
   }
@@ -7867,7 +7870,7 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
   }
   if (mizu_ixt_want_code(&cur, &code) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_list(&cur, &pos) != MIZU_OK) return ixt_stop_tls();
-  PyObject *positional = NULL, *kwargs = NULL, *keyset = NULL, *x = NULL;
+  PyObject *positional = NULL, *kwargs = NULL, *x = NULL;
   PyObject *cs = NULL, *out = NULL;
   positional = PyList_New((Py_ssize_t) pos.count);
   if (positional == NULL) goto fail;
@@ -7882,10 +7885,8 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
   }
   kwargs = PyDict_New();
   if (kwargs == NULL) goto fail;
-  keyset = PySet_New(NULL);
-  if (keyset == NULL) goto fail;
   for (uint64_t j = 0; j < named.count; j++) {
-    PyObject *ko = ixt_key(&cur, keyset);
+    PyObject *ko = ixt_dict_key(&cur, kwargs);
     if (ko == NULL) goto fail;
     PyObject *v = ixr_value(&cur, &mode);
     if (v == NULL) {
@@ -7908,12 +7909,10 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
   if (cs == NULL) goto fail;
   out = Py_BuildValue("(i N N N N)", (int) it.task_kind, cs, positional,
                       kwargs, x);
-  Py_XDECREF(keyset);
   return out;
 fail:
   Py_XDECREF(positional);
   Py_XDECREF(kwargs);
-  Py_XDECREF(keyset);
   Py_XDECREF(x);
   Py_XDECREF(cs);
   return NULL;

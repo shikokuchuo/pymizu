@@ -40,6 +40,7 @@ import hashlib as _hashlib
 import math as _math
 import pickle as _pickle
 import random as _random
+import threading as _threading
 import time as _time
 from collections.abc import Callable as _Callable
 from typing import Any as _Any
@@ -89,8 +90,7 @@ _MORSELS_PER_RUNNER = 256
 # cache: past 8 resident contexts, clear everything — eviction only drops
 # the cache references (an in-flight runner's own ctx keeps its mapping
 # alive), and more than a handful of maps interleaving on one worker is
-# pathological and costs one re-attach. The x view owns no reference to
-# the region, so it rides the same entry as the capsule that pins it.
+# pathological and costs one re-attach.
 _CTX_CACHE_MAX = 8
 
 
@@ -482,6 +482,10 @@ def _run_batch(
             e._pymizu_map_index = j + base
             raise
         return out
+
+    if __debug__:
+        worker_ident = pymizu._worker_thread_ident
+        assert worker_ident is None or _threading.get_ident() == worker_ident
 
     seed_bytes, offset = seed_spec
     # sha256(seed_bytes + key.to_bytes(8, "little")) per element, with the

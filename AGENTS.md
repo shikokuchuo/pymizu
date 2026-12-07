@@ -215,6 +215,9 @@ finalizer — short-circuits to the released-pool answer instead).
 
 ## Conventions
 
+For every new wire-format, ordering, lifetime, or memory-safety invariant,
+add a test, assertion, or other executable check.
+
 `CHAN_CALL` / `POOL_CALL` wrap direct expressions. Keep `zc_loan` guards on
 the stack except at the documented GIL-held and cleanup sites.
 `ixs_arrow_close()` closes and frees pulled Arrow state. Provenance hits hold
@@ -660,7 +663,9 @@ Install custom Arrow root metadata only after `mizu_arrow_validate()`.
     erroring runner before its ERR publish and by the submitter on
     timeout/interrupt/death.
   - The stage-side capsule destructor unlinks (GC backstop);
-    `_map_close` is the explicit unlink after collect.
+    `_map_close` is the explicit unlink after collect. Raw-x memoryviews
+    own the context capsule through their exporter, independently of the
+    worker context cache.
   - A runner's error envelope carries the in-flight element index as a
     fourth tuple element (ordinary `submit` errors stay 3-tuples).
     Element ranges are 0-based half-open `[lo, hi)` on the Python side
@@ -672,7 +677,8 @@ Install custom Arrow root metadata only after `mizu_arrow_validate()`.
     is one `_map_gather` memcpy or, with `collect="view"`, a read-only
     `_MapOutView` exporter that owns the region capsule (unlink defers
     to view teardown; the stage side drops its reference without
-    `_map_close`).
+    `_map_close`). A view-collected context's `view_owned` flag makes any
+    explicit close after that transfer a no-op.
   - Prepared maps: `Pool.map_prepare` stages the recipe once (fn,
     args, x, template, chunks, stream); `PreparedMap.run(x=, seed=,
     timeout=, collect=)` supplies the execution context per run —

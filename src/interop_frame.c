@@ -23,6 +23,9 @@ static void frame_stage_free(struct frame_stage *se);
 // The column block's lifecycle (pyframe.h's) -------------------------------------
 
 void fcol_free(fcol *c) {
+  PYMIZU_ASSERT(!(c->ahold && (c->borrowed || c->valid_owned || c->bits ||
+                               c->codes0)));
+  PYMIZU_ASSERT(!(c->valid_owned && c->valid == NULL));
   free(c->offs64);
   if (c->ahold != NULL) {
     /* an adopted column is wholly borrowed — values, validity, bytes and
@@ -377,7 +380,7 @@ complex128 here (the Arrow export has no complex type).");
 
 static PyObject *Frame_to_dict(MizuFrame *self, PyObject *Py_UNUSED(a)) {
   frame_cols *fc = self->fc;
-  PyObject *owner = self->loan != NULL ? mizu_py_loan_owner(self->loan) :
+  PyObject *owner = self->loan != NULL ? mizu_py_loan_owner_borrowed(self->loan) :
     NULL;
   PyObject *out = PyDict_New();
   if (out == NULL) return NULL;
@@ -1713,7 +1716,7 @@ nomem:
   return PyErr_NoMemory();
 }
 
-PyObject *mizu_py_frame_loan(PyObject *obj) {
+PyObject *mizu_py_frame_loan_borrowed(PyObject *obj) {
   if (!PyObject_TypeCheck(obj, &MizuFrameType)) return NULL;
   /* a frame nested in a list tree shares the tree's region: its name is
      the whole tree's, so it goes by value */

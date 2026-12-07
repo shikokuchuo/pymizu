@@ -8,6 +8,7 @@ death ends the linger.
 """
 
 import sys
+import threading
 import time
 import traceback
 
@@ -22,6 +23,7 @@ def main() -> int:
     """Run the pool worker; exit 0 on clean shutdown, 1 on an
     infrastructure failure or a task's BaseException (hard crash), 2 on
     bad arguments, join failure, or interrupt."""
+    pymizu._worker_thread_ident = threading.get_ident()
     _pymizu._tune_malloc()
     if len(sys.argv) != 3 or not _TOKEN_RE.match(sys.argv[1]):
         sys.stderr.write("pymizu.worker: expected a join token and a slot\n")

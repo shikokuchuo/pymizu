@@ -250,6 +250,7 @@ uint8_t *mizu_py_stage_reserve(size_t n, mizu_slot_hdr *hdr,
                                mizu_handle *h);
 /* The module, or NULL with no error set when numpy is absent. */
 PyObject *mizu_py_numpy_module(void);
+int mizu_py_numpy_loaded(void);
 PyObject *mizu_py_numpy_empty(void);    /* cached np.empty, a new reference */
 int mizu_py_buffer_subclass_reject(PyObject *obj);
 static inline int mizu_py_wire_type_of_row(const cvt_row *row) {
@@ -668,7 +669,7 @@ PyObject *mizu_py_strview_borrow(PyObject *owner, PyObject *loan,
                                  const uint8_t *block, int64_t n,
                                  int64_t str_bytes);
 mizu_shm *mizu_py_loan_shm(PyObject *loan);
-PyObject *mizu_py_loan_owner(PyObject *loan);   /* borrowed ref */
+PyObject *mizu_py_loan_owner_borrowed(PyObject *loan);   /* borrowed ref */
 
 /* The live export acquisitions' mapping spans (test-only; _pymizu.c's). */
 void mizu_py_debug_span_add(void *base, size_t size);
@@ -709,7 +710,7 @@ PyObject *pymizu_tree_walk_path_depth(PyObject *owner, PyObject *loan,
    Frame that is its region's root, NULL for anything else (a copy-backed
    Frame, and a frame nested in a received list tree). Borrowed
    reference. */
-PyObject *mizu_py_frame_loan(PyObject *obj);
+PyObject *mizu_py_frame_loan_borrowed(PyObject *obj);
 
 #ifdef MIZU_TEST_HOOKS
 PyObject *pymizu_test_ix_fill(PyObject *module, PyObject *args);

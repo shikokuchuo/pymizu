@@ -1805,6 +1805,50 @@ def test_map_x_view_requires_an_x_section():
         pymizu._pymizu._map_close(capsule)
 
 
+def test_map_x_view_owns_context_independently():
+    import gc
+    import pickle
+
+    Q = pymizu._pymizu
+    desc = pickle.dumps((identity, (), {}), 4)
+    name, capsule = Q._map_stage(
+        desc, np.arange(4, dtype=np.float64), 4, 1, None, False, 1
+    )
+    before = sys.getrefcount(capsule)
+    view = Q._map_x_view(capsule)
+    assert sys.getrefcount(capsule) == before + 1
+    del capsule
+    gc.collect()
+    assert view.cast("d").tolist() == [0.0, 1.0, 2.0, 3.0]
+
+    exported = memoryview(view)
+    del view
+    gc.collect()
+    assert exported.cast("d").tolist() == [0.0, 1.0, 2.0, 3.0]
+    attached = Q._map_open(name)
+    Q._map_close(attached)
+    del exported
+    gc.collect()
+    assert_map_region_unlinked(name)
+
+
+def test_map_x_view_survives_explicit_close():
+    import gc
+    import pickle
+
+    Q = pymizu._pymizu
+    desc = pickle.dumps((identity, (), {}), 4)
+    name, capsule = Q._map_stage(
+        desc, np.arange(4, dtype=np.float64), 4, 1, None, False, 1
+    )
+    view = Q._map_x_view(capsule)
+    Q._map_close(capsule)
+    assert view.cast("d").tolist() == [0.0, 1.0, 2.0, 3.0]
+    del view, capsule
+    gc.collect()
+    assert_map_region_unlinked(name)
+
+
 def test_map_next_gates():
     import pickle
 
@@ -1984,6 +2028,7 @@ def test_map_output_area_absent():
             Q._map_gather_view(capsule)
     finally:
         Q._map_close(capsule)
+    assert_map_region_unlinked(name)
 
 
 def test_map_gather_into():
@@ -2091,6 +2136,19 @@ def test_map_probe_x_no_conversion_row():
     )
 
 
+def test_map_close_before_view_creation_releases_context():
+    import pickle
+
+    Q = pymizu._pymizu
+    desc = pickle.dumps((identity, (), {}), 4)
+    name, capsule = Q._map_stage(desc, None, 3, 1, np.empty(1), False, 1)
+    Q._map_close(capsule)
+    Q._map_close(capsule)
+    with pytest.raises(pymizu.MizuError, match="not a map context"):
+        Q._map_gather_view(capsule)
+    assert_map_region_unlinked(name)
+
+
 def test_map_view_buffer_formats():
     import ctypes
     import pickle
@@ -2124,18 +2182,29 @@ def test_map_view_buffer_formats():
         Q._map_close(capsule)
 
 
-def test_map_view_arrow_export_after_close():
-    # the export re-validates the map context it owns: closed is an
-    # informative error, never a dangling read
+def test_map_close_after_view_creation_preserves_view():
+    import gc
     import pickle
 
     Q = pymizu._pymizu
     desc = pickle.dumps((identity, (), {}), 4)
     name, capsule = Q._map_stage(desc, None, 3, 1, np.empty(1), False, 1)
+    Q._map_write(capsule, 0, [1.0, 2.0, 3.0])
     view = Q._map_gather_view(capsule)
+    exported = memoryview(view)
     Q._map_close(capsule)
-    with pytest.raises(pymizu.MizuError, match="not a map context"):
-        view.__arrow_c_array__()
+    Q._map_close(capsule)
+    assert Q._map_header(capsule)["out_elt"] == 8
+    assert Q._map_gather(capsule) == np.array([1.0, 2.0, 3.0]).tobytes()
+    scap, acap = view.__arrow_c_array__()
+    del scap, acap
+
+    del view, capsule
+    gc.collect()
+    assert exported.tolist() == [1.0, 2.0, 3.0]
+    del exported
+    gc.collect()
+    assert_map_region_unlinked(name)
 
 
 def test_map_hook_signatures():
