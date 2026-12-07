@@ -243,6 +243,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <ul>
 <li>Commit messages are a single-line subject, no body.</li>
 <li>New behavior needs a test. Task callables used in pool tests belong in <code>tests/helpers.py</code>, not the test module, because pickle sends them by reference and the spawned workers must import them.</li>
+<li>For every new wire-format, ordering, lifetime, or memory-safety invariant, add a test, assertion, or other executable check.</li>
 <li>Never edit <code>src/vendor/libmizu/</code> by hand. Changes go upstream to <a href="https://github.com/shikokuchuo/libmizu">libmizu</a> and land here via <code>tools/vendor-libmizu.sh</code>.</li>
 <li>Cross-language tests skip unless <code>Rscript</code> and the R <code>mizu</code> package are installed.</li>
 </ul>

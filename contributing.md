@@ -23,6 +23,7 @@ Conventions:
 
 - Commit messages are a single-line subject, no body.
 - New behavior needs a test. Task callables used in pool tests belong in `tests/helpers.py`, not the test module, because pickle sends them by reference and the spawned workers must import them.
+- For every new wire-format, ordering, lifetime, or memory-safety invariant, add a test, assertion, or other executable check.
 - Never edit `src/vendor/libmizu/` by hand. Changes go upstream to [libmizu](https://github.com/shikokuchuo/libmizu) and land here via `tools/vendor-libmizu.sh`.
 - Cross-language tests skip unless `Rscript` and the R `mizu` package are installed.
 
