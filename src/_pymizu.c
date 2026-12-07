@@ -4592,7 +4592,7 @@ static int leaf_descriptor(MizuShmOwner *owner, const char *path,
   d->length = e.length;
   d->attrs_size = e.attrs_size;
   d->na_free = mizu_valid_kind(e.valid) == MIZU_VALIDITY_NA_FREE &&
-    (mizu_type_elt_size(tag) != 0 || tag == MIZU_MIZL_TAG_REMOTE);
+    (mizu_ext_atomic_tag_ok(tag) || tag == MIZU_MIZL_TAG_REMOTE);
   return 0;
 }
 

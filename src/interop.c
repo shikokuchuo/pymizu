@@ -3197,10 +3197,15 @@ fail:
    region's bitmap, {0, -1} marks known-NA-free, {0, 0} leaves the lazy
    sentinel scan. */
 static void tree_valid(fcol *c, const uint8_t *base, const int64_t valid[2]) {
-  if (valid[0] > 0) {
+  switch (mizu_valid_kind(valid)) {
+  case MIZU_VALIDITY_BITMAP:
     fcol_set_valid(c, (uint8_t *) (base + valid[0]), valid[1]);
-  } else if (mizu_valid_kind(valid) == MIZU_VALIDITY_NA_FREE) {
+    break;
+  case MIZU_VALIDITY_NA_FREE:
     c->known_free = 1;
+    break;
+  case MIZU_VALIDITY_LAZY:
+    break;
   }
 }
 
@@ -3387,7 +3392,7 @@ static int tree_column_remote(const uint8_t *base, const mizu_mizl_entry *e,
       goto corrupt_release;
     const int32_t rtag = ref.sexptype & ~(int32_t) MIZU_MIZL_S4;
     na_free = mizu_valid_kind(ref.valid) == MIZU_VALIDITY_NA_FREE &&
-      (mizu_type_elt_size(rtag) != 0 || rtag == MIZU_MIZL_TAG_REMOTE);
+      (mizu_ext_atomic_tag_ok(rtag) || rtag == MIZU_MIZL_TAG_REMOTE);
   }
 
   if (ref.length != e->length || ref.attrs_size != e->attrs_size ||
