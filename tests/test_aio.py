@@ -211,7 +211,7 @@ def test_channel_quantum_split():
 
 def test_channel_signal_coalesces_into_one_wake(monkeypatch):
     # two armed transitions while a wake is still queued collapse to one
-    # scheduled drain: nothing is lost, order is preserved
+    # scheduled drain; a late listener callback may schedule one empty drain
     host, peer = chan_pair()
     try:
 
@@ -223,12 +223,14 @@ def test_channel_signal_coalesces_into_one_wake(monkeypatch):
             host._h._notify_rearm()  # re-arm ahead of the drain
             peer.send(2)  # transition 2: coalesces into the queued wake
             f2 = host.recv_async()
+            wakes = [c for c in calls if c[0].__name__ == "_notify_trampoline"]
+            assert len(wakes) == 1
             assert await f1 == 1
             assert await f2 == 2
             assert peer.info()["notify_sends"] == 2
             host.destroy()  # unwatch synchronizes the listener's queue
             wakes = [c for c in calls if c[0].__name__ == "_notify_trampoline"]
-            assert len(wakes) == 1
+            assert len(wakes) in (1, 2)
 
         asyncio.run(main())
     finally:
@@ -1960,7 +1962,8 @@ def test_pool_edge_trigger():
 
 def test_pool_signal_coalesces_into_one_wake(monkeypatch):
     # the submitter word's two armed transitions while a wake is queued
-    # collapse to one scheduled pump: nothing is lost
+    # collapse to one scheduled pump; a late listener callback may schedule
+    # one empty pump
     h = raw_pool()
     wk = _pymizu._pool_worker_join(h.token, 0)
     th = None
@@ -1987,13 +1990,15 @@ def test_pool_signal_coalesces_into_one_wake(monkeypatch):
             while t2.state in ("pending", "running"):
                 assert time.monotonic() < deadline
                 time.sleep(0.001)
+            wakes = [c for c in calls if c[0].__name__ == "_notify_trampoline"]
+            assert len(wakes) == 1
             assert await f1 == 1
             assert await f2 == 4
             assert wk.dump()["local"]["notify_sends"] == 2
             assert blocker.collect(timeout=5) == 0.5
             h.destroy()  # unwatch synchronizes the listener's queue
             wakes = [c for c in calls if c[0].__name__ == "_notify_trampoline"]
-            assert len(wakes) == 1
+            assert len(wakes) in (1, 2)
 
         asyncio.run(main())
     finally:
