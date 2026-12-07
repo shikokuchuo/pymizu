@@ -2440,3 +2440,37 @@ Python-driven cross-language files; 1398 debug/hook passes with two skips;
 1218 Linux ASan/UBSan debug/hook passes with 182 expected environment skips.
 Ruff, format, pyrefly, optimized-interpreter, release-symbol and vendor gates
 are green.
+
+## 2026-12-07 — Task decode allocation reduction (315ed44 + working tree)
+
+A/B isolation, log only: `315ed44` against the task-decode working tree.
+Python 3.14.8, Apple clang 21 with the project's release `-O3 -flto`, M4 Pro;
+fresh isolated non-editable release installs with identical flags and no debug,
+test hooks or sanitizers. Thirty alternating AB/BA pairs per row, three driver
+warmups per arm. No best-known update.
+
+Each task row contains 5000 individually submitted and collected specs:
+`builtins.sorted` with `reverse=True`, or an empty `builtins.list` call. The map
+row contains 100000 direct descriptor reads with one keyword argument. Every
+result is checked.
+
+All spreads are IQR followed by MAD.
+
+| row | baseline median (IQR; MAD) | candidate median (IQR; MAD) | paired difference median (IQR; MAD) | paired ratio median (IQR; MAD) | slower pairs |
+|---|---:|---:|---:|---:|---:|
+| `spec-name` (us/task) | 1.13575 (0.0988667; 0.0268625) | 1.10020 (0.0288146; 0.0161917) | -0.0342458 (0.0849896; 0.0396793) | 0.969603 (0.0702602; 0.0342797) | 7/30 |
+| `spec-empty` (us/task) | 0.896104 (0.114671; 0.0170167) | 0.895708 (0.0841688; 0.0195791) | +0.0017334 (0.0851605; 0.0441709) | 1.00196 (0.0886565; 0.0484029) | 15/30 |
+| `map-desc` (us/read) | 0.234089 (0.00965042; 0.00461937) | 0.214624 (0.00703906; 0.00371833) | -0.0155412 (0.0130643; 0.00467354) | 0.932753 (0.0542657; 0.0200582) | 0/30 |
+
+The named-call and map-descriptor rows favor the candidate in 23 and 30 pairs,
+respectively. The empty-call row is neutral, with 15/30 slower pairs and its
+paired difference inside the observed spread; the removed dummy allocation has
+no repeatable timing cost.
+
+Status: 207 focused release and 207 focused debug/hook passes; 1338 full-suite
+release passes with 65 expected skips and one pool-stop timeout warning in
+executor-test cleanup. The warning came from two tests whose fixed five-second
+tasks raced the five-second stop deadline. Externally released blockers removed
+the race; both cases passed 30 warning-free repetitions, and all 43 executor
+tests passed with warnings promoted to errors. Ruff, format, pyrefly and
+release-symbol gates are green.

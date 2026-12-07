@@ -503,6 +503,15 @@ def test_spec_kwargs_vectorcall():
     with pymizu.Pool.create(1) as pool:
         t = pool.submit(pymizu.call("numpy.mean", [1, 2, 3], axis=0))
         assert t.collect(timeout=10) == 2.0
+        t = pool.submit(pymizu.call("numpy.mean", a=[1, 2, 3]))
+        assert t.collect(timeout=10) == 2.0
+
+
+def test_spec_empty_call():
+    with pymizu.Pool.create(1) as pool:
+        assert (
+            pool.submit(pymizu.call("builtins.list")).collect(timeout=10) == []
+        )
 
 
 def test_spec_ref_args_need_taskref():
@@ -589,10 +598,13 @@ def test_task_run_malformed_streams():
                 t.collect(timeout=15)
 
 
-def test_task_run_validates_before_named_resolution():
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"x": 1}], ids=["no-keywords", "one-keyword"]
+)
+def test_task_run_validates_before_named_resolution(kwargs):
     raw = (
         _pymizu._write_task(
-            "pymizu_missing_validation_module.fn", 0, (), {}, 3, 7
+            "pymizu_missing_validation_module.fn", 0, (), kwargs, 3, 7
         )
         + b"\x00"
     )
@@ -603,6 +615,18 @@ def test_task_run_validates_before_named_resolution():
         ) as ei:
             t.collect(timeout=15)
     assert "ModuleNotFoundError" not in str(ei.value)
+
+
+def test_task_run_rejects_duplicate_named_keys():
+    base = _pymizu._write_task("math.sqrt", 0, (), {"a": 1, "b": 2}, 3, 7)
+    off = helpers.task_field_offsets(base)
+    b = bytearray(base)
+    assert b[off["keys"][1]] == ord("b")
+    b[off["keys"][1]] = ord("a")
+    with pymizu.Pool.create(1) as p:
+        t = p._h.submit(bytes(b), None)
+        with pytest.raises(pymizu.TaskError, match="a duplicate dict key"):
+            t.collect(timeout=15)
 
 
 def test_read_task_malformed_named():

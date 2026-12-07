@@ -7105,8 +7105,16 @@ static int ixt_next(mizu_ix *cur, mizu_ix_item *it) {
    not the cursor's, and the texts record through the TLS slot, surfacing
    here through ixt_stop_tls like any cursor failure. */
 
+static PyObject *ixt_duplicate_key(PyObject *ko) {
+  Py_DECREF(ko);
+  PyErr_SetString(MizuError, "pymizu: malformed task stream: a "
+                  "duplicate dict key");
+  return NULL;
+}
+
 /* One named-argument key: a bare string under the duplicate-key rule (the
-   builder's check — the cursor holds no key set). */
+   builder's check — the cursor holds no key set). NULL skips the set when
+   the stream's key count makes a duplicate impossible. */
 static PyObject *ixt_key(mizu_ix *cur, PyObject *keyset) {
   mizu_ix_item key;
   if (ixt_next(cur, &key) < 0) return NULL;
@@ -7114,22 +7122,29 @@ static PyObject *ixt_key(mizu_ix *cur, PyObject *keyset) {
      2*count parity), kind and key flag guaranteed */
   PyObject *ko = PyUnicode_FromStringAndSize((const char *) key.ptr,
                                              (Py_ssize_t) key.len);
-  if (ko == NULL) return NULL;
+  if (ko == NULL || keyset == NULL) return ko;
   int dup = PySet_Contains(keyset, ko);
   if (dup < 0) {
     Py_DECREF(ko);
     return NULL;
   }
-  if (dup) {
-    Py_DECREF(ko);
-    PyErr_SetString(MizuError, "pymizu: malformed task stream: a "
-                    "duplicate dict key");
-    return NULL;
-  }
+  if (dup) return ixt_duplicate_key(ko);
   if (PySet_Add(keyset, ko) < 0) {
     Py_DECREF(ko);
     return NULL;
   }
+  return ko;
+}
+
+static PyObject *ixt_dict_key(mizu_ix *cur, PyObject *dict) {
+  PyObject *ko = ixt_key(cur, NULL);
+  if (ko == NULL) return NULL;
+  int dup = PyDict_Contains(dict, ko);
+  if (dup < 0) {
+    Py_DECREF(ko);
+    return NULL;
+  }
+  if (dup) return ixt_duplicate_key(ko);
   return ko;
 }
 
@@ -7208,10 +7223,12 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
     goto out;
   }
   nargs = (size_t) pos.count;
-  args = PyMem_Malloc((nargs != 0 ? nargs : 1) * sizeof(PyObject *));
-  if (args == NULL) {
-    PyErr_NoMemory();
-    goto out;
+  if (nargs != 0) {
+    args = PyMem_Malloc(nargs * sizeof(PyObject *));
+    if (args == NULL) {
+      PyErr_NoMemory();
+      goto out;
+    }
   }
   for (size_t i = 0; i < nargs; i++) {
     PyObject *v = ixr_value(&cur, &mode);
@@ -7224,8 +7241,10 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
   }
   nkw = (size_t) named.count;
   if (nkw != 0) {
-    keyset = PySet_New(NULL);
-    if (keyset == NULL) goto out;
+    if (nkw > 1) {
+      keyset = PySet_New(NULL);
+      if (keyset == NULL) goto out;
+    }
     kwnames = PyTuple_New((Py_ssize_t) nkw);
     if (kwnames == NULL) goto out;
     PyObject **grown = PyMem_Realloc(args, (nargs + nkw) * sizeof(PyObject *));
@@ -7271,8 +7290,11 @@ PyObject *pymizu_ix_task_run(const uint8_t *src, size_t n,
 out:
   if (ok) {
     if (kind == MIZU_IX_TASK_NAME) {
-      result = PyObject_Vectorcall(fn, args, (Py_ssize_t) nargs,
-                                   nkw != 0 ? kwnames : NULL);
+      if (nargs == 0 && nkw == 0)
+        result = PyObject_CallNoArgs(fn);
+      else
+        result = PyObject_Vectorcall(fn, args, (Py_ssize_t) nargs,
+                                     nkw != 0 ? kwnames : NULL);
     } else {
       PyObject *cs = PyUnicode_FromStringAndSize((const char *) code.ptr,
                                                  (Py_ssize_t) code.len);
@@ -7300,7 +7322,7 @@ PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n) {
   if (mizu_ixt_open(&cur, src, n, &it, MIZU_IX_TASK_SOURCE) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_code(&cur, &code) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_list(&cur, &pos) != MIZU_OK) return ixt_stop_tls();
-  PyObject *positional = NULL, *kwargs = NULL, *keyset = NULL, *out = NULL;
+  PyObject *positional = NULL, *kwargs = NULL, *out = NULL;
   positional = PyList_New((Py_ssize_t) pos.count);
   if (positional == NULL) return NULL;
   for (uint64_t i = 0; i < pos.count; i++) {
@@ -7314,10 +7336,8 @@ PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n) {
   }
   kwargs = PyDict_New();
   if (kwargs == NULL) goto fail;
-  keyset = PySet_New(NULL);
-  if (keyset == NULL) goto fail;
   for (uint64_t j = 0; j < named.count; j++) {
-    PyObject *ko = ixt_key(&cur, keyset);
+    PyObject *ko = ixt_dict_key(&cur, kwargs);
     if (ko == NULL) goto fail;
     PyObject *v = ixr_value(&cur, &mode);
     if (v == NULL) {
@@ -7345,12 +7365,10 @@ PyObject *pymizu_ix_read_task_components(const uint8_t *src, size_t n) {
     out = Py_BuildValue("(i i N N N N)", (int) it.target,
                         (int) it.task_kind, idn, cs, positional, kwargs);
   }
-  Py_XDECREF(keyset);
   return out;
 fail:
   Py_XDECREF(positional);
   Py_XDECREF(kwargs);
-  Py_XDECREF(keyset);
   return NULL;
 }
 
@@ -7852,7 +7870,7 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
   }
   if (mizu_ixt_want_code(&cur, &code) != MIZU_OK) return ixt_stop_tls();
   if (mizu_ixt_want_list(&cur, &pos) != MIZU_OK) return ixt_stop_tls();
-  PyObject *positional = NULL, *kwargs = NULL, *keyset = NULL, *x = NULL;
+  PyObject *positional = NULL, *kwargs = NULL, *x = NULL;
   PyObject *cs = NULL, *out = NULL;
   positional = PyList_New((Py_ssize_t) pos.count);
   if (positional == NULL) goto fail;
@@ -7867,10 +7885,8 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
   }
   kwargs = PyDict_New();
   if (kwargs == NULL) goto fail;
-  keyset = PySet_New(NULL);
-  if (keyset == NULL) goto fail;
   for (uint64_t j = 0; j < named.count; j++) {
-    PyObject *ko = ixt_key(&cur, keyset);
+    PyObject *ko = ixt_dict_key(&cur, kwargs);
     if (ko == NULL) goto fail;
     PyObject *v = ixr_value(&cur, &mode);
     if (v == NULL) {
@@ -7893,12 +7909,10 @@ PyObject *pymizu_ix_read_map_desc(const uint8_t *src, size_t n) {
   if (cs == NULL) goto fail;
   out = Py_BuildValue("(i N N N N)", (int) it.task_kind, cs, positional,
                       kwargs, x);
-  Py_XDECREF(keyset);
   return out;
 fail:
   Py_XDECREF(positional);
   Py_XDECREF(kwargs);
-  Py_XDECREF(keyset);
   Py_XDECREF(x);
   Py_XDECREF(cs);
   return NULL;

@@ -1684,6 +1684,14 @@ def test_map_desc_hooks():
     )
     b = _pymizu._map_desc_write("os.getpid", 1, (), {}, None, 2)
     assert _pymizu._map_desc_read(b) == (1, "os.getpid", [], {}, None)
+    b = bytearray(
+        _pymizu._map_desc_write("math.sqrt", 0, (), {"a": 1, "b": 2}, None, 1)
+    )
+    key = _ix_key("b")
+    pos = b.index(key)
+    b[pos : pos + len(key)] = _ix_key("a")
+    with pytest.raises(pymizu.MizuError, match="a duplicate dict key"):
+        _pymizu._map_desc_read(bytes(b))
     with pytest.raises(pymizu.DeclinedError):
         _pymizu._map_desc_write("m.f", 0, (), {}, [object()], 1)
     with pytest.raises(TypeError, match="expects"):

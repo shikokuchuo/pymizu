@@ -10,7 +10,13 @@ import threading
 import time
 
 import pytest
-from tests.helpers import fail_at, sleep_ident, square, wait_until
+from tests.helpers import (
+    fail_at,
+    sleep_ident,
+    square,
+    wait_for_file,
+    wait_until,
+)
 
 import pymizu
 
@@ -231,10 +237,11 @@ def test_full_slot_waits_for_outside_collect_release():
         p.stop()
 
 
-def test_full_slot_wait_wakes_on_shutdown(monkeypatch):
+def test_full_slot_wait_wakes_on_shutdown(monkeypatch, tmp_path):
     p = pymizu.Pool.create(1, max_submitters=1, result_slots=1)
     ex = pymizu.PoolExecutor(p)
-    first = ex.submit(sleep_ident, 5)
+    marker = tmp_path / "release"
+    first = ex.submit(wait_for_file, str(marker))
     attempted = threading.Event()
     exec_submit = ex._exec_submit
 
@@ -252,14 +259,16 @@ def test_full_slot_wait_wakes_on_shutdown(monkeypatch):
                 pending.result(timeout=5)
         assert first.cancelled()
     finally:
+        marker.touch()
         ex.shutdown(wait=False, cancel_futures=True)
-        p.stop()
+        assert p.stop() is True
 
 
-def test_full_slot_wait_wakes_on_failure(monkeypatch):
+def test_full_slot_wait_wakes_on_failure(monkeypatch, tmp_path):
     p = pymizu.Pool.create(1, max_submitters=1, result_slots=1)
     ex = pymizu.PoolExecutor(p)
-    first = ex.submit(sleep_ident, 5)
+    marker = tmp_path / "release"
+    first = ex.submit(wait_for_file, str(marker))
     attempted = threading.Event()
     exec_submit = ex._exec_submit
 
@@ -281,8 +290,9 @@ def test_full_slot_wait_wakes_on_failure(monkeypatch):
             first.result(timeout=5)
         assert exc_info.value is err
     finally:
+        marker.touch()
         ex.shutdown(wait=False, cancel_futures=True)
-        p.stop()
+        assert p.stop() is True
 
 
 def test_done_callback_full_slot_submit_raises(monkeypatch):
