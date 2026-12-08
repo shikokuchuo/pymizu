@@ -144,9 +144,11 @@ dtype map (`wire_type_of`) is width-exact:
 uint8/float64/int32/int64/complex128 -> RAW/REAL/INT/INT64/CPLX; int64
 is a native wire tag (`MIZU_TYPE_INT64` 32, `INT64_MIN` the missing
 sentinel, no per-element scan), not a conversion. The conversion pass
-(`cvt_for_buffer` / the core's `mizu_cvt_for_arrow`) is channel-scoped
-and serves only the non-identity dtypes (uint64 past 2^53 warns to
-`NA_real_`; narrow ints widen; bool byte-expands). Reads dispatch on
+(`cvt_for_buffer` / the core's `mizu_cvt_for_arrow`) is foreign-only —
+channels and mixed-language pool/map paths — and serves only the
+non-identity dtypes (uint64 converts to INT64 exactly through
+`INT64_MAX`, then warns to `MIZU_NA_INT64`; narrow ints widen; bool
+byte-expands). Reads dispatch on
 the first byte across the three magics; R streams get an informative
 "R payload" error. `_read_stream` exposes the stream parser for
 tests.

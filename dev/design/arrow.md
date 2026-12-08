@@ -47,8 +47,8 @@ generic tree
 walk resolves through `mizu_py_view_resolve_checked_depth`. Both
 remote-leaf decode sites (`tree_column_remote` and `tree_walk`'s REF
 branch) bound the identifier span explicitly ahead of the stack copy:
-the 255 cap in the vendored directory read is the ext tier's and may
-change without deprecation.
+the 255-byte `MIZU_REF_ID_MAX` cap is stable public wire surface in
+`mizu.h`, not an ext-tier limit that can change independently.
 
 ## Arrow interop
 

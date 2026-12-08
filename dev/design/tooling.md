@@ -27,8 +27,8 @@ no-evaluation. `make test-debug-hooks` runs the full suite against combined
 debug + hook objects, including the aborting assertion probe.
 `Pool.dump()["tasks"][*]["waiter"]` is the stale-announce oracle.
 `make check-release-hooks` forces release restoration and rejects every
-injector, stop-hook, test-only Arrow, and debug assertion symbol while
-requiring production `mizu_arrow_write`. `tools/test-sanitize.sh` builds every
+injector, stop-hook, view-protection hook, test-only Arrow, and debug
+assertion symbol while requiring production `mizu_arrow_write`. `tools/test-sanitize.sh` builds every
 binding and vendored TU with debug assertions, hooks, and clang ASan/UBSan,
 then runs the full suite with spawned processes inheriting the runtime;
 CPython leak detection stays off. Set `PYMIZU_SAN_TEST_TARGET` for a focused
