@@ -1,0 +1,79 @@
+# Test fixtures and helpers
+
+The rules every test run needs are in `AGENTS.md`; this file covers the fixtures and the per-area test notes.
+This file covers the Python binding.
+Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
+interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
+normative in `../libmizu/DESIGN.md`.
+Keep this file current in the same change that alters the behaviour it describes.
+
+## Interchange fixtures
+
+`tests/ix_notation.py` loads the vendored corpus and the hand-authored
+`attribute-shapes.txt` verdict table. `tests/test_interop.py` consumes every
+attribute table ID exactly once through `_read_stream`: accepted rows match
+the independently parsed notation home, rejected rows raise `MizuError`,
+and intentional mizu/pymizu verdict asymmetries stay fixture-driven.
+
+## In-process workers
+
+A worker's outcome that no spawned worker can produce on cue runs on an
+in-process worker instead: `_pool_worker_join(token, slot)` on a
+`_pool_new` pool, `run()` + `leave()` in a daemon thread (the `leave()`
+is what lets the controller's `stop()` return cleanly), the test-only
+`_exec_fail(1|2)` arm on the worker handle forcing the decode-failure /
+vanished-payload (LOST publish) branch (`tests/test_pool.py`
+`test_task_lost`).
+
+## pytest configuration and coverage
+
+pytest is configured in `pyproject.toml`: `minversion = "9.0"`,
+`testpaths = ["tests"]`, `addopts = ["-ra", "--durations=10"]`, and the
+four strictness keys written out (`strict_config`, `strict_markers`,
+`strict_xfail`, `strict_parametrization_ids`) rather than the `strict`
+umbrella, which auto-enables strictness options future pytest releases
+add — CI installs pytest unpinned. No custom markers exist to declare.
+Coverage excludes `if TYPE_CHECKING:` blocks.
+
+Coverage: `coverage run -m pytest tests/`; `conftest.py` arms the
+spawned child/worker interpreters via `COVERAGE_PROCESS_START` so they
+measure themselves too.
+
+## Cross-language tests
+
+Cross-language cases (`tests/test_crosslang.py` +
+`tests/r_host_roundtrip.R`, real user programs as MIZU_DROP_SOURCE
+drops both directions) skip unless `Rscript` and an installed R `mizu`
+with the source-drop path are present. The `r_mizu` fixture dogfoods
+the shipped `pymizu.r_launcher()` — it catches the `MizuError` as the
+skip, so the probe logic has exactly one home (`_r.py`);
+`test_r_launcher_missing_rscript` runs without R.
+`tests/test_crosslang_pool.py` / `tests/test_crosslang_map.py` drive
+real R workers (`pymizu.r_launcher()` fixtures) for the mixed-pool and cross-language-map acceptance gates.
+
+## Other suites
+
+`tests/test_no_numpy.py` exercises the numpy-less paths in a subprocess
+whose PYTHONPATH shim makes `import numpy` raise ImportError (the
+`_TAG_MV` memoryview rows standing in for `_TAG_NP`), in both the
+driver and its spawned workers. `tests/test_prune.py` hard-kills a
+creator to test `prune()`; `tests/test_trace.py` covers the trace hook;
+`tests/test_arrow.py` covers the Arrow exchange.
+
+`tests/test_aio.py` covers the asyncio surface: `asyncio.run` unit
+legs, the edge-trigger accounting (`notify_sends` on `Channel.info()`
+and `Pool.dump()["local"]` — an in-process channel pair publishes from
+the loop thread synchronously, an in-process worker publishes behind
+a busy-waited loop, so the burst deterministically beats the drain),
+quantum splitting, cancellation detachment, and the one-consumer
+refusals. Its in-process pool legs use `_pool_new` +
+`_pool_worker_join` (the worker's `run()` in a daemon thread).
+
+## Channel teardown
+
+Channel tests: `close_signal()` is the PEER's verb — the host calling
+it short-circuits its OWN recv (the shared closed word checks either
+bit, so the host's recv reports CLOSED once its rx ring drains). The
+canonical echo teardown is a peer that breaks on a stop value (the
+child epilogue's close then lands CLOSED) or reads the echoes before
+signalling.

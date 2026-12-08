@@ -1,0 +1,126 @@
+# `Pool.map`
+
+Sources: `src/map.c`, `src/pymap.h`, `python/pymizu/_map.py`, and the vendored core's `morsel.c`.
+This file covers the Python binding.
+Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
+interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
+normative in `../libmizu/DESIGN.md`.
+Keep this file current in the same change that alters the behaviour it describes.
+
+## Conventions
+
+Map conventions (`src/map.c`, `python/pymizu/_map.py`):
+- Handle-first (mirrors mizu): `Pool.map()` /
+  `Pool.starmap()` / `PreparedMap.run()` stage + submit and return a
+  `_Map` handle immediately — `handle.collect()` blocks (list, or the
+  `_MapOutView` with `collect="view"`), `handle.collect_async()` /
+  `await handle` resolves one Future (never on a stream map),
+  `handle.cancel()` sets the morsel fail-fast word and cancels the
+  outstanding tasks (`CancelledError` settles a pending collect), and
+  a dropped uncollected handle cancels at GC. One collection per
+  handle. The `timeout=` of `map()`/`run()` bounds SUBMISSION only
+  (mid-submit expiry returns the `TIMEOUT` sentinel, no handle); the
+  collection deadline is `collect(timeout=)`.
+- `_Map` holds the run state for its kind — `empty` (no region or
+  tasks), `blob` (inline chunk tasks), `region` (morsel runners),
+  `stream` (a `_StreamWindow` / `_StreamWindowSpec`, the sliding
+  submit/collect windows split into `refill()` at map time and
+  `drive()` at collect) — plus the run's resolved `seed` /
+  `collect_mode` (named for the `_Map.collect()` method, which a
+  `collect` slot would shadow) and an optional `PreparedMap`
+  back-ref: a clean value collect keeps the stage for the O(1)
+  re-arm, a view collect hands the region to the view, an unclean
+  run drops it (the next run restages fresh).
+- The one-shot (`pool_map`) and prepared (`PreparedMap`) entries
+  share the one path: `_Plan` (the fn/spec, args, template, and
+  chunks gates — a bad `chunks` raises even on an empty x,
+  identically from both entries), `_probe_x` (the raw-x gate),
+  `_write_desc` (the descriptor), `_morsel_geometry`, and
+  `_gather_out` (the template gather; its ownership-transfer flag
+  tells the caller to skip the unlink). The seed shape checks live in
+  `_seed_pair`; `_seed_spec` (the bytes form) and `_seed_wire` (the
+  spec map's i64 pair) build on it. Seed and collect are NOT plan
+  state: `_resolve_seed` / `_resolve_collect` gate them per run — at
+  `map()` for the one-shot, at `run()` for a prepared map — and the
+  run's `_Map` handle carries the resolved forms.
+- One fresh region per map (the core-owned `MIZU_MORSEL_MAGIC`,
+  `MIZU_ABI_VERSION`-keyed).
+  The protocol half — header layout, CLAIM-word claim CAS, AIMD sizing,
+  reset/trim, cancel, lost-set scan — is the core's morsel module
+  (`mizu_morsel_*`, vendored `morsel.c`; one layout for both bindings). Runners are ordinary tasks submitted with
+  `MIZU_ENTRY_RUNNER` via `_Pool._submit_runner`.
+- Runner results ride the typed map-result codec (tag 'm'): `_runner`
+  returns `_pymizu._map_result(hist, vals-or-None)`, and the blob
+  path's `_chunk` and the streaming `_stream_chunk` return
+  `_pymizu._batch_result(batch)` — the three producers. The marker
+  decodes to today's plain objects on the submitter, so the consumers
+  (`_collect_region`'s splice, the blob branch of `Map._collect`,
+  `_StreamWindow.drive`) are unchanged; `_runner_ix` inherits the
+  marker from `_runner`, the stage hook's foreign unwrap keeping an R
+  host on the 'I' writer's plain pair.
+- Cross-language maps: a `pymizu.call` spec as
+  `Pool.map()`'s `fn` always takes the region path (the blob path's
+  chunk tasks are private frames). The descriptor is the `'I'` form
+  (`_pymizu._map_desc_write` / `_map_desc_read`: `list[task, x|nil]`,
+  the spec a nested kind 0/1 task tag); runners submit as kind-2
+  task streams off the submit-private `_RunnerFrame`
+  `(name, ordinal, generation, seed)`: both numeric fields validate as
+  uint32 in C, `pymizu_ix_stage_runner` packs them only in C with
+  `mizu_ix_runner_gen_pack()`, and the seed is nil or the
+  `(seed, offset)` i64 pair. The exec hook dispatches kind 2, unpacks
+  with `mizu_ix_runner_gen_unpack()` and calls
+  `_map._runner_ix(name, ordinal, generation, seed)` — production
+  Python never packs or unpacks the word — so the runner is always
+  same-language as the worker; `_map_ctx`
+  picks the descriptor reader on the first byte, with source-kind
+  specs becoming per-element closures (`_source_fn`, the ast split
+  hoisted per runner, the element bound as `x`). A spec map takes
+  int seeds only (`_seed_wire`: bytes has no i64 form; R workers cap
+  at R's int32 range, checked at the map entry). Foreign collects
+  normalize the R workers' (morsel start, morsel count) histories to
+  element spans (`_runs_to_spans`) for the splice and lost-set scan.
+- The pool-signal capsule is worker-local only (raw addresses — a
+  runner calls `_Pool._signals()` on its own handle, never one from
+  the submitter). The cancel word is the fail-fast store, set by an
+  erroring runner before its ERR publish and by the submitter on
+  timeout/interrupt/death.
+- The stage-side capsule destructor unlinks (GC backstop);
+  `_map_close` is the explicit unlink after collect. Raw-x memoryviews
+  own the context capsule through their exporter, independently of the
+  worker context cache.
+- A runner's error envelope carries the in-flight element index as a
+  fourth tuple element (ordinary `submit` errors stay 3-tuples).
+  Element ranges are 0-based half-open `[lo, hi)` on the Python side
+  (R is 1-based inclusive).
+- `Pool.map(template=...)` stages an n x m output area in the region
+  (header `out_*` fields carved from the pad — the struct stays 128
+  bytes). Runners write results in place (`pymap_write_value`: a
+  matching buffer memcpys, an m == 1 Python scalar converts). Collect
+  is one `_map_gather` memcpy or, with `collect="view"`, a read-only
+  `_MapOutView` exporter that owns the region capsule (unlink defers
+  to view teardown; the stage side drops its reference without
+  `_map_close`). A view-collected context's `view_owned` flag makes any
+  explicit close after that transfer a no-op.
+- Prepared maps: `Pool.map_prepare` stages the recipe once (fn,
+  args, x, template, chunks, stream); `PreparedMap.run(x=, seed=,
+  timeout=, collect=)` supplies the execution context per run —
+  mirroring mizu's `mizu_map_run()` (the seed rides the run's runner
+  payloads, never the staged region, so reseeding a run is free;
+  `seed=None` runs unseeded whatever a previous run took). `run()`
+  re-arms in O(1) (`_map_reset` bumps the generation and re-stamps
+  the CLAIM array; the runner payload carries the run's generation,
+  so a prior run's straggler fails its first-call CAS) and returns
+  the run's `_Map` handle. A view-collected run restages into a
+  fresh region.
+- The element loop is Python (`_run_batch`, `_map_write` on the
+  template path); the unseeded path runs one try around the loop and
+  calls `fn(get(i))` directly when no args ride along (the index
+  annotation unchanged). A C batch loop removes nothing further: the
+  residual per-element cost is numpy scalar creation plus the user's
+  fn call, which C cannot accelerate without numpy headers.
+- `Pool.map(seed=...)`: deterministic per-element streams of the stdlib
+  `random` module — `random.seed(SHA-256(seed_bytes + (i +
+  offset).to_bytes(8, "little")))`; `seed=(seed, offset)` shifts every
+  element's stream by `offset`. On a spec map the (seed, offset) pair
+  crosses as i64s and the worker rebuilds `str(seed).encode("ascii")`
+  — identical draws to a native int-seeded run.

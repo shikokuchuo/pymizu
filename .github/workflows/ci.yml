@@ -37,6 +37,8 @@ jobs:
         run: python tools/verify_vendor.py
       - name: Test the vendor script and verifier
         run: python -m unittest discover -s tests -p test_vendor_libmizu.py
+      - name: Check AGENTS.md and the design notes
+        run: python tools/check_agents_md.py
 
   debug-hooks:
     runs-on: ubuntu-latest
