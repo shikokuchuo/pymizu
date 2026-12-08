@@ -47,6 +47,8 @@ Conventions:
   [Great Docs](https://posit-dev.github.io/great-docs/).
   `great-docs build` from the repo root builds it (config in
   `docs/great-docs.yml`, guides in `docs/user_guide/`).
+- `dev/design/`: internal design notes, one file per subsystem.
+  `AGENTS.md` says which to read before changing what.
 
 ## Code of conduct
 

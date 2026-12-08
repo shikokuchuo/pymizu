@@ -1,0 +1,152 @@
+# Staging tiers
+
+Sources: `stage_impl` in `src/_pymizu.c`, `src/layout.c`, `src/interop.c`.
+This file covers the Python binding.
+Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
+interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
+normative in `../libmizu/DESIGN.md`.
+Keep this file current in the same change that alters the behaviour it describes.
+
+## Invariants to preserve
+
+`CHAN_CALL` / `POOL_CALL` wrap direct expressions. Keep `zc_loan` guards on
+the stack except at the documented GIL-held and cleanup sites.
+`ixs_arrow_close()` closes and frees pulled Arrow state. Provenance hits hold
+their acquisitions under `pv_lock` through staging and REFHELD writes.
+Unregister defers mapping teardown until those hits release. Pure-C release
+does not take the GIL. Staged SHM_VEC roots use `mizu_stage_spill_get_zc()`
+and private no-clear writers. Direct writers keep the clearing contract.
+Install custom Arrow root metadata only after `mizu_arrow_validate()`.
+
+## Tier order
+
+Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
+1. `None` -> NIL.
+2. Exact-type `str` within the inline budget -> STR1 (UTF-8 payload,
+   `MIZU_CE_UTF8` aux; lone surrogates fall through).
+3. Same-language exact-type bool/int/float -> the codec's scalar rows
+   written directly (`stage_scalar_fast`, ahead of the buffer probe
+   and the codec's container walk; an int past int64 falls through to
+   pickle). Foreign scalars route to the 'I' writer below the buffer
+   tier.
+4. Buffer-protocol objects: a 0-d buffer of an identity dtype (a
+   numpy scalar or 0-d array), same-language only -> the codec's
+   numpy row (`PYMIZU_TAG_NUMPY` 'a': wire type, scalar/0-d form,
+   element bytes), read back as the exact type — never the raw tier's
+   1-D length-1 array. (An older build's reader errors loudly on the tag.) Otherwise -> the core's raw-tier
+   reservation (`mizu_stage_raw`, vendored `stage_raw.c`): RAWVEC
+   inline, then past max(inline budget, `MIZU_ZC_FLOOR`) SHM_VEC (one
+   MIZH layout write into a spill region, `mizu_stage_retain_zc`
+   storing the producer-loan refcount). The channel keeps the arena
+   copy below `MIZU_ZC_FLOOR_RAW` and under churn; the pool frames
+   RAWSPILL as a named region. A NULL reservation falls through to
+   pickle. Ahead of the reservation, a read-only buffer is checked
+   for a received view re-sent whole (`stage_ref`: a `_ShmView`, or a
+   numpy array whose `.base` chain ends in one over the view's exact
+   bytes at its wire type — an LGL view read as int32 included): it
+   crosses as REF (the region name, zero payload bytes) after
+   `MIZU_ZC_FLAG_REFHELD` is OR'd into the region's flags word. A
+   slice, reshape or dtype view goes by value; writable buffers never
+   pay the `.base` walk.
+5. Foreign handles (an R peer), the pinned order ahead of the codec
+   and pickle: an exact `Frame` through its cached stage export into
+   the core frame writer (a region past the zc floor, the core's 'I'
+   frame form below it, custom root metadata included; a complex column
+   keeps the binding's by-value frame emitter), then the
+   Arrow front-end (`__arrow_c_array__` first, a struct pair crossing as
+   a one-batch frame, then `__arrow_c_stream__` for stream-only
+   producers), then the layout tiers past the zc floor
+   (`pymizu_stage_layout`, `src/layout.c`): a `list[str | None]` as
+   one MIZS region, a buffer (any strides, identity dtypes) or a
+   temporal array as one MIZH region plus the attrs blob (`dim`,
+   `POSIXct`, `Date`, `difftime`), a `list` / `tuple` / `dict` tree
+   as one MIZL region — buffers and temporals as attributed MIZH
+   leaves, string lists and bare strings as MIZS leaves, scalars in
+   the 'I' codec's wire types, and a re-sendable view element as a
+   remote leaf (directory tag 33: the identifier span, REFHELD OR'd,
+   the referenced column's length / attrs_size / NA claim resolved
+   off the live region, gated per tree on `MIZU_CAP_MIZL_REF`, the
+   node then spending its `63 + 16*n` validity-table tail). The
+   value-exactness whitelist gates every tier — anything outside it
+   declines to the 'I' writer's copy, whose own decline is the
+   send-time DeclinedError.
+6. `_TaskFrame` (the `Pool.submit` payload marker, a tuple subclass
+   built only through the `_task_frame` factory) -> the structured
+   frame codec (`PYMIZU_TAG_TASK`): fn by module+qualname reference
+   (exact function/builtin, no `<` in the qualname, module not
+   `__main__`) or its own protocol-4 pickle; args/kwargs as codec
+   scalars, None, one flat container level, or buffer leaves — inline
+   bytes, or past the zc floor a SHM_VEC region named by a BUFREF leaf
+   (at most one region leaf per frame, the stream then inline-only:
+   the core's staging seam holds a single spill checkout). A BUFREF
+   argument arrives as a read-only view. An exact `Frame` leaf (the
+   same nesting rule) past the zc floor stages as a FRAMEREF leaf
+   (`PYMIZU_TAG_FRAMEREF` 'F': the region's SHM_VEC aux verbatim, then
+   the name) — `pymizu_frame_stage_mizl` writes one MIZL region into
+   the same single checkout (the shared `fp->ref` budget), the size
+   pass gating on `frame_data_size`'s column-body lower bound
+   (interop_frame.c, declared in pyframe.h); a below-floor frame,
+   churn, a declined write (a complex column has no Arrow export), or
+   a second region-sized leaf sends the whole tuple to pickle. The
+   read arm rides `read_shm_vec` (a region-backed Frame, the
+   `ctx->gone` discipline); an adopted (from_arrow) Frame needs no
+   special casing. A region-backed Frame that is its region's root
+   (`mizu_py_frame_loan_borrowed`; `MizuFrame.loan_root` — a frame nested in a
+   received list tree shares the tree's region and never goes by name,
+   here or at the top-level REF) stages by name instead: the same leaf
+   with aux 0 and the region's own name (the REF read's wrap, no
+   cross-check), REFHELD marked at emit. It takes no checkout, so it
+   spends no `fp->ref` budget and the stream may spill; the stage pins
+   the task tuple (`mizu_stage_pin`, released by `py_drop` at the
+   claim-side release) and stamps no keeperless claim, so the region
+   cannot recycle under a name in flight.
+7. `_MapResult` (the map runner result marker, a tuple subclass built
+   only through the `_map_result` / `_batch_result` factories — the
+   `_TaskFrame` pattern; the stage hook sits ahead of the foreign
+   branch, not with the other frame checks) -> the typed map-result
+   codec (`PYMIZU_TAG_MAPRES` 'm'): form 1 the morsel runner's
+   (hist, vals) — the (lo, hi) pairs then one leaf per batch — form 0
+   the blob / streaming chunk's one bare batch leaf. A batch of
+   matching scalars crosses as a typed leaf (wire type, np form,
+   shape, m, count, then the raw element bytes): exact Python
+   float/int/complex (np 0) or numpy scalars (np 1, the wire type's
+   canonical scalar class on read — the numpy row's discipline),
+   tuples/lists of m included; anything else (a type change
+   mid-batch, an int past int64, bool, str, None, an unmappable numpy
+   dtype) pickles per batch. An np 1 leaf read without numpy raises a
+   named MizuError (the unpickle ModuleNotFoundError's parity). On a
+   foreign handle the marker unwraps to its plain form for the 'I'
+   writer — a foreign submitter (an R host driving Python workers
+   through a spec map) receives today's objects. An old build's
+   reader errors loudly on the tag, the numpy row's discipline.
+8. The compact binary codec (`MIZU_PYMIZU_CODEC_MAGIC` 0x50 'P',
+   defined in the vendored `mizu_ext.h` next to mizu's own
+   `MIZU_CODEC_MAGIC` 0x52 'R' — one registry for both bindings): bool,
+   int64-bounded int, float, str, bytes, None, and one flat
+   list/tuple/dict level of those, capped at 64 elements. Exact-type
+   checks throughout, so subclasses keep their pickle semantics;
+   anything else falls back.
+9. Pickle protocol 4 over INLINE/ARENA/SHM_RAW.
+
+The core's `mizu_stage_bytes` owns INLINE/ARENA/SHM_RAW reservation;
+`mizu_py_stage_reserve` adds only Python overflow/error translation, and
+direct inline writes stay in place. NIL policy, exact write-count checks,
+custom aux and reference-bearing headers stay binding-side. A complete
+self-contained INLINE stream stamps `MIZU_AUX_F_KEEPERLESS` only after its
+write; these streams commit no retain-table entry of their own, and a
+by-reference leaf's zc loan rides the claim-side release machinery, not
+the keeper-drop reap.
+
+The buffer gate requests `PyBUF_ND | PyBUF_FORMAT` and verifies
+C-contiguity as `strides == NULL` — never `PyBUF_C_CONTIGUOUS`, which
+implies WRITABLE and would reject a read-only view echoing back. Its
+dtype map (`wire_type_of`) is width-exact:
+uint8/float64/int32/int64/complex128 -> RAW/REAL/INT/INT64/CPLX; int64
+is a native wire tag (`MIZU_TYPE_INT64` 32, `INT64_MIN` the missing
+sentinel, no per-element scan), not a conversion. The conversion pass
+(`cvt_for_buffer` / the core's `mizu_cvt_for_arrow`) is channel-scoped
+and serves only the non-identity dtypes (uint64 past 2^53 warns to
+`NA_real_`; narrow ints widen; bool byte-expands). Reads dispatch on
+the first byte across the three magics; R streams get an informative
+"R payload" error. `_read_stream` exposes the stream parser for
+tests.

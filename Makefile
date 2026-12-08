@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 
 .PHONY: help install test test-hooks test-debug-hooks check-release-hooks \
-	verify-vendor lint check-format type-check check build docs docs-preview clean \
+	verify-vendor check-notes lint check-format type-check check build docs docs-preview clean \
 	clean-build clean-pyc clean-test
 
 help: ## Show this help message
@@ -38,6 +38,9 @@ check-release-hooks: ## rebuild release and prove all hook symbols are absent
 
 verify-vendor: ## verify vendored sources and fixtures without regenerating
 	python tools/verify_vendor.py
+
+check-notes: ## verify AGENTS.md and dev/design against the tree
+	python tools/check_agents_md.py
 
 lint: ## ruff format + ruff check --fix
 	ruff format python tests benchmarks

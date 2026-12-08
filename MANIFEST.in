@@ -1,13 +1,17 @@
 # setuptools_scm's file finder supplies every tracked file; this file only
-# narrows. Keep the sdist to the package, its tests and tools: agent notes,
-# CI, pre-commit and coverage config, the Makefile, the docs sources, the
-# agent skill and the benchmarks are checkout-only.
+# narrows. Keep the sdist to the package, its tests and tools: agent notes
+# (with their design notes and checker), CI, pre-commit and coverage config,
+# the Makefile, the docs sources, the agent skill and the benchmarks are
+# checkout-only.
 exclude AGENTS.md
+exclude tools/check_agents_md.py
+exclude tools/agents_md_allow.txt
 exclude .gitignore
 exclude .pre-commit-config.yaml
 exclude codecov.yml
 exclude Makefile
 prune .github
 prune benchmarks
+prune dev
 prune docs
 prune skills

@@ -1,0 +1,61 @@
+# Arrow frame paths
+
+Sources: `src/interop.c`, `src/interop_frame.c`, `src/shmframe.c`, and the vendored core's `arrow.c`.
+This file covers the Python binding.
+Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
+interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
+normative in `../libmizu/DESIGN.md`.
+Keep this file current in the same change that alters the behaviour it describes.
+
+## Frame writer
+
+The Arrow → MIZL frame writer is the vendored core's `arrow.c`
+(`mizu_arrow_open` / `_open_vector` / `_remote` / `_root_blob` / `_tz` /
+`_stage`, the `mizu_cvt_*` kernels): pymizu keeps only the stream pull
+(`ixs_pull`),
+the tier-attempt predicate, the provenance registry and the REF
+emits. Both frame paths — the foreign `__arrow_c_stream__` front-end
+and the same-language exact-`Frame` branch — classify/vet through
+`mizu_arrow_open`; the non-struct `single` path wraps itself as a
+one-column `+s` struct and opens through `mizu_arrow_open_vector`, which
+leaves off the frame's automatic-row.names bound. The core's
+`mizu_arrow` borrows the ArrowArray structs AND the `batches` pointer
+array — both must outlive the handle until `mizu_arrow_close`
+(`ixs_arrow_open`'s keep out-params). The capability conjunction and
+churn check live in the core stage; same-language callers pass the
+real caps word (a pool worker's `hctx->peer_caps` is 0 — `stage_impl`
+maps same-language + 0 to `MIZU_PY_CAPS`). The plans copy back out
+for the kept emitters/builder (`mizu_arrow_col_info` per column — kind / row /
+str_form only; the column bodies and dicts are the core's per-column
+writers `mizu_arrow_col_body` / `_col_blob` over the open handle, and
+the dict levels are read off batch 0's borrowed dictionary — the
+from_arrow path packs its own where a build needs them).
+
+## Provenance registry
+
+The provenance registry (`src/shmframe.c`): an outgoing frame whose
+columns all match one registered export stages as the region's REF; per column, a matched column crosses as a remote leaf
+(MIZL directory tag 33) — registered through
+`mizu_arrow_remote`, gated per frame on `MIZU_CAP_MIZL_REF` (bit 4; a
+peer short of it gets full layout leaves). The reader's frame path
+(`tree_column_remote` in interop.c) resolves a remote column onto the
+column block's holds, deduped by region name — one fresh mapping plus
+counted loan per distinct referenced region, released pure-C in
+`frame_cols_decref` (interop_frame.c; the GIL-free export discipline),
+the fcol's `hold` borrowing; the
+generic tree
+walk resolves through `mizu_py_view_resolve_checked_depth`. Both
+remote-leaf decode sites (`tree_column_remote` and `tree_walk`'s REF
+branch) bound the identifier span explicitly ahead of the stack copy:
+the 255 cap in the vendored directory read is the ext tier's and may
+change without deprecation.
+
+## Arrow interop
+
+Arrow interop: `Channel.send` accepts any `__arrow_c_array__` producer
+(pyarrow, polars, duckdb; the core's `mizu_cvt_for_arrow` pass). Arrow
+nulls become R missing values. A received zero-copy view exports to an Arrow consumer
+through its own `__arrow_c_array__` (`pa.array(view)`,
+`pl.from_arrow(view)`); the export release callback is pure C, callable
+from any thread. Without numpy, a received view is the view object
+itself — `memoryview(view)` and `pa.array(view)` both work.
