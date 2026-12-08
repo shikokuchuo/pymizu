@@ -256,6 +256,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li><code>python/pymizu/</code>: the Python package. <code>child.py</code> and <code>worker.py</code> are the entry points for spawned processes (<code>python -m pymizu.child &lt;token&gt;</code>, <code>python -m pymizu.worker &lt;suffix&gt; &lt;slot&gt;</code>).</li>
 <li><code>tests/</code>: the pytest suite. <code>tests/helpers.py</code> holds the task callables (pickle sends them by reference, so the workers must import them).</li>
 <li><code>docs/</code>: the documentation site, built with <a href="https://posit-dev.github.io/great-docs/">Great Docs</a>. <code>great-docs build</code> from the repo root builds it (config in <code>docs/great-docs.yml</code>, guides in <code>docs/user_guide/</code>).</li>
+<li><code>dev/design/</code>: internal design notes, one file per subsystem. <code>AGENTS.md</code> says which to read before changing what.</li>
 </ul>
 </section>
 <section id="code-of-conduct" class="level1">
