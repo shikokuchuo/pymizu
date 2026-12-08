@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Received zero-copy views now fail to open if their payload pages cannot be
+  made read-only, rather than returning a writable view.
 - Re-sending a nested `Frame` after passing it to an Arrow consumer such as
   `pa.table()` no longer sends its outer list or dict instead of the frame.
 - Fixed `Channel.send()` and task submission publishing partial payloads

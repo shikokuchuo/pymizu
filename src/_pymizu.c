@@ -4328,12 +4328,13 @@ corrupt:
   return NULL;
 }
 
-/* Validate the MIZH header at the region base and wrap it as a view. aux
+/* Validate the layout at the region base and wrap its Python home. aux
    != 0 (the SHM_VEC wire form) cross-checks the staged type and exact byte
-   count against the header. R attributes (names/dim/class) ride the layout
-   but cannot cross to a Python buffer — their presence is an informative
-   error, never a silent drop. Takes over the zc loan on owner's mapping
-   (subbed on failure); the owner reference stays the caller's throughout. */
+   count against the header. Attribute-free MIZH roots wrap as buffers;
+   supported attributes take their Python homes, while unsupported shapes
+   error rather than drop metadata. Takes over the zc loan on owner's
+   mapping (subbed on failure); the owner reference stays the caller's
+   throughout. */
 static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
   mizu_shm *shm = owner->shm;
   zc_loan open_loan;
@@ -4357,8 +4358,7 @@ static PyObject *view_wrap_region(MizuShmOwner *owner, uint64_t aux) {
     if (magic == MIZU_MAGIC_LIST)
       return tree_wrap_region(owner, aux, &open_loan);
     if (magic != MIZU_MAGIC_VEC) {
-      err = "pymizu: unsupported shared-payload layout (R list views "
-            "cannot cross to Python)";
+      err = "pymizu: unsupported shared-payload layout";
       goto fail;
     }
   }
