@@ -11,6 +11,13 @@ multi-morsel map contexts by region name; single-morsel runner contexts
 are private and released at return. A raw-buffer x is wrapped with its
 context and indexed per element, never deserialized.
 
+A Frame x maps over its columns. Past the zero-copy floor it has its own
+input region, separate from the map region: an already region-backed
+Frame's, or one fresh region written once. The runners receive that Frame
+as an ordinary task argument, by region name, and build each column when
+its element is claimed. A Frame that gets no input region rides the
+descriptor whole, behind the same per-column accessor.
+
 Seeding: `seed` derives deterministic per-element streams of the stdlib
 `random` module — element `i` runs under
 `random.seed(SHA-256(seed_bytes + (i + offset).to_bytes(8, "little")))`,
@@ -56,6 +63,7 @@ try:
 except ImportError:  # pragma: no cover - environment-dependent
     _np = None
 
+_Frame = _pymizu.Frame
 _X_RAWBUF = _pymizu.MIZU_MORSEL_X_RAW
 _INTEROP_MAGIC = _pymizu.MIZU_INTEROP_MAGIC
 _MORSEL_IDLE = _pymizu.MIZU_MORSEL_IDLE
@@ -117,6 +125,38 @@ class _Ctx:
 
 
 _ctx_cache: dict[str, _Ctx] = {}
+
+# The probe tag of a native frame map: x is a region-backed input Frame the
+# runners receive as a task argument. No raw-buffer wire tag equals it, and
+# a consumer of a raw probe must branch on it before reading a byte count.
+_FRAME_PROBE = object()
+
+
+def _is_frame_probe(probe: tuple | None) -> bool:
+    return probe is not None and probe[0] is _FRAME_PROBE
+
+
+class _FrameCols:
+    """A Frame as a map's element sequence: element i is column i in its
+    `to_dict()` form, built when indexed and never before. A module-level
+    class so the descriptor pickle crosses by reference; the Frame rides
+    it in its own numpy-free pickle form, so the worker builds every
+    element in its own environment."""
+
+    __slots__ = ("frame",)
+
+    def __init__(self, frame: _Any) -> None:
+        self.frame = frame
+
+    def __len__(self) -> int:
+        return len(self.frame.names)
+
+    def __getitem__(self, i: int) -> _Any:
+        return self.frame._column(i)
+
+    def __reduce__(self) -> tuple:
+        return _FrameCols, (self.frame,)
+
 
 # Source specs share only their immutable split/compiled artifacts. Argument
 # namespaces and closures stay per context. This table owns no mappings, so
@@ -594,6 +634,7 @@ def _runner(
     gen: int,
     seed_spec: tuple[bytes, int] | None,
     ctx: _Ctx | None = None,
+    get: _Callable[[int], _Any] | None = None,
 ) -> tuple:
     """Worker-side morsel runner, riding each runner task. Opens (or
     reuses) the map context, obtains the pool signals worker-locally —
@@ -611,7 +652,10 @@ def _runner(
     assert pool is not None  # a runner always executes inside a task
     if ctx is None:
         ctx = _map_ctx(region_name, private_single=True)
-    assert ctx.get is not None  # a runner region always stages x
+    if get is None:
+        # without a per-call accessor the runner's region stages x
+        assert ctx.get is not None
+        get = ctx.get
     sig = pool._h._signals()
     hist = []
     vals = []
@@ -626,7 +670,7 @@ def _runner(
             if help_flag:
                 pool._h._help_once()
             batch = _run_batch(
-                ctx.fn, ctx.args, ctx.kwargs, ctx.get, lo, hi, seed_spec
+                ctx.fn, ctx.args, ctx.kwargs, get, lo, hi, seed_spec
             )
             if ctx.tmpl:
                 _pymizu._map_write(ctx.capsule, lo, batch)
@@ -639,6 +683,43 @@ def _runner(
         _pymizu._map_cancel_set(ctx.capsule)
         raise
     return _pymizu._map_result(hist, None if ctx.tmpl else vals)
+
+
+def _frame_runner(
+    frame: _Any,
+    region_name: str,
+    ordinal: int,
+    gen: int,
+    seed: tuple[bytes, int] | bytes | None,
+) -> tuple:
+    """Worker-side runner of a native frame map. The input Frame arrives
+    as an ordinary task argument, by its region's name, and its column
+    accessor belongs to this one task: the cached map context never holds
+    it, so a prepared map that swaps its frame under a retained map region
+    leaves no stale accessor behind, and an idle worker holds no count on
+    the input region."""
+    seed_spec: tuple[bytes, int] | None = (
+        _pickle.loads(seed) if isinstance(seed, bytes) else seed
+    )
+    return _runner(
+        region_name,
+        ordinal,
+        gen,
+        seed_spec,
+        None,
+        _FrameCols(frame).__getitem__,
+    )
+
+
+def _frame_seed_arg(
+    seed_spec: tuple[bytes, int] | None,
+) -> tuple[bytes, int] | bytes | None:
+    """The frame runner's seed argument. The task codec carries an int64:
+    an offset past it would send the whole task tuple, the Frame included,
+    to pickle, so that one spec crosses as its own pickle bytes."""
+    if seed_spec is None or seed_spec[1] < 2**63:
+        return seed_spec
+    return _pickle.dumps(seed_spec, protocol=4)
 
 
 def _seed_spec(
@@ -711,11 +792,43 @@ def _wrap_out(raw: _Any, tag: int, n: int, m: int) -> _Any:
     return mv.cast(fmt)
 
 
+def _probe_frame(
+    pool: _Any, spec: bool, x: _Any, stream: bool
+) -> tuple[tuple | None, _Any, int]:
+    """The exact-Frame arm of `_probe_x`: the columns are the elements.
+    A region-backed input Frame — x's own region, or one fresh standalone
+    region written here, once — takes the native-frame probe. Without one
+    (below the zero-copy floor, or the region write declined) the Frame
+    rides the descriptor behind `_FrameCols`, pickled once."""
+    if spec:
+        raise TypeError(
+            "pymizu: a Frame 'x' maps over its columns on Python workers "
+            "only — with a pymizu.call() spec 'fn', pass the columns as a "
+            "list"
+        )
+    if stream:
+        raise TypeError(
+            "pymizu: a Frame 'x' cannot stream — its columns already cross "
+            "by reference past the zero-copy floor; map it with stream=False"
+        )
+    xin = _pymizu._frame_input(x, pool._h._map_caps()[3])
+    if xin is None:
+        cols = _FrameCols(x)
+        return None, cols, len(cols)
+    n = len(xin.names)
+    return (_FRAME_PROBE, n), xin, n
+
+
 def _probe_x(
-    spec: bool, x: _Any, convert: bool = False, stream: bool = False
+    pool: _Any,
+    spec: bool,
+    x: _Any,
+    convert: bool = False,
+    stream: bool = False,
 ) -> tuple[tuple | None, _Any, int]:
     """The raw-x gate, shared by the one-shot entry and the prepared
-    handle: a received view x on a spec map crosses as one ref leaf (F1's
+    handle: an exact Frame maps over its columns (`_probe_frame`); a
+    received view x on a spec map crosses as one ref leaf (F1's
     D6 — the workers read the resolved view off the shared pages), or
     slices as the buffer it is when streaming; otherwise a C-contiguous
     buffer of a supported dtype rides the region as bare bytes (complex
@@ -727,6 +840,8 @@ def _probe_x(
     -------
         The `(probe, x, n)` triple.
     """
+    if type(x) is _Frame:
+        return _probe_frame(pool, spec, x, stream)
     view_x = spec and not stream and _pymizu._view_check(x)
     probe = None if view_x else _pymizu._map_probe_x(x, convert)
     if probe is not None and probe[0] == _TAG_COMPLEX and _np is None:
@@ -888,7 +1003,7 @@ def pool_map(
     plan = _Plan(pool, fn, args, kwargs, n_chunks, template, stream)
     seed_spec = _resolve_seed(plan, seed)
     collect_mode = _resolve_collect(plan, collect)
-    probe, x, n = _probe_x(plan.spec, x, plan.convert, plan.stream)
+    probe, x, n = _probe_x(pool, plan.spec, x, plan.convert, plan.stream)
     if n == 0:
         return Map._empty(pool, plan)
 
@@ -907,12 +1022,15 @@ def pool_map(
     # huge x is never pickled just to learn it does not fit. The template
     # path always needs the region (its output area lives there), and a
     # spec fn always stages one (the inline chunk tasks are same-language
-    # private frames a foreign worker cannot run).
-    blob = None
+    # private frames a foreign worker cannot run). A native frame map has
+    # no blob form either: its x is a region already, and its probe has no
+    # byte count to read.
+    blob = cand = None
     if (
         not plan.spec
         and not plan.stream
         and plan.tprobe is None
+        and not _is_frame_probe(probe)
         and (probe is None or probe[2] <= inline_entry)
     ):
         cand = _native_desc(fn, plan.args, plan.kwargs, x)
@@ -944,6 +1062,9 @@ def pool_map(
                 inj_cap,
                 remaining,
                 expired,
+                # a descriptor-carried x that missed the blob budget: the
+                # candidate is the region's descriptor, already pickled
+                cand if probe is None else None,
             )
     except BaseException:
         m._abort()
@@ -1408,6 +1529,7 @@ def _submit_runners(
     expired: _Callable[[], bool],
     handles: list,
     spec: bool = False,
+    xframe: _Any = None,
 ) -> bool:
     """Submit the r runner tasks of one run; True when the deadline
     expired mid-submit (the caller's backstop cancels what landed). The
@@ -1415,15 +1537,22 @@ def _submit_runners(
     run of a prepared map fails its first-call CAS against the re-armed
     CLAIM word. A spec map's runner is the kind-2 task stream — region
     name, ordinal, generation and the (seed, offset) pair — framed off a
-    `_RunnerFrame`."""
+    `_RunnerFrame`. A native frame map's runner is an ordinary task frame
+    whose first argument is the input Frame: it crosses by its region's
+    name, and the task pins it until its result slot releases, past any
+    worker's counted open."""
+    frame_seed = _frame_seed_arg(seed_spec) if xframe is not None else None
     for k in range(r):
         if expired():
             return True
-        payload = (
-            _pymizu._runner_frame(name, k, gen, seed_spec)
-            if spec
-            else (_runner, (name, k, gen, seed_spec), {})
-        )
+        if spec:
+            payload = _pymizu._runner_frame(name, k, gen, seed_spec)
+        elif xframe is not None:
+            payload = _pymizu._task_frame(
+                _frame_runner, (xframe, name, k, gen, frame_seed), {}
+            )
+        else:
+            payload = (_runner, (name, k, gen, seed_spec), {})
         h = pool._h._submit_runner(payload, remaining())
         handles.append(h)
     return False
@@ -1631,6 +1760,7 @@ class Map:
         "capsule",
         "name",
         "window",
+        "xframe",
         "prepared",
         "_done",
         "_settled",
@@ -1654,6 +1784,9 @@ class Map:
         self.capsule = None
         self.name = None
         self.window: _StreamWindow | _StreamWindowSpec | None = None
+        # a native frame map's input Frame: this run's own reference, held
+        # until the run settles, aborts or is cancelled
+        self.xframe: _Any = None
         self.prepared: PreparedMap | None = None
         self._done = False
         self._settled = False  # the collect has finished
@@ -1715,23 +1848,28 @@ class Map:
         inj_cap: int,
         remaining: _Callable[[], float | None],
         expired: _Callable[[], bool],
+        desc: bytes | None = None,
     ) -> bool:
         """The region path: stage, submit one runner per live worker
         (clamped by the morsel count, the free result slots, and the
         injection ring). A spec fn stages the 'I' descriptor (the f spec
         nested as a task tag, the list-x bare or nil) and submits kind-2
-        runner tasks. True on a mid-submit deadline expiry."""
+        runner tasks. A native frame map stages no x at all: the map
+        region keeps the descriptor x-kind, and the runners carry the
+        input Frame. True on a mid-submit deadline expiry."""
         plan = self.plan
         n = self.n
+        native_frame = _is_frame_probe(probe)
         runners, morsel, n_morsels = _morsel_geometry(
             n, plan.n_chunks, self.live, free_rs, inj_cap
         )
-        desc = _write_desc(
-            plan.spec, fn, plan.args, plan.kwargs, x, probe, plan.lang
-        )
+        if desc is None:
+            desc = _write_desc(
+                plan.spec, fn, plan.args, plan.kwargs, x, probe, plan.lang
+            )
         name, capsule = _pymizu._map_stage(
             desc,
-            x if probe is not None else None,
+            x if probe is not None and not native_frame else None,
             n,
             morsel,
             template,
@@ -1742,6 +1880,8 @@ class Map:
         self.capsule = capsule
         self.name = name
         self.morsel = morsel
+        if native_frame:
+            self.xframe = x
         r = min(n_morsels, runners)
         return _submit_runners(
             self.pool,
@@ -1753,6 +1893,7 @@ class Map:
             expired,
             self.handles,
             plan.spec,
+            self.xframe,
         )
 
     def _open_stream(
@@ -1848,6 +1989,7 @@ class Map:
         (the next run restages into a fresh one)."""
         self._cancel_capsules(True)
         self._cancel_tasks()
+        self.xframe = None
         self._done = True
 
     # The collect halves ---------------------------------------------------
@@ -1924,6 +2066,7 @@ class Map:
         run restages into a fresh region)."""
         self._cancel_capsules(True)
         self._cancel_tasks()
+        self.xframe = None
 
     def _resolve(self, remaining, expired) -> _Any:
         """The collect half shared by collect() and the async _finish():
@@ -1958,6 +2101,9 @@ class Map:
             # release its x copy and output area now, not at a later GC
             _pymizu._map_close(self.capsule)
             self.capsule = None
+        # every runner has published: the run's hold on its input Frame ends
+        # here, and with the last one a fresh input region unlinks
+        self.xframe = None
         return out
 
     def _gate(self) -> None:
@@ -2074,6 +2220,10 @@ class Map:
         self._cancelled = True
         self._cancel_capsules(False)
         self._cancel_tasks()
+        # the runner tasks pin the same Frame until their result slots
+        # release, so dropping this reference never unlinks ahead of a
+        # queued runner's open
+        self.xframe = None
 
     def __del__(self) -> None:
         # the GC backstop mirrors the sync one for a dropped UNCOLLECTED
@@ -2111,7 +2261,8 @@ class PreparedMap:
         The function to map, or a [`call`](`pymizu.call`) spec, as for
         [`Pool.map()`](`pymizu.Pool.map`).
     x
-        The data to map over.
+        The data to map over. A [`Frame`](`pymizu.Frame`) maps over its
+        columns, as for [`Pool.map()`](`pymizu.Pool.map`).
     args
         Constant positional arguments appended to every call.
     kwargs
@@ -2184,7 +2335,14 @@ class PreparedMap:
         chunk ranges — whose descriptor is x-independent: fn, args,
         kwargs)."""
         plan = self._plan
-        probe, x, n = _probe_x(plan.spec, x, plan.convert, plan.stream)
+        self._retarget(
+            *_probe_x(self._pool, plan.spec, x, plan.convert, plan.stream)
+        )
+
+    def _retarget(self, probe: tuple | None, x: _Any, n: int) -> None:
+        """`_set_x` past the probe, which writes a fresh frame input
+        region: a caller that already probed must not probe again."""
+        plan = self._plan
         self._probe = probe
         self._x = x
         self._n = n
@@ -2216,8 +2374,31 @@ class PreparedMap:
         cached worker-side, so a shape or kind change must re-key the
         region). A streaming map's region is x-independent, so any shape
         re-slices — only a length change under a template restages (the
-        output area sizes off the staged n)."""
+        output area sizes off the staged n).
+
+        A Frame replacing a native frame input at the same column count
+        keeps the staged map region and swaps only the input Frame: the
+        region holds no x, and each runner task builds its own accessor.
+        Any other replacement to or from a Frame restages."""
         plan = self._plan
+        if type(x) is _Frame:
+            was_native = _is_frame_probe(self._probe)
+            probe, xin, n = _probe_x(
+                self._pool, plan.spec, x, plan.convert, plan.stream
+            )
+            if (
+                self._capsule is not None
+                and was_native
+                and _is_frame_probe(probe)
+                and n == self._n
+            ):
+                self._probe = probe
+                self._x = xin
+                return
+            self._retarget(probe, xin, n)
+            self._capsule = None
+            self._name = None
+            return
         if plan.stream:
             n = self._n
             self._set_x(x)
@@ -2272,7 +2453,9 @@ class PreparedMap:
         else:
             name, capsule = _pymizu._map_stage(
                 self._desc,
-                self._x if self._probe is not None else None,
+                self._x
+                if self._probe is not None and not _is_frame_probe(self._probe)
+                else None,
                 self._n,
                 self._morsel,
                 self._template,
@@ -2304,6 +2487,12 @@ class PreparedMap:
             staged fresh. With ``stream=True``, the staged data stays on the
             submitter and any replacement is sliced again. A length change
             with ``template`` stages fresh shared memory for the output area.
+            A [`Frame`](`pymizu.Frame`) that replaces a frame with the same
+            number of columns keeps the staged map and swaps only the frame's
+            own shared memory, when both frames cross in shared memory. A
+            different column count, a frame that is too small for shared
+            memory on either side, or a change between a frame and any other
+            value stages the map fresh.
         seed
             The deterministic per-element seed for this run, as for
             [`Pool.map()`](`pymizu.Pool.map`). ``None`` runs unseeded. The
@@ -2388,6 +2577,8 @@ class PreparedMap:
             m.name = name
             m.gen = self._gen
             m.morsel = self._morsel
+            if _is_frame_probe(self._probe):
+                m.xframe = self._x
             r = min(self._n_morsels, max(1, live), free_rs, inj_cap)
             timed_out = _submit_runners(
                 pool,
@@ -2399,6 +2590,7 @@ class PreparedMap:
                 expired,
                 m.handles,
                 plan.spec,
+                m.xframe,
             )
         if timed_out:
             m._abort()
@@ -2415,6 +2607,9 @@ class PreparedMap:
         if self._capsule is not None:
             _pymizu._map_close(self._capsule)
             self._capsule = None
+        if _is_frame_probe(self._probe):
+            # the staged hold on the input Frame; an active run keeps its own
+            self._x = None
 
     @property
     def closed(self) -> bool:

@@ -60,7 +60,10 @@ python3 ../libmizu/tools/bench.py lint
   of a fixed operation count with its own setup and teardown; a group is the
   rows that share a process, run in registry order (the `map` rows share one
   pool). Ids, units and directions mirror mizu's registry where the scenario
-  does.
+  does. The `frame` and `framemap` groups are probation-only. They are
+  separate groups because the `framemap` rows are `na` against a release
+  that cannot map a `Frame`, which would otherwise take `frame.byname.wide`
+  out of an `ab` against that release.
 - Each row takes one discarded warm-up sample and five measured ones on
   `time.perf_counter_ns()`. The count is never sized at run time: a faster arm
   given a longer batch would be measured on a different workload. Choose a
@@ -107,7 +110,8 @@ python3 ../libmizu/tools/bench.py lint
   `--row`. There is no arbitrary-command comparison mode.
 - The report sections outside the registry (the map compute, scaling and skew
   rows, conversion and codec staging, task arguments, the foreign string and
-  matrix rows, the frame rows, the event-driven and executor rows),
+  matrix rows, the frame rows, the frame-map shape comparison, the
+  event-driven and executor rows),
   `mizu-stdlib-bench.py`, the `crosslang-*` scripts and every other
   unregistered workload are report-only. Their figures may illustrate a
   diagnostic discussion, but support no regression verdict and no durable

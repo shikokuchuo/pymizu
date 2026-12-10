@@ -10648,6 +10648,75 @@ static PyObject *pymizu_task_frame(PyObject *Py_UNUSED(module),
   return task_frame_new(args[0], args[1], args[2]);
 }
 
+PyDoc_STRVAR(frame_input_doc,
+"_frame_input(frame, inline_max) -> Frame | None\n\n\
+The Pool.map frame source as a region-backed root Frame: the frame itself\n\
+when it already is one, else one fresh standalone region written once and\n\
+wrapped, the returned Frame its sole unlinking owner. None when no region\n\
+is written (below the zero-copy gate, an export decline, a failed create):\n\
+the caller keeps its descriptor path. Facade use only.");
+
+static PyObject *pymizu_frame_input(PyObject *Py_UNUSED(module),
+                                    PyObject *const *args,
+                                    Py_ssize_t nargs) {
+  if (nargs != 2 || Py_TYPE(args[0]) != &MizuFrameType) {
+    PyErr_SetString(PyExc_TypeError,
+                    "pymizu: _frame_input expects (Frame, inline_max)");
+    return NULL;
+  }
+  const unsigned long inline_max = PyLong_AsUnsignedLong(args[1]);
+  if (inline_max == (unsigned long) -1 && PyErr_Occurred()) return NULL;
+  if (inline_max > UINT32_MAX) {
+    PyErr_SetString(PyExc_OverflowError, "pymizu: inline_max out of range");
+    return NULL;
+  }
+  if (frame_named_shm(args[0]) != NULL) return Py_NewRef(args[0]);
+  uint64_t aux = 0;
+  mizu_shm *creator =
+    pymizu_frame_write_standalone(args[0], (uint32_t) inline_max, &aux);
+  if (creator == NULL) Py_RETURN_NONE;
+  /* the ordinary counted root view, taken while the creator mapping holds
+     the producer loan; only then does the name leave this function */
+  const char *name = mizu_shm_name(creator);
+  PyObject *root = NULL;
+  MizuShmOwner *owner =
+    open_region_owner((const uint8_t *) name, (uint32_t) strlen(name), NULL);
+  if (owner != NULL) {
+    root = view_wrap_region(owner, aux);
+    Py_DECREF(owner);
+  }
+  if (root == NULL || frame_named_shm(root) == NULL) {
+    /* this region is this call's own write: a failed wrap is an error,
+       not a decline. The root loan unwinds before the creator's end */
+    if (root != NULL)
+      PyErr_SetString(MizuError,
+                      "pymizu: a map input region did not wrap as a Frame");
+    Py_XDECREF(root);
+    mizu_py_frame_creator_end(creator);
+    return NULL;
+  }
+  mizu_py_frame_creator_adopt(root, creator);
+  return root;
+}
+
+PyDoc_STRVAR(region_zc_doc,
+"_region_zc(name) -> tuple[int, int] | None\n\n\
+A named region's zero-copy (refcount, flags) words read without a counted\n\
+add, None when the name no longer resolves (test-only).");
+
+static PyObject *pymizu_region_zc(PyObject *Py_UNUSED(module),
+                                  PyObject *arg) {
+  const char *name = PyUnicode_AsUTF8(arg);
+  if (name == NULL) return NULL;
+  mizu_shm *shm;
+  if (mizu_shm_open(&shm, name) != MIZU_OK) Py_RETURN_NONE;
+  PyObject *out = Py_BuildValue("(kk)",
+                                (unsigned long) mizu_zc_refcount(shm),
+                                (unsigned long) mizu_zc_flags(shm));
+  mizu_shm_close(shm, 0);
+  return out;
+}
+
 PyDoc_STRVAR(call_frame_doc,
 "_call_frame(spec, ident=None) -> tuple\n\n\
 The Pool.submit payload marker for a pymizu.call spec: tagged for the\n\
@@ -11251,6 +11320,9 @@ static PyMethodDef pymizu_methods[] = {
    pool_worker_join_doc},
   {"_task_frame", (PyCFunction)(void (*)(void)) pymizu_task_frame,
    METH_FASTCALL, task_frame_doc},
+  {"_frame_input", (PyCFunction)(void (*)(void)) pymizu_frame_input,
+   METH_FASTCALL, frame_input_doc},
+  {"_region_zc", pymizu_region_zc, METH_O, region_zc_doc},
   {"_call_frame", (PyCFunction)(void (*)(void)) pymizu_call_frame,
    METH_FASTCALL, call_frame_doc},
   {"_runner_frame", (PyCFunction)(void (*)(void)) pymizu_runner_frame,

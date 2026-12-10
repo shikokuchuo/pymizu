@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Pool.map()` and `Pool.map_prepare()` accept a `Frame` and map over its
+  columns.
 - `Channel.recv_batch_async()` receives a burst of channel messages as one
   list on one `asyncio.Future`.
 - Source builds can enable debug assertions with `PYMIZU_DEBUG=1`, including
@@ -30,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a round trip through an Arrow consumer such as `pa.table(frame)`.
 - Faster `Pool.map()` collection and lower shared-memory use for a
   (non-prepared) map collected by value.
+- Faster `Pool.map()` over a large list.
 - Faster `Pool.map()` with a `pymizu.call()` source spec, especially
   spec-stream maps with many chunks.
 - Faster sends of nested list, tuple, and dict payloads between Python

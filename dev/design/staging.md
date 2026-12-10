@@ -97,9 +97,11 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    with aux 0 and the region's own name (the REF read's wrap, no
    cross-check), REFHELD marked at emit. It takes no checkout, so it
    spends no `fp->ref` budget and the stream may spill; the stage pins
-   the task tuple (`mizu_stage_pin`, released by `py_drop` at the
-   claim-side release) and stamps no keeperless claim, so the region
-   cannot recycle under a name in flight.
+   the task tuple (`mizu_stage_pin`, released by `py_drop` when the
+   task's result slot releases: at the submitter's next submit once the
+   task is collected, at that slot's reuse after a cancel, or at
+   teardown) and stamps no keeperless claim, so the region cannot
+   recycle under a name in flight.
 7. `_MapResult` (the map runner result marker, a tuple subclass built
    only through the `_map_result` / `_batch_result` factories — the
    `_TaskFrame` pattern; the stage hook sits ahead of the foreign

@@ -32,12 +32,17 @@ summary table at the end. It asserts nothing about timings.
                             outstanding-count regression guard (9b)
   10. frame arguments       a region-backed Frame as a task argument: the
                             worker's by-name wrap of a wide frame
+  11. frame maps            Pool.map over a Frame's columns: one-shot over a
+                            copy-backed frame (the input write included) and
+                            a region-backed one, and prepared; 11b compares
+                            narrow, wide, mixed and string frames with a map
+                            of the column list and a submit per column
 
 Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
 
-Sections 1 to 5, the trivial-f rows of section 6 and section 10 are also
-the managed row registry of the shared benchmark driver
+Sections 1 to 5, the trivial-f rows of section 6 and sections 10 and 11
+are also the managed row registry of the shared benchmark driver
 (../libmizu/tools/bench.py): GROUPS below, the same workload closures the
 report times. The driver reaches them through tools/bench-arm.sh, never by
 this path:
@@ -77,12 +82,12 @@ results = []
 np = None
 pymizu = None
 const = identity = plus_one = skewed = winsum = winsum_t = None
-frame_rows = None
+frame_rows = col_touch = None
 module_paths = None
 
 
 def load():
-    global np, pymizu, module_paths, frame_rows
+    global np, pymizu, module_paths, frame_rows, col_touch
     global const, identity, plus_one, skewed, winsum, winsum_t
 
     # OpenBLAS idles its thread pool spinning at 100% CPU, which contends
@@ -102,7 +107,7 @@ def load():
     pymizu = package
     const, identity, plus_one = tasks.const, tasks.identity, tasks.plus_one
     skewed, winsum, winsum_t = tasks.skewed, tasks.winsum, tasks.winsum_t
-    frame_rows = tasks.frame_rows
+    frame_rows, col_touch = tasks.frame_rows, tasks.col_touch
     module_paths = tasks.module_paths
 
 
@@ -822,7 +827,123 @@ FRAME = Group(
     ],
 )
 
-GROUPS = [SEQUENTIAL, PIPELINED, PAYLOAD, FANOUT, STREAMING, MAP, FRAME]
+# 11. frame maps: Pool.map over a Frame's columns
+
+FRAME_MAP_COLS = 64
+FRAME_MAP_ROWS = 8192  # 64 x 8,192 float64: 4 MiB, past the zero-copy floor
+# maps per sample, sized per row: the three forms differ by an order of
+# magnitude a map
+FRAME_MAP_K_COPY = 48
+FRAME_MAP_K_REGION = 240
+FRAME_MAP_K_PREPARED = 480
+
+
+def frame_map_row(ident, framework, body, doc, k):
+    def setup(state):
+        return body(*state)
+
+    return Row(
+        ident,
+        "frame map 4 MiB",
+        framework,
+        "us/map",
+        k,
+        setup,
+        doc,
+        ["frame", "map"],
+    )
+
+
+# one-shot over a copy-backed Frame: every map pays one input region write
+def frame_map_copy(p, f, rb):
+    def run():
+        for _ in range(FRAME_MAP_K_COPY):
+            p.map(col_touch, f).collect()
+
+    return run, lambda: None
+
+
+# one-shot over a region-backed Frame: no input write
+def frame_map_region(p, f, rb):
+    def run():
+        for _ in range(FRAME_MAP_K_REGION):
+            p.map(col_touch, rb).collect()
+
+    return run, lambda: None
+
+
+# prepared: the input region and the map region both staged once
+def frame_map_prepared(p, f, rb):
+    pm = p.map_prepare(col_touch, f)
+    try:
+        pm.run().collect()  # warm-up
+    except BaseException:
+        pm.close()
+        raise
+
+    def run():
+        for _ in range(FRAME_MAP_K_PREPARED):
+            pm.run().collect()
+
+    return run, pm.close
+
+
+def frame_map_open():
+    p = pymizu.Pool.create(4, max_submitters=2, launcher=worker_launcher)
+    try:
+        f = numeric_frame(FRAME_MAP_COLS, FRAME_MAP_ROWS)
+        return p, f, region_frame(p, f)
+    except BaseException:
+        p.stop(timeout=15)
+        raise
+
+
+def frame_map_close(state):
+    state[0].stop(timeout=15)
+
+
+# Probation, and its own group: these rows are `na` against a release that
+# cannot map a Frame, which must not take frame.byname.wide with them.
+FRAME_MAP = Group(
+    "framemap",
+    [
+        frame_map_row(
+            "framemap.copy",
+            "pymizu copy-backed",
+            frame_map_copy,
+            "four workers, Pool.map of a column sum over a copy-backed"
+            " Frame of 64 float64 columns, the input region write included",
+            FRAME_MAP_K_COPY,
+        ),
+        frame_map_row(
+            "framemap.region",
+            "pymizu region-backed",
+            frame_map_region,
+            "the same map over the Frame as received in shared memory",
+            FRAME_MAP_K_REGION,
+        ),
+        frame_map_row(
+            "framemap.prepared",
+            "pymizu prepared",
+            frame_map_prepared,
+            "run() of the same map prepared once over the copy-backed Frame",
+            FRAME_MAP_K_PREPARED,
+        ),
+    ],
+    open=frame_map_open,
+    close=frame_map_close,
+)
+
+GROUPS = [
+    SEQUENTIAL,
+    PIPELINED,
+    PAYLOAD,
+    FANOUT,
+    STREAMING,
+    MAP,
+    FRAME,
+    FRAME_MAP,
+]
 
 
 # clean-collect overhead, on the map group's pool once its rows have
@@ -956,6 +1077,9 @@ def report_registered():
 
     print("\n== 10. frames as task arguments ==")
     report_group(FRAME)
+
+    print("\n== 11. frame maps (column sum over 64 x 8,192, 4 workers) ==")
+    report_group(FRAME_MAP)
 
 
 # The report-only sections
@@ -1872,6 +1996,96 @@ def report_executor():
     executor_sync_row()
 
 
+def mixed_frame(ncols, nrow):
+    """A copy-backed Frame cycling float64, int32, string and factor
+    columns, built without an Arrow producer."""
+    from pymizu._pymizu import _frame_rebuild
+
+    kinds = [
+        ("g", [0.5 * k for k in range(nrow)]),
+        ("i", list(range(nrow))),
+        ("s", [f"value-{k % 1000}" for k in range(nrow)]),
+        ("d", [k % 3 for k in range(nrow)], ["u", "v", "w"]),
+    ]
+    return _frame_rebuild(
+        [f"c{i}" for i in range(ncols)],
+        [kinds[i % len(kinds)] for i in range(ncols)],
+        None,
+    )
+
+
+def string_frame(ncols, nrow):
+    from pymizu._pymizu import _frame_rebuild
+
+    col = ("s", [f"string value {k}" for k in range(nrow)])
+    return _frame_rebuild([f"c{i}" for i in range(ncols)], [col] * ncols, None)
+
+
+def frame_map_shape(p, label, f, n):
+    """One shape's rows: n maps a sample, reported per map."""
+    print(f"  -- {label}")
+    rb = region_frame(p, f)
+    cols = list(f.to_dict().values())
+
+    def rep_list():
+        for _ in range(n):
+            p.map(col_touch, cols).collect()
+
+    # bounded batches: a wide frame would otherwise exhaust the submitter's
+    # result slots
+    def rep_submit():
+        for _ in range(n):
+            for lo in range(0, len(cols), 256):
+                ts = [p.submit(col_touch, c) for c in cols[lo : lo + 256]]
+                for t in ts:
+                    t.collect()
+
+    def rep_copy():
+        for _ in range(n):
+            p.map(col_touch, f).collect()
+
+    def rep_region():
+        for _ in range(n):
+            p.map(col_touch, rb).collect()
+
+    pm = p.map_prepare(col_touch, f)
+
+    def rep_prepared():
+        for _ in range(n):
+            pm.run().collect()
+
+    try:
+        for framework, rep in [
+            ("map of the column list", rep_list),
+            ("submit per column", rep_submit),
+            ("frame map, copy-backed", rep_copy),
+            ("frame map, region-backed", rep_region),
+            ("frame map, prepared", rep_prepared),
+        ]:
+            warmup(rep, n=1)
+            note(label, framework, best_ms(rep) / n, "ms/map")
+    finally:
+        pm.close()
+
+
+def report_frame_map():
+    # 11b. frame maps across shapes, against the two ways to map columns
+    # without a Frame source
+
+    print("\n== 11b. frame maps: one map of a column touch, 4 workers ==")
+
+    def body(p):
+        frame_map_shape(
+            p, "narrow 64x131072 f64", numeric_frame(64, 131072), 3
+        )
+        frame_map_shape(p, "wide 2048x1024 f64", numeric_frame(2048, 1024), 3)
+        frame_map_shape(p, "very wide 8192x64 f64", numeric_frame(8192, 64), 3)
+        frame_map_shape(p, "mixed 64x32768", mixed_frame(64, 32768), 3)
+        frame_map_shape(p, "strings 16x200000", string_frame(16, 200000), 2)
+
+    with_pool(4, body)
+
+
 REPORT_ONLY = [
     report_map_compute,
     report_map_scaling,
@@ -1882,6 +2096,7 @@ REPORT_ONLY = [
     report_matrix,
     report_frame_relay,
     report_frame_resend,
+    report_frame_map,
     report_event_driven,
     report_executor,
 ]

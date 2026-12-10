@@ -6098,61 +6098,78 @@ mizu_py_stage_rc pymizu_frame_stage_foreign(
   return (mizu_py_stage_rc) rc;
 }
 
-/* The same-language MIZL branch: a Frame past the zero-copy
-   floor stages as one MIZL region on same-language handles — the true
-   mirror of R's MIZL, container-exact (it reads back as a region-backed
-   Frame), while pandas, polars and pyarrow frames keep pickle. Below the
-   floor or on any decline (a complex column; the churn check is the core
-   stage's) it falls back to pickle: -1 with the error cleared. The
-   same-language rules ride the overrides: the tzone verbatim off the
-   format, the caller's row_names as the root blob. */
-static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
-                              uint32_t inline_max, mizu_handle *h,
-                              uint32_t peer_caps) {
-  char **names = NULL;
-  uint8_t *blob = NULL;
-  ixs_arrow opened = { NULL, NULL };
-  mizu_arrow *ar = NULL;
-  int rc = -1;
+/* The same-language MIZL frame open, shared by the staged and standalone
+   writers: the core handle with the same-language overrides registered
+   (the tzone verbatim off the format, a custom row_names or R attribute
+   stash as the root blob). The overrides feed the memoized span, so they
+   precede every size call. NULL on a decline, an error possibly set;
+   ixs_mizl_close frees either way. */
+typedef struct {
+  ixs_arrow opened;
+  char **names;
+  uint8_t *blob;
+} ixs_mizl;
+
+static mizu_arrow *ixs_mizl_open(ixs *x, uint32_t peer_caps, ixs_mizl *m) {
+  memset(m, 0, sizeof(*m));
   x->ncols = (int) x->schema.n_children;
-  if (x->ncols < 1 || x->schema.children == NULL) goto out;
+  if (x->ncols < 1 || x->schema.children == NULL) return NULL;
   x->cols = x->ncols <= IXS_COLS_STASH ? x->cols_stash :
     calloc((size_t) x->ncols, sizeof(mizu_arrow_col));
-  if (x->cols == NULL) goto out;
+  if (x->cols == NULL) return NULL;
   /* the real peer caps word: the core stage's conjunction needs it */
-  opened = ixs_arrow_open(x, peer_caps, 0);
-  ar = opened.ar;
-  if (ar == NULL) goto out;
+  m->opened = ixs_arrow_open(x, peer_caps, 0);
+  mizu_arrow *ar = m->opened.ar;
+  if (ar == NULL) return NULL;
   for (int i = 0; i < x->ncols; i++)
     mizu_arrow_col_info(ar, i, &x->cols[i]);
-  /* the overrides feed the memoized span (the size pass re-runs after
-     each), so they precede the gate: the tzone verbatim (the
-     naivety-preserving form), and a custom row_names as the root blob */
   for (int i = 0; i < x->ncols; i++)
     if (x->cols[i].kind == MIZU_ARROW_TS)
       mizu_arrow_tz(ar, i, x->schema.children[i]->format + 4);
   if (x->r_attrs != NULL ||
       (x->row_names != NULL && x->row_names != Py_None)) {
     /* the names array serves the blob alone */
-    if ((names = ixs_names_collect(x)) == NULL)
-      goto out;
-    size_t bn = mizu_py_blob_frame(NULL, 0, names, x->ncols, x->hold.rows,
+    if ((m->names = ixs_names_collect(x)) == NULL) return NULL;
+    size_t bn = mizu_py_blob_frame(NULL, 0, m->names, x->ncols, x->hold.rows,
                                    x->row_names, x->r_attrs, peer_caps);
-    if (bn == 0) goto out;
-    blob = malloc(bn);
-    if (blob == NULL) goto out;
-    size_t wrote = mizu_py_blob_frame(blob, bn, names, x->ncols, x->hold.rows,
-                                      x->row_names, x->r_attrs, peer_caps);
+    if (bn == 0) return NULL;
+    m->blob = malloc(bn);
+    if (m->blob == NULL) return NULL;
+    size_t wrote = mizu_py_blob_frame(m->blob, bn, m->names, x->ncols,
+                                      x->hold.rows, x->row_names, x->r_attrs,
+                                      peer_caps);
 #ifdef MIZU_TEST_HOOKS
     pymizu_test_short_rewrite(&wrote);
 #endif
     if (wrote != bn) {
       if (!PyErr_Occurred())
         PyErr_SetString(MizuError, "pymizu: interop root blob write mismatch");
-      goto out;
+      return NULL;
     }
-    mizu_arrow_root_blob(ar, blob, bn);
+    mizu_arrow_root_blob(ar, m->blob, bn);
   }
+  return ar;
+}
+
+static void ixs_mizl_close(ixs_mizl *m) {
+  free(m->blob);
+  free(m->names);
+  ixs_arrow_close(&m->opened);
+}
+
+/* The same-language MIZL branch: a Frame past the zero-copy
+   floor stages as one MIZL region on same-language handles — the true
+   mirror of R's MIZL, container-exact (it reads back as a region-backed
+   Frame), while pandas, polars and pyarrow frames keep pickle. Below the
+   floor or on any decline (a complex column; the churn check is the core
+   stage's) it falls back to pickle: -1 with the error cleared. */
+static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
+                              uint32_t inline_max, mizu_handle *h,
+                              uint32_t peer_caps) {
+  ixs_mizl m;
+  int rc = -1;
+  mizu_arrow *ar = ixs_mizl_open(x, peer_caps, &m);
+  if (ar == NULL) goto out;
   /* the zero-copy gate on the memoized frame span */
   const size_t zc_gate = mizu_py_zc_gate(inline_max);
   if (mizu_arrow_size(ar) <= zc_gate) goto out;
@@ -6164,14 +6181,51 @@ static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
     rc = mizu_py_cvt_warn(&warn, MIZU_LANG_PYTHON) != 0 ? 1 : 0;
   }
 out:
-  free(blob);
-  free(names);
-  ixs_arrow_close(&opened);
+  ixs_mizl_close(&m);
   if (rc != 0) {
     PyErr_Clear();
     rc = -1;
   }
   return rc;
+}
+
+/* The standalone counterpart: the same layout through the core's
+   caller-area writer into a region this process creates, outside any
+   stage. Local leaves only (the export-provenance registry is not
+   consulted), so the region is self-contained once the write returns.
+   This build's caps are the real word: every reader is same-language. */
+mizu_shm *pymizu_frame_write_standalone(PyObject *obj, uint32_t inline_max,
+                                        uint64_t *aux) {
+  ixs x;
+  ArrowArray one;
+  if (ixs_frame_cached(obj, &x, &one) < 0) return NULL;
+  ixs_mizl m;
+  mizu_shm *shm = NULL;
+  mizu_arrow *ar = ixs_mizl_open(&x, MIZU_PY_CAPS, &m);
+  if (ar == NULL) goto out;
+  const size_t total = mizu_arrow_size(ar);
+  if (total <= mizu_py_zc_gate(inline_max)) goto out;
+  if (mizu_shm_create(&shm, total) != MIZU_OK) {
+    shm = NULL;
+    goto out;
+  }
+  {
+    mizu_arrow_warn warn;
+    mizu_arrow_write(ar, mizu_shm_addr(shm), &warn);
+    /* the write cleared the zc band: the producer loan lands after it */
+    mizu_py_frame_creator_begin(shm);
+    if (mizu_py_cvt_warn(&warn, MIZU_LANG_PYTHON) != 0) {
+      mizu_py_frame_creator_end(shm);
+      shm = NULL;
+      goto out;
+    }
+  }
+  *aux = mizu_aux_shm_vec(MIZU_TYPE_VEC, (uint64_t) total);
+out:
+  ixs_mizl_close(&m);
+  ixs_free(&x);
+  PyErr_Clear();
+  return shm;
 }
 
 /* The core open stays per-send — the caps word varies with the peer. */

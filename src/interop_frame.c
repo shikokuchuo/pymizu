@@ -185,10 +185,36 @@ uint64_t frame_data_size(const frame_cols *fc) {
 
 // Frame methods ---------------------------------------------------------------------
 
+/* A standalone input region's creator mapping, from its producer-loan
+   store to its unlink. The count is the test tier's leak check. */
+static Py_ssize_t frame_creators_live;
+
+void mizu_py_frame_creator_begin(mizu_shm *creator) {
+  mizu_zc_ref(creator);
+  frame_creators_live++;
+}
+
+void mizu_py_frame_creator_end(mizu_shm *creator) {
+  mizu_zc_unref(creator);
+  mizu_shm_close(creator, 1);
+  frame_creators_live--;
+}
+
+void mizu_py_frame_creator_adopt(PyObject *frame, mizu_shm *creator) {
+  MizuFrame *f = (MizuFrame *) frame;
+  PYMIZU_ASSERT(Py_TYPE(frame) == &MizuFrameType && f->creator == NULL &&
+                f->loan != NULL && f->loan_root);
+  f->creator = creator;
+  f->creator_pid = mizu_self_pid();
+}
+
 static void Frame_dealloc(MizuFrame *self) {
   if (self->stage_exp != NULL) frame_stage_free(self->stage_exp);
   Py_CLEAR(self->row_names);
   Py_CLEAR(self->loan);
+  /* after the root loan; a forked child never added the producer loan */
+  if (self->creator != NULL && self->creator_pid == mizu_self_pid())
+    mizu_py_frame_creator_end(self->creator);
   Py_CLEAR(self->r_attrs);
   if (self->fc != NULL) frame_cols_decref(self->fc);
   MizuFrameType.tp_free((PyObject *) self);
@@ -456,6 +482,25 @@ static PyObject *Frame_to_dict(MizuFrame *self, PyObject *Py_UNUSED(a)) {
     Py_DECREF(v);
   }
   return out;
+}
+
+PyDoc_STRVAR(frame_column_doc,
+"_column(i) -> object\n\n\
+Column i in its to_dict() form, built on this call alone: the map's\n\
+per-element accessor (facade use only).");
+
+static PyObject *Frame_column(MizuFrame *self, PyObject *arg) {
+  const Py_ssize_t i = PyNumber_AsSsize_t(arg, PyExc_IndexError);
+  if (i == -1 && PyErr_Occurred()) return NULL;
+  const frame_cols *fc = self->fc;
+  if (i < 0 || i >= fc->ncols) {
+    PyErr_SetString(PyExc_IndexError,
+                    "pymizu: frame column index out of range");
+    return NULL;
+  }
+  PyObject *owner = self->loan != NULL ?
+    mizu_py_loan_owner_borrowed(self->loan) : NULL;
+  return fcol_to_obj(&fc->cols[i], owner, self->loan);
 }
 
 /* The STR64 column's one pre-export pass: span bounds and the encoding
@@ -1915,27 +1960,42 @@ static PyObject *frame_debug(PyObject *Py_UNUSED(m), PyObject *arg) {
     }
   }
   PyObject *cached = PyBool_FromLong(f->stage_exp != NULL);
+  /* a root Frame's region: (name, zc refcount, zc flags) */
+  mizu_shm *shm = f->loan != NULL && f->loan_root ?
+    mizu_py_loan_shm(f->loan) : NULL;
+  PyObject *region = shm != NULL ?
+    Py_BuildValue("(skk)", mizu_shm_name(shm),
+                  (unsigned long) mizu_zc_refcount(shm),
+                  (unsigned long) mizu_zc_flags(shm)) :
+    Py_NewRef(Py_None);
+  PyObject *creator = PyBool_FromLong(f->creator != NULL);
+  PyObject *nholds = PyLong_FromSize_t(fc->nholds);
   PyObject *out = PyDict_New();
-  if (cached == NULL || out == NULL ||
+  if (cached == NULL || region == NULL || creator == NULL ||
+      nholds == NULL || out == NULL ||
       PyDict_SetItemString(out, "adopted", adopted) < 0 ||
       PyDict_SetItemString(out, "known_free", kfree) < 0 ||
       PyDict_SetItemString(out, "units", units) < 0 ||
       PyDict_SetItemString(out, "hold_refs", refs) < 0 ||
-      PyDict_SetItemString(out, "stage_cached", cached) < 0) {
-    Py_XDECREF(out);
-    Py_DECREF(adopted);
-    Py_DECREF(kfree);
-    Py_DECREF(units);
-    Py_DECREF(refs);
-    Py_XDECREF(cached);
-    return NULL;
-  }
+      PyDict_SetItemString(out, "stage_cached", cached) < 0 ||
+      PyDict_SetItemString(out, "region", region) < 0 ||
+      PyDict_SetItemString(out, "creator", creator) < 0 ||
+      PyDict_SetItemString(out, "nholds", nholds) < 0)
+    Py_CLEAR(out);
   Py_DECREF(adopted);
   Py_DECREF(kfree);
   Py_DECREF(units);
   Py_DECREF(refs);
-  Py_DECREF(cached);
+  Py_XDECREF(cached);
+  Py_XDECREF(region);
+  Py_XDECREF(creator);
+  Py_XDECREF(nholds);
   return out;
+}
+
+static PyObject *frame_inputs_live(PyObject *Py_UNUSED(m),
+                                   PyObject *Py_UNUSED(arg)) {
+  return PyLong_FromSsize_t(frame_creators_live);
 }
 
 // The Frame type object --------------------------------------------------------------
@@ -1949,6 +2009,7 @@ static PyMethodDef Frame_methods[] = {
     Frame_arrow_c_stream, METH_VARARGS | METH_KEYWORDS,
     frame_arrow_stream_doc },
   { "__reduce__", (PyCFunction) Frame_reduce, METH_NOARGS, NULL },
+  { "_column", (PyCFunction) Frame_column, METH_O, frame_column_doc },
   { NULL, NULL, 0, NULL }
 };
 
@@ -2002,9 +2063,20 @@ int mizu_py_frame_register(PyObject *m, PyObject *mizu_error) {
   static PyMethodDef debug_def = {
     "_frame_debug", frame_debug, METH_O,
     "Per-column adopted / known-free flags, the temporal columns' units, "
-    "and the hold refcount (test-only)."
+    "the hold refcount, and a root Frame's region name, zc words, creator "
+    "ownership and remote-hold count (test-only)."
   };
-  PyObject *fn = PyCFunction_New(&rebuild_def, NULL);
+  static PyMethodDef live_def = {
+    "_frame_inputs_live", frame_inputs_live, METH_NOARGS,
+    "The standalone map input regions this process still owns (test-only)."
+  };
+  PyObject *fn = PyCFunction_New(&live_def, NULL);
+  if (fn == NULL) return -1;
+  if (PyModule_AddObject(m, "_frame_inputs_live", fn) < 0) {
+    Py_DECREF(fn);
+    return -1;
+  }
+  fn = PyCFunction_New(&rebuild_def, NULL);
   if (fn == NULL) return -1;
   if (PyModule_AddObject(m, "_frame_rebuild", fn) < 0) {
     Py_DECREF(fn);

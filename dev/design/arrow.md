@@ -31,6 +31,42 @@ writers `mizu_arrow_col_body` / `_col_blob` over the open handle, and
 the dict levels are read off batch 0's borrowed dictionary — the
 from_arrow path packs its own where a build needs them).
 
+## Standalone map input
+
+`_pymizu._frame_input(frame, inline_max)` gives `Pool.map` a region-backed
+root Frame for a Frame source (`dev/design/map.md`):
+
+- A region-backed root Frame (`frame_named_shm`) returns itself, retained.
+  Nothing is written, and its remote holds and counted loans are untouched.
+- A copy-backed Frame goes through `pymizu_frame_write_standalone`
+  (`src/interop.c`): the cached same-language export, `ixs_mizl_open` (the
+  open and overrides shared with `ixs_run_frame_mizl`), the zero-copy gate
+  on `mizu_arrow_size`, `mizu_shm_create`, and one `mizu_arrow_write`, the
+  core's caller-area writer. No handle, stage callback or spill checkout is
+  involved, and the export-provenance registry is not consulted: the region
+  holds local leaves only, so the source Frame, its Arrow producer and any
+  export can be released once the call returns.
+- The write clears the region's zc band, so the producer loan is stored
+  after it (`mizu_py_frame_creator_begin`). `_frame_input` then opens the
+  ordinary counted view by name, wraps the root Frame, and hands it the
+  creator mapping (`mizu_py_frame_creator_adopt`) before the name leaves
+  the function.
+- That root Frame is the region's sole unlinking owner: `Frame_dealloc`
+  drops the root loan, then `mizu_py_frame_creator_end` drops the producer
+  loan and closes the creator mapping with unlink. Worker-side wraps and
+  column views are ordinary counted consumers and never carry a creator.
+  A forked child's dealloc skips the creator (`creator_pid`).
+- Below the gate, on an export decline (a complex column) or a failed
+  create the helper returns None and nothing was created. Past the create,
+  a failure is an error, not a decline: the creator ends before it raises.
+- `_frame_inputs_live()` counts the creator mappings this process still
+  owns, and `_frame_debug()` reports a root Frame's region name, zc words,
+  creator ownership and remote-hold count; `_region_zc(name)` reads a named
+  region's zc words without a counted add. All three are test surface.
+
+`Frame._column(i)` is the per-column `to_dict()` form (`fcol_to_obj` on one
+column), the map's element accessor.
+
 ## Provenance registry
 
 The provenance registry (`src/shmframe.c`): an outgoing frame whose
