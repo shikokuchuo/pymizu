@@ -1067,15 +1067,17 @@ def col_ctx_gets(c):
 
 
 def trace_frame_cols(path):
-    """Record every frame-column build in this process as a 'pid index'
-    line: run by a test launcher ahead of the worker loop."""
+    """Record every frame-column build in this process, one index a line,
+    in a file of its own: run by a test launcher ahead of the worker loop.
+    Concurrent appends to one shared file lose lines on Windows."""
     from pymizu import _map
 
     inner = _map._FrameCols.__getitem__
+    own = f"{path}.{os.getpid()}"
 
     def traced(self, i):
-        with open(path, "a") as f:
-            f.write(f"{os.getpid()} {i}\n")
+        with open(own, "a") as f:
+            f.write(f"{i}\n")
         return inner(self, i)
 
     _map._FrameCols.__getitem__ = traced

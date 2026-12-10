@@ -409,8 +409,9 @@ def test_region_path_builds_each_column_once(tmp_path):
         with p.map_prepare(col_len, f, n_chunks=5) as pm:
             for run in range(1, 3):
                 assert pm.run().collect(timeout=30) == [N] * 5
-                with open(path) as fh:
-                    built = [int(line.split()[1]) for line in fh]
+                built = []
+                for trace in tmp_path.glob("cols.*"):
+                    built += [int(line) for line in trace.read_text().split()]
                 assert sorted(built) == sorted(list(range(5)) * run)
     finally:
         p.stop()

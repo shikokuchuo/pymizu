@@ -2076,7 +2076,13 @@ int mizu_py_frame_register(PyObject *m, PyObject *mizu_error) {
     Py_DECREF(fn);
     return -1;
   }
-  fn = PyCFunction_New(&rebuild_def, NULL);
+  /* the pickle target carries its module name: without one, pickle
+     searches sys.modules for a namespace that holds the function and can
+     settle on a script's own (its __mp_main__ alias), which no worker has */
+  PyObject *modname = PyModule_GetNameObject(m);
+  if (modname == NULL) return -1;
+  fn = PyCFunction_NewEx(&rebuild_def, NULL, modname);
+  Py_DECREF(modname);
   if (fn == NULL) return -1;
   if (PyModule_AddObject(m, "_frame_rebuild", fn) < 0) {
     Py_DECREF(fn);
