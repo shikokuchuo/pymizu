@@ -6098,12 +6098,6 @@ mizu_py_stage_rc pymizu_frame_stage_foreign(
   return (mizu_py_stage_rc) rc;
 }
 
-/* The same-language MIZL frame open, shared by the staged and standalone
-   writers: the core handle with the same-language overrides registered
-   (the tzone verbatim off the format, a custom row_names or R attribute
-   stash as the root blob). The overrides feed the memoized span, so they
-   precede every size call. NULL on a decline, an error possibly set;
-   ixs_mizl_close frees either way. */
 typedef struct {
   ixs_arrow opened;
   char **names;
@@ -6157,12 +6151,7 @@ static void ixs_mizl_close(ixs_mizl *m) {
   ixs_arrow_close(&m->opened);
 }
 
-/* The same-language MIZL branch: a Frame past the zero-copy
-   floor stages as one MIZL region on same-language handles — the true
-   mirror of R's MIZL, container-exact (it reads back as a region-backed
-   Frame), while pandas, polars and pyarrow frames keep pickle. Below the
-   floor or on any decline (a complex column; the churn check is the core
-   stage's) it falls back to pickle: -1 with the error cleared. */
+/* -1 declines to pickle with any error cleared. */
 static int ixs_run_frame_mizl(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
                               uint32_t inline_max, mizu_handle *h,
                               uint32_t peer_caps) {
@@ -6189,11 +6178,7 @@ out:
   return rc;
 }
 
-/* The standalone counterpart: the same layout through the core's
-   caller-area writer into a region this process creates, outside any
-   stage. Local leaves only (the export-provenance registry is not
-   consulted), so the region is self-contained once the write returns.
-   This build's caps are the real word: every reader is same-language. */
+/* NULL declines to the descriptor path with no error set. */
 mizu_shm *pymizu_frame_write_standalone(PyObject *obj, uint32_t inline_max,
                                         uint64_t *aux) {
   ixs x;
@@ -6212,7 +6197,6 @@ mizu_shm *pymizu_frame_write_standalone(PyObject *obj, uint32_t inline_max,
   {
     mizu_arrow_warn warn;
     mizu_arrow_write(ar, mizu_shm_addr(shm), &warn);
-    /* the write cleared the zc band: the producer loan lands after it */
     mizu_py_frame_creator_begin(shm);
     if (mizu_py_cvt_warn(&warn, MIZU_LANG_PYTHON) != 0) {
       mizu_py_frame_creator_end(shm);

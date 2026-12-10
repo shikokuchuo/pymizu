@@ -48,9 +48,6 @@ def test_r_attrs_refcount_observer_covers_both_early_returns(n):
 
 
 def test_frame_input_wrap_failure_ends_the_creator():
-    # the standalone region is created and written, then its root wrap
-    # fails: the producer loan drops and the region unlinks before the
-    # error leaves, so no creator mapping outlives the call
     n = _pymizu.MIZU_ZC_FLOOR // 8 + 1
     f = _pymizu._frame_rebuild(["g"], [("g", [0.5] * n)], None)
     live = _pymizu._frame_inputs_live()
@@ -60,7 +57,6 @@ def test_frame_input_wrap_failure_ends_the_creator():
         _pymizu._frame_input(f, 0)
     assert _pymizu._test_fail_hits("frame-cols") == before + 1
     assert _pymizu._frame_inputs_live() == live
-    # the same call unarmed succeeds, and the root Frame owns the creator
     root = _pymizu._frame_input(f, 0)
     assert _pymizu._frame_debug(root)["creator"]
     name = _pymizu._frame_debug(root)["region"][0]

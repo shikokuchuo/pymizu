@@ -198,10 +198,11 @@ dirty checkout additionally needs `LIBMIZU_ALLOW_DIRTY=1`).
   and griffe reports "Could not parse line". Docs cells (guides and
   docstring examples) run in a Jupyter kernel that already has a running
   event loop: never `asyncio.run()` there — use top-level `await`.
-- Comments: keep the ones that explain a code choice or carry vital
-  information for future readers; drop restatement, duplicates, history and
-  plan ids, and test narration. An enforceable invariant becomes code (an
-  assertion, a type, a test), not prose.
+- Comments: keep only succinct, non-obvious rationale or contracts that code
+  cannot express; drop restatement, duplicates, history and plan ids, and test
+  narration. For any invariant code can enforce, make the code authoritative
+  with a static assertion, assertion, type, or test; do not restate the
+  condition in a comment.
 - `CHANGELOG.md` (Keep a Changelog) entries are user-facing: the observable
   symptom or behavior and its trigger, never the internal mechanism (name
   the verb that hung, not the lock that raced), and no performance numbers

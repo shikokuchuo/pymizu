@@ -827,12 +827,8 @@ FRAME = Group(
     ],
 )
 
-# 11. frame maps: Pool.map over a Frame's columns
-
 FRAME_MAP_COLS = 64
-FRAME_MAP_ROWS = 8192  # 64 x 8,192 float64: 4 MiB, past the zero-copy floor
-# maps per sample, sized per row: the three forms differ by an order of
-# magnitude a map
+FRAME_MAP_ROWS = (4 << 20) // (FRAME_MAP_COLS * 8)
 FRAME_MAP_K_COPY = 48
 FRAME_MAP_K_REGION = 240
 FRAME_MAP_K_PREPARED = 480
@@ -854,7 +850,6 @@ def frame_map_row(ident, framework, body, doc, k):
     )
 
 
-# one-shot over a copy-backed Frame: every map pays one input region write
 def frame_map_copy(p, f, rb):
     def run():
         for _ in range(FRAME_MAP_K_COPY):
@@ -863,7 +858,6 @@ def frame_map_copy(p, f, rb):
     return run, lambda: None
 
 
-# one-shot over a region-backed Frame: no input write
 def frame_map_region(p, f, rb):
     def run():
         for _ in range(FRAME_MAP_K_REGION):
@@ -872,7 +866,6 @@ def frame_map_region(p, f, rb):
     return run, lambda: None
 
 
-# prepared: the input region and the map region both staged once
 def frame_map_prepared(p, f, rb):
     pm = p.map_prepare(col_touch, f)
     try:
@@ -902,8 +895,7 @@ def frame_map_close(state):
     state[0].stop(timeout=15)
 
 
-# Probation, and its own group: these rows are `na` against a release that
-# cannot map a Frame, which must not take frame.byname.wide with them.
+# Separate probation keeps unsupported older releases from voiding frame rows.
 FRAME_MAP = Group(
     "framemap",
     [
@@ -2031,8 +2023,7 @@ def frame_map_shape(p, label, f, n):
         for _ in range(n):
             p.map(col_touch, cols).collect()
 
-    # bounded batches: a wide frame would otherwise exhaust the submitter's
-    # result slots
+    # Bound batches so wide frames cannot exhaust the submitter's result slots.
     def rep_submit():
         for _ in range(n):
             for lo in range(0, len(cols), 256):
@@ -2069,9 +2060,6 @@ def frame_map_shape(p, label, f, n):
 
 
 def report_frame_map():
-    # 11b. frame maps across shapes, against the two ways to map columns
-    # without a Frame source
-
     print("\n== 11b. frame maps: one map of a column touch, 4 workers ==")
 
     def body(p):

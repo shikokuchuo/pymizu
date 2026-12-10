@@ -10675,8 +10675,6 @@ static PyObject *pymizu_frame_input(PyObject *Py_UNUSED(module),
   mizu_shm *creator =
     pymizu_frame_write_standalone(args[0], (uint32_t) inline_max, &aux);
   if (creator == NULL) Py_RETURN_NONE;
-  /* the ordinary counted root view, taken while the creator mapping holds
-     the producer loan; only then does the name leave this function */
   const char *name = mizu_shm_name(creator);
   PyObject *root = NULL;
   MizuShmOwner *owner =
@@ -10686,8 +10684,6 @@ static PyObject *pymizu_frame_input(PyObject *Py_UNUSED(module),
     Py_DECREF(owner);
   }
   if (root == NULL || frame_named_shm(root) == NULL) {
-    /* this region is this call's own write: a failed wrap is an error,
-       not a decline. The root loan unwinds before the creator's end */
     if (root != NULL)
       PyErr_SetString(MizuError,
                       "pymizu: a map input region did not wrap as a Frame");
