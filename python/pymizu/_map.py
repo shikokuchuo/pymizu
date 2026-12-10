@@ -126,9 +126,6 @@ class _Ctx:
 
 _ctx_cache: dict[str, _Ctx] = {}
 
-# The probe tag of a native frame map: x is a region-backed input Frame the
-# runners receive as a task argument. No raw-buffer wire tag equals it, and
-# a consumer of a raw probe must branch on it before reading a byte count.
 _FRAME_PROBE = object()
 
 
@@ -653,7 +650,6 @@ def _runner(
     if ctx is None:
         ctx = _map_ctx(region_name, private_single=True)
     if get is None:
-        # without a per-call accessor the runner's region stages x
         assert ctx.get is not None
         get = ctx.get
     sig = pool._h._signals()
@@ -1022,9 +1018,7 @@ def pool_map(
     # huge x is never pickled just to learn it does not fit. The template
     # path always needs the region (its output area lives there), and a
     # spec fn always stages one (the inline chunk tasks are same-language
-    # private frames a foreign worker cannot run). A native frame map has
-    # no blob form either: its x is a region already, and its probe has no
-    # byte count to read.
+    # private frames a foreign worker cannot run).
     blob = cand = None
     if (
         not plan.spec
@@ -1062,8 +1056,6 @@ def pool_map(
                 inj_cap,
                 remaining,
                 expired,
-                # a descriptor-carried x that missed the blob budget: the
-                # candidate is the region's descriptor, already pickled
                 cand if probe is None else None,
             )
     except BaseException:
@@ -1784,8 +1776,6 @@ class Map:
         self.capsule = None
         self.name = None
         self.window: _StreamWindow | _StreamWindowSpec | None = None
-        # a native frame map's input Frame: this run's own reference, held
-        # until the run settles, aborts or is cancelled
         self.xframe: _Any = None
         self.prepared: PreparedMap | None = None
         self._done = False
@@ -2101,8 +2091,6 @@ class Map:
             # release its x copy and output area now, not at a later GC
             _pymizu._map_close(self.capsule)
             self.capsule = None
-        # every runner has published: the run's hold on its input Frame ends
-        # here, and with the last one a fresh input region unlinks
         self.xframe = None
         return out
 
@@ -2220,9 +2208,6 @@ class Map:
         self._cancelled = True
         self._cancel_capsules(False)
         self._cancel_tasks()
-        # the runner tasks pin the same Frame until their result slots
-        # release, so dropping this reference never unlinks ahead of a
-        # queued runner's open
         self.xframe = None
 
     def __del__(self) -> None:
@@ -2608,7 +2593,6 @@ class PreparedMap:
             _pymizu._map_close(self._capsule)
             self._capsule = None
         if _is_frame_probe(self._probe):
-            # the staged hold on the input Frame; an active run keeps its own
             self._x = None
 
     @property

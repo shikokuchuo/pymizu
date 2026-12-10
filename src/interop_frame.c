@@ -185,16 +185,17 @@ uint64_t frame_data_size(const frame_cols *fc) {
 
 // Frame methods ---------------------------------------------------------------------
 
-/* A standalone input region's creator mapping, from its producer-loan
-   store to its unlink. The count is the test tier's leak check. */
 static Py_ssize_t frame_creators_live;
 
 void mizu_py_frame_creator_begin(mizu_shm *creator) {
+  PYMIZU_ASSERT(mizu_zc_refcount(creator) == 0 &&
+                mizu_zc_flags(creator) == 0);
   mizu_zc_ref(creator);
   frame_creators_live++;
 }
 
 void mizu_py_frame_creator_end(mizu_shm *creator) {
+  PYMIZU_ASSERT(frame_creators_live > 0);
   mizu_zc_unref(creator);
   mizu_shm_close(creator, 1);
   frame_creators_live--;
@@ -212,7 +213,6 @@ static void Frame_dealloc(MizuFrame *self) {
   if (self->stage_exp != NULL) frame_stage_free(self->stage_exp);
   Py_CLEAR(self->row_names);
   Py_CLEAR(self->loan);
-  /* after the root loan; a forked child never added the producer loan */
   if (self->creator != NULL && self->creator_pid == mizu_self_pid())
     mizu_py_frame_creator_end(self->creator);
   Py_CLEAR(self->r_attrs);
@@ -1960,7 +1960,6 @@ static PyObject *frame_debug(PyObject *Py_UNUSED(m), PyObject *arg) {
     }
   }
   PyObject *cached = PyBool_FromLong(f->stage_exp != NULL);
-  /* a root Frame's region: (name, zc refcount, zc flags) */
   mizu_shm *shm = f->loan != NULL && f->loan_root ?
     mizu_py_loan_shm(f->loan) : NULL;
   PyObject *region = shm != NULL ?
@@ -2076,9 +2075,7 @@ int mizu_py_frame_register(PyObject *m, PyObject *mizu_error) {
     Py_DECREF(fn);
     return -1;
   }
-  /* the pickle target carries its module name: without one, pickle
-     searches sys.modules for a namespace that holds the function and can
-     settle on a script's own (its __mp_main__ alias), which no worker has */
+  /* Pickle requires the rebuild function's module. */
   PyObject *modname = PyModule_GetNameObject(m);
   if (modname == NULL) return -1;
   fn = PyCFunction_NewEx(&rebuild_def, NULL, modname);

@@ -1019,11 +1019,6 @@ def test_frame_rebuild_rejects_a_surrogate_tz():
 
 
 def test_frame_pickle_names_its_own_module():
-    # the rebuild function carries its module name, so pickle never searches
-    # sys.modules for a namespace that holds it: a script that imported the
-    # function would otherwise be named under its __mp_main__ alias
-    # (multiprocessing's, which coverage also installs), and no worker has
-    # that module
     assert _pymizu._frame_rebuild.__module__ == "pymizu._pymizu"
     f = _pymizu._frame_rebuild(["a"], [("i", [1])], None)
     assert b"pymizu._pymizu" in pickle.dumps(f, protocol=4)

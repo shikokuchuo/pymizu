@@ -323,9 +323,6 @@ def test_map_complex_x_numpyless_worker(tmp_path):
 
 
 def test_map_frame_without_numpy(tmp_path):
-    # no numpy on either side: a region-backed input's numeric columns are
-    # the views themselves, a descriptor-carried frame's are byte copies,
-    # and a temporal column fails only its own element, with its index
     _run_without_numpy(
         tmp_path,
         """
@@ -336,7 +333,7 @@ def test_map_frame_without_numpy(tmp_path):
         from pymizu._pymizu import _frame_rebuild
         from tests.helpers import col_len, col_report
 
-        assert _map._np is None  # the shim took; else this covers nothing
+        assert _map._np is None, "the numpy shim did not load"
 
         n = _pymizu.MIZU_ZC_FLOOR // 4 + 1
         big = _frame_rebuild(
@@ -359,14 +356,14 @@ def test_map_frame_without_numpy(tmp_path):
         p = pymizu.Pool.create(2)
         try:
             m = p.map(col_report, big)
-            assert m.xframe is not None  # the native path, one input region
+            assert m.xframe is not None
             got = m.collect(timeout=30)
             assert got[0][0] == "_ShmView" and got[0][3][:3] == [0, 1, 2]
             assert got[1][0] == "_ShmView" and got[1][3][:3] == [0.0, 0.5, 1.0]
             assert got[2][0] == "list" and got[2][3][:2] == ["s0", "s1"]
 
             m = p.map(col_report, small)
-            assert m.xframe is None  # descriptor-carried
+            assert m.xframe is None
             got = m.collect(timeout=30)
             assert got[0][:3] == ("memoryview", True, "B")
             assert struct.unpack("<2d", bytes(got[0][3])) == (1.5, 2.5)
