@@ -9,7 +9,8 @@
 #
 # An arm is a fresh venv of the interpreter running the driver
 # (MIZU_BENCH_PYTHON), holding the pinned tools of
-# tools/bench-requirements.txt and one release build of <source-dir>. The
+# tools/bench-requirements.txt and one release build of <source-dir> with
+# link-time optimisation, as in every arm of mizu and libmizu. The
 # runner (benchmarks/mizu-bench.py) and its task callables always come from
 # this working tree, never from the arm.
 
@@ -105,7 +106,13 @@ print("%s-cp%d%d-%s" % ((digest,) + tuple(sys.version_info[:2])
   esac
   printf '%s\n' "$version" > "$arm/version"
   printf '[build_ext]\nparallel = %s\n' "$jobs" > "$arm/build.cfg"
-  DIST_EXTRA_CONFIG=$arm/build.cfg SETUPTOOLS_SCM_PRETEND_VERSION=$version \
+  # -flto on both lines whatever the source's own setup.py asks for: a
+  # release that predates its LTO pin is still built like the others. An
+  # environment CFLAGS replaces the interpreter's, so it carries them.
+  base=$("$py" -I -c 'import sysconfig
+print(sysconfig.get_config_var("CFLAGS") or "")')
+  CFLAGS="$base -flto" LDFLAGS=-flto \
+    DIST_EXTRA_CONFIG=$arm/build.cfg SETUPTOOLS_SCM_PRETEND_VERSION=$version \
     "$py" -m pip install --no-index --no-cache-dir --no-build-isolation \
     --no-deps -v "$src" > "$arm/build.log" 2>&1 || {
     cat "$arm/build.log" >&2
@@ -128,6 +135,8 @@ for line in open(arm + "/build.log", encoding="utf-8", errors="replace"):
         found = re.findall(r"(?<= )-(?:O\w+|flto(?:=\w+)?)(?= |$)", line)
         flags = " ".join(dict.fromkeys(found)) or "unknown"
         break
+if "-flto" not in flags.split():
+    sys.exit("bench-arm.sh: the extension did not compile with -flto")
 cc = (sysconfig.get_config_var("CC") or "cc").split()[0]
 banner = subprocess.run(
     [cc, "--version"], capture_output=True, text=True
