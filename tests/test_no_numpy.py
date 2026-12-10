@@ -322,6 +322,68 @@ def test_map_complex_x_numpyless_worker(tmp_path):
         p.stop()
 
 
+def test_map_frame_without_numpy(tmp_path):
+    # no numpy on either side: a region-backed input's numeric columns are
+    # the views themselves, a descriptor-carried frame's are byte copies,
+    # and a temporal column fails only its own element, with its index
+    _run_without_numpy(
+        tmp_path,
+        """
+        import struct
+
+        import pymizu
+        from pymizu import _map, _pymizu
+        from pymizu._pymizu import _frame_rebuild
+        from tests.helpers import col_len, col_report
+
+        assert _map._np is None  # the shim took; else this covers nothing
+
+        n = _pymizu.MIZU_ZC_FLOOR // 4 + 1
+        big = _frame_rebuild(
+            ["i", "g", "s"],
+            [
+                ("i", list(range(n))),
+                ("g", [k * 0.5 for k in range(n)]),
+                ("s", [f"s{k % 7}" for k in range(n)]),
+            ],
+            None,
+        )
+        small = _frame_rebuild(
+            ["g", "s"], [("g", [1.5, 2.5]), ("s", ["x", None])], None
+        )
+        dated = _frame_rebuild(
+            ["i", "d", "g"],
+            [("i", [1, 2]), ("D", [19000, None]), ("g", [0.5, 1.5])],
+            None,
+        )
+        p = pymizu.Pool.create(2)
+        try:
+            m = p.map(col_report, big)
+            assert m.xframe is not None  # the native path, one input region
+            got = m.collect(timeout=30)
+            assert got[0][0] == "_ShmView" and got[0][3][:3] == [0, 1, 2]
+            assert got[1][0] == "_ShmView" and got[1][3][:3] == [0.0, 0.5, 1.0]
+            assert got[2][0] == "list" and got[2][3][:2] == ["s0", "s1"]
+
+            m = p.map(col_report, small)
+            assert m.xframe is None  # descriptor-carried
+            got = m.collect(timeout=30)
+            assert got[0][:3] == ("memoryview", True, "B")
+            assert struct.unpack("<2d", bytes(got[0][3])) == (1.5, 2.5)
+            assert got[1][3] == ["x", None]
+
+            try:
+                p.map(col_len, dated, n_chunks=3).collect(timeout=30)
+            except pymizu.TaskError as e:
+                assert e.index == 1 and "needs numpy" in str(e)
+            else:
+                raise AssertionError("the Date column built without numpy")
+        finally:
+            p.stop()
+        """,
+    )
+
+
 def test_map_result_python_scalars_without_numpy(tmp_path):
     _run_without_numpy(
         tmp_path,

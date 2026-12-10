@@ -712,6 +712,22 @@ PyObject *pymizu_tree_walk_path_depth(PyObject *owner, PyObject *loan,
    reference. */
 PyObject *mizu_py_frame_loan_borrowed(PyObject *obj);
 
+/* A standalone map input region's creator mapping. begin stores the
+   producer loan (after the direct write, which clears the zc band); end
+   subs it and closes with unlink. adopt hands the mapping to the region's
+   root Frame, whose dealloc is then the one end call. */
+void mizu_py_frame_creator_begin(mizu_shm *creator);
+void mizu_py_frame_creator_end(mizu_shm *creator);
+void mizu_py_frame_creator_adopt(PyObject *frame, mizu_shm *creator);
+
+/* An exact copy-backed Frame written once into a fresh standalone MIZL
+   region of local leaves, the producer loan stored: the creator mapping
+   (the caller's to adopt or end) with the region's SHM_VEC aux, or NULL
+   (never an error) below the zero-copy gate, on an export decline (a
+   complex column) or on a failed region create. */
+mizu_shm *pymizu_frame_write_standalone(PyObject *obj, uint32_t inline_max,
+                                        uint64_t *aux);
+
 #ifdef MIZU_TEST_HOOKS
 PyObject *pymizu_test_ix_fill(PyObject *module, PyObject *args);
 PyObject *pymizu_test_ix_runner_fill(PyObject *module, PyObject *args);

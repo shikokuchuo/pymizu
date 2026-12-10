@@ -1134,7 +1134,7 @@ class Pool:
     def map(
         self,
         fn: _Callable[..., _Any],
-        x: _Iterable[_Any],
+        x: Frame | _Iterable[_Any],
         *,
         args: _Iterable[_Any] = (),
         kwargs: dict[str, _Any] | None = None,
@@ -1156,7 +1156,8 @@ class Pool:
         fn
             The callable to apply, or a [`call`](`pymizu.call`) spec.
         x
-            The iterable of elements.
+            The iterable of elements, or a [`Frame`](`pymizu.Frame`), whose
+            columns are the elements. See Details.
         args
             Constant positional arguments appended to every call.
         kwargs
@@ -1202,7 +1203,8 @@ class Pool:
             1-based ranges).
         TypeError
             ``collect="view"`` with a streaming
-            [`call`](`pymizu.call`) spec.
+            [`call`](`pymizu.call`) spec, or a [`Frame`](`pymizu.Frame`)
+            as ``x`` with ``stream=True`` or a spec.
         DeclinedError
             With a spec, a non-portable constant or element at stage
             time.
@@ -1215,6 +1217,21 @@ class Pool:
         sized element batches off a shared counter. A C-contiguous buffer of a
         supported dtype (float64/int32/int64/complex128/uint8) travels as bare
         bytes, and each worker wraps it once and indexes into it per element.
+
+        A [`Frame`](`pymizu.Frame`) as ``x`` maps over its columns: the map
+        has one element per column, in column order, and ``fn`` receives each
+        column in its [`to_dict()`](`pymizu.Frame.to_dict`) form. A frame
+        larger than about 32 KiB crosses in shared memory, written at most
+        once and not at all when the frame was itself received that way. Its
+        numeric columns then arrive as read-only views of the shared pages,
+        so ``fn`` must copy a column before writing to it. Each worker builds
+        only the columns it runs. A smaller frame, or one with a complex
+        column, travels with the map's description instead, and its columns
+        arrive as private copies. The two forms can differ in dtype for a
+        column with nulls, as `to_dict()` does on either side of that size.
+        Only an exact `Frame` maps this way: a pyarrow or polars table is an
+        ordinary iterable. A frame source needs Python workers and does not
+        stream.
 
         ``seed`` gives every element a deterministic stream of the stdlib
         `random` module. Element ``i`` runs under
@@ -1306,6 +1323,21 @@ class Pool:
         ...     results = pool.map(abs, range(-5, 5)).collect()
         >>> results
         [5, 4, 3, 2, 1, 0, 1, 2, 3, 4]
+
+        Map over the columns of a frame:
+
+        ```{python}
+        import numpy as np
+        import pyarrow as pa
+        import pymizu
+
+        table = pa.table({"a": np.arange(5.0), "b": np.arange(5.0) * 2})
+        with pymizu.Pool.create(2) as pool:
+            sums = pool.map(np.sum, pymizu.Frame.from_arrow(table)).collect(
+                timeout=10
+            )
+        [float(v) for v in sums]
+        ```
         """
         return _get_map().pool_map(
             self,
@@ -1348,8 +1380,10 @@ class Pool:
         ``pool.starmap(fn, zip(xs, ys))``. Elements must be iterables (a 2-D
         buffer's rows qualify; a 1-D buffer's scalars do not). A
         [`call`](`pymizu.call`) spec cannot starmap, because element unpacking
-        is Python-only. Everything else (seeding, templates, streaming, the
-        errors) works as in [`map()`](`pymizu.Pool.map`).
+        is Python-only. A [`Frame`](`pymizu.Frame`) cannot starmap either: its
+        elements are whole columns, which [`map()`](`pymizu.Pool.map`) passes
+        as single arguments. Everything else (seeding, templates, streaming,
+        the errors) works as in [`map()`](`pymizu.Pool.map`).
         """
         if type(fn) is call:
             raise TypeError(
@@ -1358,6 +1392,12 @@ class Pool:
             )
         if not callable(fn):
             raise TypeError("pymizu: fn must be callable")
+        if type(x) is Frame:
+            raise TypeError(
+                "pymizu: a Frame 'x' cannot starmap — its elements are "
+                "whole columns; use Pool.map() to pass each column as one "
+                "argument"
+            )
         return _get_map().pool_map(
             self,
             _get_map()._Star(fn),
@@ -1377,7 +1417,7 @@ class Pool:
     def map_prepare(
         self,
         fn: _Callable[..., _Any],
-        x: _Iterable[_Any],
+        x: Frame | _Iterable[_Any],
         *,
         args: _Iterable[_Any] = (),
         kwargs: dict[str, _Any] | None = None,
@@ -1392,6 +1432,10 @@ class Pool:
         [`PreparedMap.run()`](`pymizu.PreparedMap.run`). See
         [`PreparedMap`](`pymizu.PreparedMap`) for reuse and shared-memory
         lifetime.
+
+        A [`Frame`](`pymizu.Frame`) as ``x`` maps over its columns, as in
+        [`map()`](`pymizu.Pool.map`). The prepared map keeps the frame's
+        shared memory for every run, so repeated runs write it only once.
         """
         return _get_map().PreparedMap(
             self,

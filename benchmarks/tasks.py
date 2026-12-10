@@ -47,6 +47,14 @@ def frame_rows(f):
     return len(f)
 
 
+def col_touch(c):
+    """The frame-map task: read every value of a numeric column (its sum)
+    and take the length of any other, so the column is built either way."""
+    if isinstance(c, np.ndarray) and c.dtype.kind in "fiu":
+        return float(c.sum())
+    return float(len(c))
+
+
 def skewed(i):
     """The skew-regime task: 1% of elements (clustered at the head) cost
     ~100x the rest (R's `sum(runif(if (i <= 40) 2e5 else 200))`)."""

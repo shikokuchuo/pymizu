@@ -319,6 +319,13 @@ typedef struct {
   struct frame_stage *stage_exp;  /* the cached stage construction:
                             interop_frame.c's, built at the first
                             same-language send, freed at dealloc */
+  mizu_shm *creator;     /* a standalone map input's creator mapping: this
+                            root Frame alone owns the region's producer
+                            loan and its name (the dealloc subs the loan
+                            and unlinks, after the root loan); NULL on
+                            every other Frame, worker-side wraps of the
+                            same region included */
+  long creator_pid;      /* the creator's fork guard */
 } MizuFrame;
 
 typedef struct { const uint8_t *p; uint64_t n; } i32_span;

@@ -1008,6 +1008,81 @@ def make_frame(n):
     )
 
 
+def col_report(c):
+    """A frame map element's arrival form: the backing ('_ShmView' for a
+    view of the shared pages, 'list' for materialized strings), whether it
+    is writable, its dtype, and the values with a missing float as None."""
+    if isinstance(c, list):
+        return ("list", None, None, c)
+    if isinstance(c, memoryview):
+        return ("memoryview", not c.readonly, c.format, c.tolist())
+    if type(c).__name__ == "_ShmView":
+        return ("_ShmView", False, None, memoryview(c).tolist())
+    vals = c.astype(str).tolist() if c.dtype.kind in "Mm" else c.tolist()
+    vals = [None if isinstance(v, float) and v != v else v for v in vals]
+    return (type(c.base).__name__, bool(c.flags.writeable), str(c.dtype), vals)
+
+
+def col_len(c):
+    return len(c)
+
+
+def col_sum(c):
+    return float(sum(memoryview(c)))
+
+
+def col_sleep(c, t):
+    time.sleep(t)
+    return len(c)
+
+
+def col_rand(c):
+    """A frame map element's seeded draw beside its length."""
+    return len(c), random.random()
+
+
+def col_fail_first(c, bad):
+    """Fail on the column whose first value is `bad`."""
+    if c[0] == bad:
+        raise ValueError(f"column starting {bad}")
+    return len(c)
+
+
+def col_write(c):
+    """Try to write into a frame map element: the error type's name, or
+    None when the write landed (a private copy)."""
+    try:
+        c[0] = 0
+    except (ValueError, TypeError) as e:
+        return type(e).__name__
+    return None
+
+
+def col_ctx_gets(c):
+    """Per cached map context on this worker: whether it holds no element
+    accessor (a native frame map's must not)."""
+    from pymizu import _map
+
+    return [ctx.get is None for ctx in _map._ctx_cache.values()]
+
+
+def trace_frame_cols(path):
+    """Record every frame-column build in this process, one index a line,
+    in a file of its own: run by a test launcher ahead of the worker loop.
+    Concurrent appends to one shared file lose lines on Windows."""
+    from pymizu import _map
+
+    inner = _map._FrameCols.__getitem__
+    own = f"{path}.{os.getpid()}"
+
+    def traced(self, i):
+        with open(own, "a") as f:
+            f.write(f"{i}\n")
+        return inner(self, i)
+
+    _map._FrameCols.__getitem__ = traced
+
+
 def frame_and_buffer(f, a):
     """A Frame and a buffer argument's arrival forms, with the buffer's
     sum (the one-checkout budget: both copy on the pickle fallback)."""

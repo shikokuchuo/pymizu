@@ -79,6 +79,55 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
   at R's int32 range, checked at the map entry). Foreign collects
   normalize the R workers' (morsel start, morsel count) histories to
   element spans (`_runs_to_spans`) for the splice and lost-set scan.
+- A Frame x maps over its columns (`_probe_frame`, the exact-type arm of
+  `_probe_x`; n is the column count). Native, non-streaming maps only:
+  a spec fn, `stream=True` and `Pool.starmap()` raise `TypeError` at the
+  entry. Two forms, decided by `_pymizu._frame_input(frame, inline_max)`:
+  - *Native frame*: the helper returns a region-backed root Frame — x
+    itself when it already is one, else one fresh standalone MIZL region
+    written once (`dev/design/arrow.md`). The probe is
+    `(_FRAME_PROBE, n)`, a private singleton no raw wire tag equals:
+    every raw-probe consumer branches on `_is_frame_probe` before reading
+    `probe[2]`. The map takes the region path with x omitted from the
+    descriptor and from `_map_stage`, so the morsel region keeps
+    `MIZU_MORSEL_X_DESC` and holds only the descriptor, the scheduling
+    state and an output area. `_submit_runners` builds each runner as an
+    ordinary `_task_frame(_frame_runner, (frame, name, ordinal, gen,
+    seed), {})`, so the Frame crosses as a by-name FRAMEREF leaf
+    (`dev/design/staging.md`). `_frame_runner` hands `_runner` a per-call
+    `get`; the cached `_Ctx` of such a map has `get is None` and never
+    holds the accessor, so an idle worker keeps no count on the input
+    region. A seed offset past int64 crosses as its own pickle
+    (`_frame_seed_arg`): the task codec would otherwise send the whole
+    tuple, the Frame included, to pickle.
+  - *Descriptor-carried*: the helper returns None (below the zero-copy
+    gate, an export decline such as a complex column, or a failed region
+    create). x becomes `_FrameCols(frame)`, probe None, and the map takes
+    the generic path: the blob path when the pickle fits, else the region
+    path with one descriptor pickle that every worker context reads once.
+    The pickle is the Frame's own numpy-free form.
+  Both forms index columns through `_FrameCols.__getitem__`, which calls
+  `Frame._column(i)`: one `fcol_to_obj` per claimed element, in the worker
+  that claims it. The submitter never materializes a column.
+- The input Frame's holders: the run's `Map.xframe` (from submit until the
+  run settles, aborts or is cancelled), a `PreparedMap._x` (until
+  replacement or `close()`), and the runner tasks' pins. A pin releases
+  with its task's result slot: at the submitter's next submit once the
+  task is collected, or, for a runner the trim cancelled unclaimed, when
+  that slot is next reused after a worker consumed the cancel; pool
+  teardown releases every pin. A fresh input region unlinks when the last
+  of these lets go of its root Frame, so its name can outlive the collect
+  by up to a pass over the submitter's result slots.
+- Prepared frame replacement (`_swap_x`'s exact-Frame arm, ahead of the
+  raw fast path; it probes once and retargets through `_retarget`, since
+  a second probe would write a second input region): native frame to
+  native frame at the same column count keeps the map capsule and swaps
+  `_x`, with the staged descriptor and geometry untouched. A different
+  count, either side descriptor-carried, and any change between a Frame
+  and a non-Frame restage.
+- The region path reuses the blob probe's descriptor pickle when a
+  descriptor-carried x missed the inline budget (`pool_map` passes `cand`
+  to `_open_region`): the bytes are the region descriptor's own.
 - The pool-signal capsule is worker-local only (raw addresses — a
   runner calls `_Pool._signals()` on its own handle, never one from
   the submitter). The cancel word is the fail-fast store, set by an

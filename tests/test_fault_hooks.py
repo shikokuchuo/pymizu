@@ -47,6 +47,29 @@ def test_r_attrs_refcount_observer_covers_both_early_returns(n):
     assert _pymizu._test_fail_hits("frame-cols") == before + n
 
 
+def test_frame_input_wrap_failure_ends_the_creator():
+    # the standalone region is created and written, then its root wrap
+    # fails: the producer loan drops and the region unlinks before the
+    # error leaves, so no creator mapping outlives the call
+    n = _pymizu.MIZU_ZC_FLOOR // 8 + 1
+    f = _pymizu._frame_rebuild(["g"], [("g", [0.5] * n)], None)
+    live = _pymizu._frame_inputs_live()
+    before = _pymizu._test_fail_hits("frame-cols")
+    _pymizu._test_fail("frame-cols")
+    with pytest.raises(MemoryError):
+        _pymizu._frame_input(f, 0)
+    assert _pymizu._test_fail_hits("frame-cols") == before + 1
+    assert _pymizu._frame_inputs_live() == live
+    # the same call unarmed succeeds, and the root Frame owns the creator
+    root = _pymizu._frame_input(f, 0)
+    assert _pymizu._frame_debug(root)["creator"]
+    name = _pymizu._frame_debug(root)["region"][0]
+    assert _pymizu._frame_inputs_live() == live + 1
+    del root
+    assert _pymizu._frame_inputs_live() == live
+    assert os.name == "nt" or _pymizu._region_zc(name) is None
+
+
 def test_assert_expression_evaluates_only_in_debug_builds():
     expected = 1 if os.environ.get("PYMIZU_DEBUG") == "1" else 0
     assert _pymizu._test_assert_no_eval() == expected

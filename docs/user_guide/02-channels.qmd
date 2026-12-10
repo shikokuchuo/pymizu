@@ -200,7 +200,7 @@ Adopted buffers stay alive for the frame's lifetime: a frame built from a 4 GB t
 `to_dict()`'s masked reads copy where the Arrow export does not.
 When you want the exact producer type back, keep the default: a plain pyarrow or polars object pickles and comes back type-exact.
 On a pool, a `Frame` task argument and a frame returned from a task both ride the shared-memory region as on a channel (see [the pools guide](pools.qmd#frames-as-task-arguments)).
-`Pool.map` does not accept a frame as its element source.
+`Pool.map` maps over a frame's columns (see [the map guide](map.qmd#mapping-over-a-frame)).
 
 ## Sizing
 
