@@ -32,6 +32,31 @@ byte for byte with its record, and `render` regenerates them.
 
 <!-- bench:records -->
 
+<!-- bench:begin m4pro-macos -->
+### m4pro-macos — Python 3.14.8, Apple clang 21.0.0, -O3 -flto
+
+| row | unit | minor v0.1.0 | latest v0.1.1 |
+|---|---|---:|---:|
+| seq.channel | us/rt | 0.384 | 0.369 |
+| seq.channel_codec_list | us/rt | 0.537 | 0.508 |
+| seq.channel_codec_dict | us/rt | 0.635 | 0.577 |
+| seq.pool | us/task | 0.839 | 0.654 |
+| pipe.channel | rt/s | 4,130,000 | 4,340,000 |
+| pipe.channel_batch | rt/s | 9,710,000 | 9,550,000 |
+| pipe.pool | tasks/s | 1,950,000 | 1,860,000 |
+| pipe.pool_batch | tasks/s | 1,750,000 | 2,450,000 |
+| payload.8KB | us/task | 2.71 | 1.93 |
+| payload.800KB | us/task | 59.1 | 57.2 |
+| payload.8MB | us/task | 106 | 106 |
+| fanout.pool | tasks/s | 361,000 | 353,000 |
+| stream.channel | msg/s | 20,500,000 | 20,300,000 |
+| map.plain | us/elt | 0.280 | 0.0495 |
+| map.template | us/elt | 0.0489 | 0.0315 |
+| map.seed | us/elt | 1.83 | 1.62 |
+| map.stream | us/elt | 0.219 | 0.0925 |
+| map.prepared | us/elt | 0.277 | 0.0475 |
+<!-- bench:end m4pro-macos -->
+
 ## Calibration
 
 Facts needed to measure correctly or to read a row correctly. Each stays true
