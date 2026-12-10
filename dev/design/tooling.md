@@ -76,7 +76,11 @@ python3 ../libmizu/tools/bench.py lint
   tag, so a run needs the network only when the key is new; then the package
   with `--no-index --no-cache-dir --no-build-isolation` under an explicit
   `SETUPTOOLS_SCM_PRETEND_VERSION` (the release version for a release tag, a
-  local `0.0.0+<identity>` otherwise).
+  local `0.0.0+<identity>` otherwise). Every arm of mizu, pymizu and libmizu is
+  a link-time-optimised build, so the three sets of records describe one build
+  profile. `setup.py` pins `-flto` itself, and the adapter adds it to the
+  compile and link lines anyway, for a release that predates the pin; it fails
+  an arm whose extension compiled without it.
 - The adapter removes ambient import-path, interpreter, compiler, linker, make,
   pip and search-path variables and the `PYMIZU_DEBUG`, `PYMIZU_TEST_HOOKS` and
   `PYMIZU_SANITIZE` profiles, fails an arm whose build log shows a debug, hook
