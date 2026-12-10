@@ -190,37 +190,47 @@ static inline int fcol_type_of(fcol_kind kind) {
   }
 }
 
-/* One column name into the block's packed store: name_off[i] stamped ahead
-   of the append (the span of name i-1 ends at it), the duplicate scan
-   against the i names already packed when check_dups. Returns
-   FRAME_PACK_OK packed, FRAME_PACK_DUP a duplicate, FRAME_PACK_OVERFLOW
-   past the int32 offset range, FRAME_PACK_NOMEM an allocation failure
-   (raised). */
+/* The packed column-name store, built in one allocation: the caller sums
+   the name bytes (frame_names_total), reserves once, packs each name, then
+   stamps name_off[ncols]. A reader that must prove the names unique runs
+   frame_names_dup over the finished store. FRAME_PACK_NOMEM is raised;
+   the other declines leave the message to the caller. */
 enum {
   FRAME_PACK_OK = 0,
   FRAME_PACK_DUP,
   FRAME_PACK_OVERFLOW,
   FRAME_PACK_NOMEM
 };
-static inline int frame_name_pack(frame_cols *fc, int i, size_t *name_len,
-                                  const char *s, size_t len, int check_dups) {
-  fc->name_off[i] = (int32_t) *name_len;
-  if (check_dups)
-    for (int j = 0; j < i; j++)
-      if ((size_t) (fc->name_off[j + 1] - fc->name_off[j]) == len &&
-          memcmp(fc->names + fc->name_off[j], s, len) == 0)
-        return FRAME_PACK_DUP;
-  if (len > (size_t) INT32_MAX - *name_len) return FRAME_PACK_OVERFLOW;
-  char *nb = realloc(fc->names, *name_len + len + 1);
-  if (nb == NULL) {
+
+/* One name's bytes into the running total: the offsets are int32. */
+static inline int frame_names_total(size_t *total, size_t len) {
+  if (len > (size_t) INT32_MAX - *total) return FRAME_PACK_OVERFLOW;
+  *total += len;
+  return FRAME_PACK_OK;
+}
+
+static inline int frame_names_reserve(frame_cols *fc, size_t total) {
+  PYMIZU_ASSERT(fc->names == NULL && total <= (size_t) INT32_MAX);
+  fc->names = malloc(total + 1);   /* +1: non-NULL for an empty store */
+  if (fc->names == NULL) {
     PyErr_NoMemory();
     return FRAME_PACK_NOMEM;
   }
-  fc->names = nb;
-  memcpy(fc->names + *name_len, s, len);
-  *name_len += len;
   return FRAME_PACK_OK;
 }
+
+/* Name i into the reserved store: name_off[i] stamped ahead of the append
+   (the span of name i-1 ends at it). */
+static inline void frame_name_pack(frame_cols *fc, int i, size_t *name_len,
+                                   const char *s, size_t len) {
+  fc->name_off[i] = (int32_t) *name_len;
+  memcpy(fc->names + *name_len, s, len);
+  *name_len += len;
+}
+
+/* The unique-names rule over a finished store, linear in the column count:
+   FRAME_PACK_OK, FRAME_PACK_DUP, or FRAME_PACK_NOMEM (raised). */
+int frame_names_dup(const frame_cols *fc);
 
 /* Packed wire spans do not guarantee element alignment. */
 static inline int32_t mizu_py_i32_at(const uint8_t *p, uint64_t i) {

@@ -1058,6 +1058,18 @@ def test_frame_rebuild_rejects_malformed_states():
             _pymizu._frame_rebuild(names, columns, rn)
 
 
+@pytest.mark.parametrize("ncols", [9, 4096])
+def test_frame_rebuild_wide_duplicate_names(ncols):
+    names = [f"c{i}" for i in range(ncols)]
+    columns = [("i", [1])] * ncols
+    assert list(_pymizu._frame_rebuild(names, columns, None).names) == names
+    for at in (1, ncols // 2, ncols - 1):
+        dup = list(names)
+        dup[at] = names[0]
+        with pytest.raises(ValueError, match="malformed frame rebuild"):
+            _pymizu._frame_rebuild(dup, columns, None)
+
+
 def test_frame_rebuild_bool_column_pickles():
     # a rebuilt bool column stores the NA sentinel without a bitmap: its
     # own pickle form reads the sentinel back out (the reduce's LGL arm)

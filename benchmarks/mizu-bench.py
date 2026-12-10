@@ -30,14 +30,17 @@ summary table at the end. It asserts nothing about timings.
                             await-per-task rows, one-future collections,
                             64 concurrent waiters, and the PoolExecutor
                             outstanding-count regression guard (9b)
+  10. frame arguments       a region-backed Frame as a task argument: the
+                            worker's by-name wrap of a wide frame
 
 Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
 
-Sections 1 to 5 and the trivial-f rows of section 6 are also the managed
-row registry of the shared benchmark driver (../libmizu/tools/bench.py):
-GROUPS below, the same workload closures the report times. The driver
-reaches them through tools/bench-arm.sh, never by this path:
+Sections 1 to 5, the trivial-f rows of section 6 and section 10 are also
+the managed row registry of the shared benchmark driver
+(../libmizu/tools/bench.py): GROUPS below, the same workload closures the
+report times. The driver reaches them through tools/bench-arm.sh, never by
+this path:
 
   mizu-bench.py --list                  the registry, one JSON object a row
   mizu-bench.py --group <name> --json   five raw samples per row of a group
@@ -74,11 +77,12 @@ results = []
 np = None
 pymizu = None
 const = identity = plus_one = skewed = winsum = winsum_t = None
+frame_rows = None
 module_paths = None
 
 
 def load():
-    global np, pymizu, module_paths
+    global np, pymizu, module_paths, frame_rows
     global const, identity, plus_one, skewed, winsum, winsum_t
 
     # OpenBLAS idles its thread pool spinning at 100% CPU, which contends
@@ -98,6 +102,7 @@ def load():
     pymizu = package
     const, identity, plus_one = tasks.const, tasks.identity, tasks.plus_one
     skewed, winsum, winsum_t = tasks.skewed, tasks.winsum, tasks.winsum_t
+    frame_rows = tasks.frame_rows
     module_paths = tasks.module_paths
 
 
@@ -765,7 +770,59 @@ MAP = Group(
     close=map_close,
 )
 
-GROUPS = [SEQUENTIAL, PIPELINED, PAYLOAD, FANOUT, STREAMING, MAP]
+# 10. frames as task arguments
+
+FRAME_WIDE_COLS = 8192
+FRAME_WIDE_N = 80  # tasks per sample: the wrap is the cost, so loop
+
+
+def numeric_frame(ncols, nrow):
+    """A copy-backed float64 Frame built without an Arrow producer (the
+    bench arms install numpy only)."""
+    from pymizu._pymizu import _frame_rebuild
+
+    col = ("g", [0.5 * k for k in range(nrow)])
+    return _frame_rebuild([f"c{i}" for i in range(ncols)], [col] * ncols, None)
+
+
+def region_frame(p, frame):
+    """The frame as a worker's result: region-backed past the zero-copy
+    floor, so a later task argument crosses by name."""
+    return p.submit(identity, frame).collect(timeout=60)
+
+
+def frame_byname_wide(p):
+    # 8,192 columns of 40 rows: 2.5 MiB of data, past the zero-copy floor
+    f = region_frame(p, numeric_frame(FRAME_WIDE_COLS, 40))
+    nrow = len(f)
+    assert p.submit(frame_rows, f).collect(timeout=60) == nrow  # warm-up
+
+    def run():
+        for _ in range(FRAME_WIDE_N):
+            p.submit(frame_rows, f).collect(timeout=60)
+
+    return run
+
+
+# Probation: no row here is core until it has passed its A/A run.
+FRAME = Group(
+    "frame",
+    [
+        Row(
+            "frame.byname.wide",
+            "frame argument",
+            "pymizu by name, wide",
+            "us/task",
+            FRAME_WIDE_N,
+            pool_row(1, frame_byname_wide),
+            "one worker, submit + collect of a task whose argument is a"
+            " region-backed Frame of 8,192 float64 columns",
+            ["frame", "pool"],
+        ),
+    ],
+)
+
+GROUPS = [SEQUENTIAL, PIPELINED, PAYLOAD, FANOUT, STREAMING, MAP, FRAME]
 
 
 # clean-collect overhead, on the map group's pool once its rows have
@@ -896,6 +953,9 @@ def report_registered():
         "us/elt",
     )
     report_group(MAP, after={"map.prepared": map_extras})
+
+    print("\n== 10. frames as task arguments ==")
+    report_group(FRAME)
 
 
 # The report-only sections

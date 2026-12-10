@@ -89,6 +89,59 @@ frame_cols *frame_cols_new(int ncols, int64_t nrow) {
   return fc;
 }
 
+/* Narrow frames probe a stack table; wide ones an open-addressed heap table
+   of twice the column count, comparing bytes on a hash hit only. */
+int frame_names_dup(const frame_cols *fc) {
+  enum { NARROW = 8, STACK_CAP = 16 };
+  int32_t local_slots[STACK_CAP] = { 0 };
+  uint64_t local_hash[NARROW];
+  const size_t ncols = (size_t) fc->ncols;
+  size_t cap = STACK_CAP;
+  while (cap < ncols * 2) cap *= 2;
+  const int heap = ncols > NARROW;
+  int32_t *slots = local_slots;   /* a name's index + 1; 0 is empty */
+  uint64_t *hash = local_hash;
+  if (heap) {
+    slots = calloc(cap, sizeof(*slots));
+    hash = malloc(ncols * sizeof(*hash));
+    if (slots == NULL || hash == NULL) {
+      free(slots);
+      free(hash);
+      PyErr_NoMemory();
+      return FRAME_PACK_NOMEM;
+    }
+  }
+  int rc = FRAME_PACK_OK;
+  for (size_t i = 0; i < ncols && rc == FRAME_PACK_OK; i++) {
+    const char *s = fc->names + fc->name_off[i];
+    const size_t len = (size_t) (fc->name_off[i + 1] - fc->name_off[i]);
+    uint64_t h = 1469598103934665603ULL;   /* FNV-1a */
+    for (size_t k = 0; k < len; k++) {
+      h ^= (uint8_t) s[k];
+      h *= 1099511628211ULL;
+    }
+    hash[i] = h;
+    for (size_t at = (size_t) h & (cap - 1);; at = (at + 1) & (cap - 1)) {
+      if (slots[at] == 0) {
+        slots[at] = (int32_t) i + 1;
+        break;
+      }
+      const size_t j = (size_t) slots[at] - 1;
+      if (hash[j] == h &&
+          (size_t) (fc->name_off[j + 1] - fc->name_off[j]) == len &&
+          memcmp(fc->names + fc->name_off[j], s, len) == 0) {
+        rc = FRAME_PACK_DUP;
+        break;
+      }
+    }
+  }
+  if (heap) {
+    free(slots);
+    free(hash);
+  }
+  return rc;
+}
+
 int fcol_fixed_size(fcol_kind kind) {
   switch (kind) {
   case FCOL_F64: case FCOL_I64: case FCOL_TS: case FCOL_TD:
@@ -1637,18 +1690,28 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
   if (fc == NULL) goto nomem;
   free(fc->cols);
   fc->cols = cols;
-  size_t name_len = 0;
+  size_t name_total = 0, name_len = 0;
   for (int i = 0; i < ncols; i++) {
     PyObject *s = PyList_GET_ITEM(names, i);
     if (!PyUnicode_Check(s)) goto fc_malformed;
     Py_ssize_t len;
-    const char *u = PyUnicode_AsUTF8AndSize(s, &len);
-    if (u == NULL) goto fc_malformed;
-    const int prc = frame_name_pack(fc, i, &name_len, u, (size_t) len, 1);
-    if (prc == FRAME_PACK_NOMEM) goto fc_fail;   /* raised */
-    if (prc != FRAME_PACK_OK) goto fc_malformed;
+    if (PyUnicode_AsUTF8AndSize(s, &len) == NULL) goto fc_malformed;
+    if (frame_names_total(&name_total, (size_t) len) != FRAME_PACK_OK)
+      goto fc_malformed;
+  }
+  if (frame_names_reserve(fc, name_total) != FRAME_PACK_OK) goto fc_fail;
+  for (int i = 0; i < ncols; i++) {
+    Py_ssize_t len;
+    /* the first pass cached the utf8 form */
+    const char *u = PyUnicode_AsUTF8AndSize(PyList_GET_ITEM(names, i), &len);
+    frame_name_pack(fc, i, &name_len, u, (size_t) len);
   }
   fc->name_off[ncols] = (int32_t) name_len;
+  {
+    const int drc = frame_names_dup(fc);
+    if (drc == FRAME_PACK_NOMEM) goto fc_fail;   /* raised */
+    if (drc != FRAME_PACK_OK) goto fc_malformed;
+  }
   PyObject *rownames = NULL;
   if (rn == Py_None) {
     Py_INCREF(Py_None);
