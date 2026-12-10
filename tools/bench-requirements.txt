@@ -1,0 +1,10 @@
+# The build and runtime tools of every benchmark arm (tools/bench-arm.sh).
+# Exact versions: an arm installs them from a wheelhouse keyed by this
+# file's SHA-256 and the interpreter's tag, so two arms never differ in
+# them and a run needs the network only when this file changes.
+pip==26.3
+setuptools==84.2.1
+setuptools-scm==10.3.4
+vcs-versioning==2.6.0
+packaging==26.4
+numpy==2.5.5

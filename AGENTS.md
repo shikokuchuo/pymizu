@@ -82,12 +82,12 @@ its size budget; run it after editing them.
   `_executor.py` the `concurrent.futures` adapter. Ships `py.typed` and
   the `_pymizu.pyi` stub as package data.
 - `tests/` — pytest; see Testing.
-- `benchmarks/` — `mizu-bench.py` (report-only, asserts nothing; records
-  live in `notes.md`: best-known table on top — swap only on a new best,
-  dated per row — with the dated run log appended at the bottom),
-  `crosslang-map-bench.py` (the cross-language map comparison),
-  `crosslang-channel-bench.py` (the cross-language channel comparison), and
-  `mizu-stdlib-bench.py` (stdlib comparison).
+- `benchmarks/` — `mizu-bench.py` (the report, asserting nothing, and the
+  row registry and runner of the managed benchmark driver; `notes.md` holds
+  the driver's per-release tables), `crosslang-map-bench.py` (the
+  cross-language map comparison), `crosslang-channel-bench.py` (the
+  cross-language channel comparison), and `mizu-stdlib-bench.py` (stdlib
+  comparison).
   Task callables live in `benchmarks/tasks.py` (same by-reference pickle
   reason as `tests/helpers.py`).
 - `docs/` — the documentation site, built with
@@ -121,12 +121,10 @@ make help    # the self-documenting developer interface: install, test,
              # lint, check-format, type-check, check (pre-push gate),
              # build, docs, docs-preview, clean
 
-# Gated performance comparisons use the sibling core's paired driver:
-python3 ../libmizu/tools/paired_ab.py --baseline '<one-raw-measurement command>' \
-  --candidate '<one-raw-measurement command>' --pairs 30 --output benchmarks/raw/row.json
-# Both arms must be fresh release builds with identical compiler / LTO flags.
-# Record real candidate results in benchmarks/notes.md; never add raw JSON paths
-# or other raw-sample references.
+# The only regression check: a paired comparison of the working tree with a
+# ref, from two fresh builds (dev/design/tooling.md). Quote its table in the
+# pull request; never rerun it until it passes.
+python3 ../libmizu/tools/bench.py ab --base <ref> [--row <id> ...]
 
 great-docs build       # build the docs site (config docs/great-docs.yml)
 great-docs preview     # local preview server
@@ -179,7 +177,9 @@ dirty checkout additionally needs `LIBMIZU_ALLOW_DIRTY=1`).
 - For every new wire-format, ordering, lifetime, or memory-safety invariant,
   add a test, assertion, or other executable check.
 - Use `PYMIZU_ASSERT` (`src/pymizu_assert.h`) instead of ordinary C `assert`
-  in binding sources. Rebuild release before any benchmark.
+  in binding sources. Rebuild release before any benchmark report; never
+  hand-edit a benchmark record file or the generated tables in
+  `benchmarks/notes.md`.
 - Sentinels map to Python singletons; `MIZU_ERR` maps to an exception
   hierarchy mirroring the R package's classed errors. The mapping is
   per-verb, not global.
@@ -205,7 +205,8 @@ dirty checkout additionally needs `LIBMIZU_ALLOW_DIRTY=1`).
 - `CHANGELOG.md` (Keep a Changelog) entries are user-facing: the observable
   symptom or behavior and its trigger, never the internal mechanism (name
   the verb that hung, not the lock that raced), and no performance numbers
-  (write "Faster X on Y"; figures go in `benchmarks/notes.md`).
+  (write "Faster X on Y"; the evidence is the `ab` table in the pull
+  request).
 - Docs prose: plain wording in running prose (README, guides, public
   docstrings), but keep the "term — gloss" em-dashes in bullets, definition
   lists and tables.

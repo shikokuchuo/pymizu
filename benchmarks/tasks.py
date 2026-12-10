@@ -45,3 +45,12 @@ def skewed(i):
     """The skew-regime task: 1% of elements (clustered at the head) cost
     ~100x the rest (R's `sum(runif(if (i <= 40) 2e5 else 200))`)."""
     return np.random.random(200_000 if i <= 40 else 200).sum()
+
+
+def module_paths():
+    """Where this process loaded pymizu and its extension from: the
+    managed benchmark driver's selftest, run here and in a worker."""
+    import pymizu
+    from pymizu import _pymizu
+
+    return [pymizu.__file__, _pymizu.__file__]

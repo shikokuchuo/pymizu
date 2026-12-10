@@ -12,3 +12,5 @@ ext.c
 notify_r.c
 mizu-child.R
 mizu_map_run
+# the benchmark driver (../libmizu/tools/bench.py)
+XDG_CACHE_HOME
