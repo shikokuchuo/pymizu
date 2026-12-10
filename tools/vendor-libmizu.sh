@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-PIN="e371ee25a17a416f23a8e03981b4f270cce450a9"  # libmizu: Enforce worker result mappings at compile time (#37)
+PIN="94f7ef9849599a86c8d944a5d10ec7e868230219"  # libmizu: Promote mizu_arrow_write to the binding-author tier (#38)
 REF="${1:-$PIN}"
 REPO="${LIBMIZU_REPO:-https://github.com/shikokuchuo/libmizu}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
