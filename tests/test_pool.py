@@ -1503,7 +1503,7 @@ def test_collect_any_on_a_closed_pool():
 
 def test_task_state(pool):
     t = pool.submit(time.sleep, 0.5)
-    assert t.state in ("pending", "ok")  # racy by design
+    assert t.state in ("pending", "running", "ok")  # racy by design
     assert t.collect(timeout=5) is None
     assert t.state == "collected"
 
