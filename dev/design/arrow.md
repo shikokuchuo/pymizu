@@ -92,9 +92,10 @@ on its own.
   column's values at null slots and its bitmap's padding are unspecified.
   The fills, the logical normalization and the padding clear are made in the
   copy, never in the Frame.
-- `rb_packed` validates a payload in full (component types, whole lanes, the
-  row count the first column set, logical values, the bitmap's length and
-  padding) before it allocates, then copies into the column's own storage:
+- The rebuild checks each packed column tuple's arity. `rb_packed` validates
+  a payload in full (component types, whole lanes, the row count the first
+  column set, logical values, the bitmap's length and padding) before it
+  allocates, then copies into the column's own storage:
   the Frame keeps no payload object. A malformed state raises the
   `ValueError` "malformed frame rebuild state". An all-valid uint64 bitmap is
   dropped and the column marked `known_free`.

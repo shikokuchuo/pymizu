@@ -649,6 +649,10 @@ def packed_malformed_states():
         (["a"], [("i", None)], None),
         (["a"], [("i", 4)], None),
         (["a"], [("i", {})], None),
+        # packed columns reject components beyond their aux positions
+        (["a"], [("i", i2, "extra")], None),
+        (["a"], [("t", pack("t", [0]), "UTC", "u", "extra")], None),
+        (["a"], [("T", pack("T", [0]), "u", "extra")], None),
         # temporal aux is validated on the packed form too
         (["a"], [("t", pack("t", [0]), "UTC", "X")], None),
         (["a"], [("t", pack("t", [0]), "UTC", "us")], None),

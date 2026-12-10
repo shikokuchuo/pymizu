@@ -1651,6 +1651,9 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
       kind[0] == 't' ? FCOL_TS :
       kind[0] == 's' ? FCOL_STR : FCOL_DICT;
     if (!PyList_Check(payload)) {
+      const Py_ssize_t max_arity = c->kind == FCOL_TS ? 4 :
+        c->kind == FCOL_TD ? 3 : 2;
+      if (PyTuple_GET_SIZE(t) > max_arity) goto malformed;
       const int rc = rb_packed(c, payload, nrow);
       if (rc == RB_NOMEM) goto nomem;
       if (rc != RB_OK) goto malformed;
