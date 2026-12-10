@@ -300,10 +300,28 @@ static inline mizu_py_row_names_kind mizu_py_row_names_classify(
   return ROW_NAMES_INVALID;
 }
 
+/* 1 with *v held, 0 not `rows` int32 lanes, -1 with an error set.
+   bytes_view admits the numpy-less form, a memoryview of the lanes. */
+static inline int mizu_py_row_names_i32(PyObject *row_names, int64_t rows,
+                                        int bytes_view, Py_buffer *v) {
+  if (PyObject_GetBuffer(row_names, v, PyBUF_ND | PyBUF_FORMAT) < 0)
+    return -1;
+  const int type = mizu_py_wire_type_of(v);
+  if (v->strides == NULL && v->ndim == 1 && rows >= 0 && v->len % 4 == 0 &&
+      v->len / 4 == rows &&
+      (type == MIZU_TYPE_INT ||
+       (bytes_view && type == MIZU_TYPE_RAW &&
+        PyMemoryView_Check(row_names))))
+    return 1;
+  PyBuffer_Release(v);
+  return 0;
+}
+
 typedef struct {
   PyObject_HEAD
   frame_cols *fc;
-  PyObject *row_names;   /* Py_None | list[str] | numpy int32 array */
+  PyObject *row_names;   /* Py_None | list[str] | numpy int32 array (a
+                            memoryview of the int32 bytes without numpy) */
   PyObject *loan;        /* region-backed: the tree wrap's _ShmLoan anchor
                             (NULL for a copy-backed Frame) */
   uint8_t loan_root;     /* the frame is its region's root (not an element

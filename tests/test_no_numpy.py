@@ -598,6 +598,61 @@ def test_frame_date_difftime_to_dict_without_numpy(tmp_path):
     )
 
 
+def test_frame_pickle_without_numpy(tmp_path):
+    _run_without_numpy(
+        tmp_path,
+        """
+        import pickle
+        import struct
+
+        from pymizu import _pymizu
+
+        R = _pymizu._frame_rebuild
+        na32, na64 = -(2**31), -(2**63)
+        na_real = struct.pack("<Q", 0x7FF00000000007A2)
+        names = list("gilLCZbDtT")
+        columns = [
+            ("g", [1.5, None]),
+            ("i", [1, None]),
+            ("l", [2**40, None]),
+            ("L", [2**64 - 1, None]),
+            ("C", [0, 255]),
+            ("Z", [1 + 2j, None]),
+            ("b", [True, None]),
+            ("D", [19000, None]),
+            ("t", [5, None], "UTC", "n"),
+            ("T", [7, None], "s"),
+        ]
+        packed = [
+            ("g", struct.pack("<d", 1.5) + na_real),
+            ("i", struct.pack("<2i", 1, na32)),
+            ("l", struct.pack("<2q", 2**40, na64)),
+            ("L", (struct.pack("<2Q", 2**64 - 1, 0), b"\\x01")),
+            ("C", b"\\x00\\xff"),
+            ("Z", struct.pack("<2d", 1, 2) + na_real * 2),
+            ("b", struct.pack("<2i", 1, na32)),
+            ("D", struct.pack("<2i", 19000, na32)),
+            ("t", struct.pack("<2q", 5, na64), "UTC", "n"),
+            ("T", struct.pack("<2q", 7, na64), "s"),
+        ]
+        rn = struct.pack("<2i", 10, 20)
+        # the list state pickles packed, and both states rebuild alike
+        f = R(names, columns, [10, 20])
+        assert f.__reduce__()[1] == (names, packed, rn)
+        for g in (pickle.loads(pickle.dumps(f, 4)), R(names, packed, rn)):
+            assert g.__reduce__()[1] == (names, packed, rn)
+            # integer row names are a memoryview copy of the lanes here
+            assert type(g.row_names) is memoryview
+            assert g.row_names.tobytes() == rn
+        try:
+            R(names[:1], [("b", struct.pack("<i", 2))], None)
+            raise SystemExit("no decline")
+        except ValueError as e:
+            assert "malformed frame rebuild state" in str(e), e
+        """,
+    )
+
+
 def test_tree_wrap_without_numpy(tmp_path):
     _run_without_numpy(
         tmp_path,
