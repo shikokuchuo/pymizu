@@ -41,6 +41,12 @@ def plus_one(v):
     return v + 1
 
 
+def frame_rows(f):
+    """The frame-argument task: the worker wraps the Frame and reads only
+    its row count, so the wrap is the whole cost."""
+    return len(f)
+
+
 def skewed(i):
     """The skew-regime task: 1% of elements (clustered at the head) cost
     ~100x the rest (R's `sum(runif(if (i <= 40) 2e5 else 200))`)."""

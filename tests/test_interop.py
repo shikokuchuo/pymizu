@@ -2022,6 +2022,26 @@ def test_frame_names_malformed_forms():
         _read(_ix_frame([col, col], ["a", "a"], 1))
 
 
+@pytest.mark.parametrize("ncols", [9, 4096])
+def test_frame_wide_duplicate_names_rejected(ncols):
+    # past the narrow stack table and at several thousand names: the repeat
+    # of name 0 declines wherever it sits, and unique names still read
+    col = _ix_int(5)
+    names = [f"c{i}" for i in range(ncols)]
+    f = _read(_ix_frame([col] * ncols, names, 1))
+    assert list(f.names) == names
+    for at in (1, ncols // 2, ncols - 1):
+        dup = list(names)
+        dup[at] = names[0]
+        with pytest.raises(pymizu.MizuError, match="duplicate column names"):
+            _read(_ix_frame([col] * ncols, dup, 1))
+    # a repeat of a later name, both ends past the first slot
+    dup = list(names)
+    dup[ncols - 1] = names[ncols // 2]
+    with pytest.raises(pymizu.MizuError, match="duplicate column names"):
+        _read(_ix_frame([col] * ncols, dup, 1))
+
+
 def test_overflow_temporal_realv_body():
     # a datetime64 array's 'I' stream past the slot payload: the REALV body
     # straddles the inline limit, the reservation writes it whole

@@ -2938,6 +2938,25 @@ static int ixr_column(mizu_ix *cur, fcol *c) {
   }
 }
 
+/* One wire name: a lone AV_STR span, or element i of the strlist. NULL
+   with the error set. */
+static const char *frame_wire_name(const attr_ent *nm, int i, size_t *len) {
+  if (nm->kind == AV_STR) {
+    *len = (size_t) nm->val.count;
+    return nm->val.ptr != NULL ? (const char *) nm->val.ptr : "";
+  }
+  PyObject *o = PyList_GET_ITEM(nm->val.obj, i);
+  if (!PyUnicode_Check(o)) {
+    PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                    "an NA column name");
+    return NULL;
+  }
+  Py_ssize_t n;
+  const char *s = PyUnicode_AsUTF8AndSize(o, &n);
+  if (s != NULL) *len = (size_t) n;
+  return s;
+}
+
 static int frame_names_build(frame_cols *fc, const attr_ent *nm) {
   const int ncols = fc->ncols;
   Py_ssize_t nn = nm->kind == AV_STR ? 1 :
@@ -2947,38 +2966,29 @@ static int frame_names_build(frame_cols *fc, const attr_ent *nm) {
                     "the frame's names do not match its columns");
     return -1;
   }
-  size_t name_len = 0;
+  size_t total = 0, name_len = 0;
   for (int i = 0; i < ncols; i++) {
-    const char *s;
-    Py_ssize_t len;
-    if (nm->kind == AV_STR) {
-      s = (const char *) nm->val.ptr;
-      len = (Py_ssize_t) nm->val.count;
-    } else {
-      PyObject *o = PyList_GET_ITEM(nm->val.obj, i);
-      if (!PyUnicode_Check(o)) {
-        PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
-                        "an NA column name");
-        return -1;
-      }
-      s = PyUnicode_AsUTF8AndSize(o, &len);
-      if (s == NULL) return -1;
-    }
-    const int prc = frame_name_pack(fc, i, &name_len, s, (size_t) len, 1);
-    if (prc == FRAME_PACK_DUP) {
-      PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
-                      "duplicate column names");
-      return -1;
-    }
-    if (prc == FRAME_PACK_OVERFLOW) {
+    size_t len;
+    if (frame_wire_name(nm, i, &len) == NULL) return -1;
+    if (frame_names_total(&total, len) != FRAME_PACK_OK) {
       PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
                       "column names past 2^31 bytes");
       return -1;
     }
-    if (prc != FRAME_PACK_OK) return -1;   /* NOMEM: raised */
+  }
+  if (frame_names_reserve(fc, total) != FRAME_PACK_OK) return -1;
+  for (int i = 0; i < ncols; i++) {
+    size_t len;
+    const char *s = frame_wire_name(nm, i, &len);   /* vetted above */
+    frame_name_pack(fc, i, &name_len, s, len);
   }
   fc->name_off[ncols] = (int32_t) name_len;
-  return 0;
+  /* the frame shape's unique-names rule is the reader's to validate */
+  const int drc = frame_names_dup(fc);
+  if (drc == FRAME_PACK_DUP)
+    PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                    "duplicate column names");
+  return drc == FRAME_PACK_OK ? 0 : -1;   /* NOMEM: raised */
 }
 
 /* row.names: compact intv c(NA, +-n), a full intv, an int scalar at
@@ -6742,22 +6752,21 @@ frame_cols *ixs_frame_cols_build(PyObject *obj) {
     /* names into the block's packed store (the core's open already proved them
        present and unique) */
     {
-      size_t name_len = 0;
-      for (int i = 0; i < x.ncols; i++) {
-        const int prc = frame_name_pack(fc, i, &name_len, names[i],
-                                        strlen(names[i]), 0);
-        if (prc == FRAME_PACK_OVERFLOW) {
-          PyErr_SetString(MizuError, "pymizu: column names past 2^31 bytes");
-          frame_cols_decref(fc);
-          fc = NULL;
-          goto done;
-        }
-        if (prc != FRAME_PACK_OK) {   /* NOMEM: raised */
-          frame_cols_decref(fc);
-          fc = NULL;
-          goto done;
-        }
+      size_t total = 0, name_len = 0;
+      int prc = FRAME_PACK_OK;
+      for (int i = 0; i < x.ncols && prc == FRAME_PACK_OK; i++)
+        prc = frame_names_total(&total, strlen(names[i]));
+      if (prc == FRAME_PACK_OVERFLOW)
+        PyErr_SetString(MizuError, "pymizu: column names past 2^31 bytes");
+      else
+        prc = frame_names_reserve(fc, total);   /* NOMEM: raised */
+      if (prc != FRAME_PACK_OK) {
+        frame_cols_decref(fc);
+        fc = NULL;
+        goto done;
       }
+      for (int i = 0; i < x.ncols; i++)
+        frame_name_pack(fc, i, &name_len, names[i], strlen(names[i]));
       fc->name_off[x.ncols] = (int32_t) name_len;
     }
     if (hold != NULL) {
