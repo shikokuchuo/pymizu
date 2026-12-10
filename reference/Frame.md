@@ -4,6 +4,8 @@ A data.frame's Python home: named columns with a row count.
 
 Usage
 
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L183-L195)
+
 ``` python
 Frame()
 ```
@@ -25,6 +27,8 @@ to_dict() returns the columns as a dict without an Arrow library, and **arrow_c_
 
 Usage
 
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L193)
+
 ``` python
 __arrow_c_stream__(requested_schema=None)
 ```
@@ -37,6 +41,8 @@ Return len(self).
 
 Usage
 
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L194)
+
 ``` python
 __len__()
 ```
@@ -46,6 +52,8 @@ __len__()
 from_arrow(obj) -\> Frame
 
 Usage
+
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L191-L192)
 
 ``` python
 from_arrow(obj)
@@ -99,6 +107,8 @@ The Arrow type has no portable equivalent (the error names the column), or the p
 to_dict() -\> dict
 
 Usage
+
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L190)
 
 ``` python
 to_dict()
