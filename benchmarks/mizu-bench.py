@@ -37,11 +37,16 @@ summary table at the end. It asserts nothing about timings.
                             a region-backed one, and prepared; 11b compares
                             narrow, wide, mixed and string frames with a map
                             of the column list and a submit per column
+  12. frame pickles         a copy-backed Frame through pickle at protocol 4:
+                            dumps + loads of numeric frames, and the sends
+                            that pickle one (a small frame over a channel and
+                            as a task argument, a complex frame and a second
+                            region-sized argument past the zero-copy floor)
 
 Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
 
-Sections 1 to 5, the trivial-f rows of section 6 and sections 10 and 11
+Sections 1 to 5, the trivial-f rows of section 6 and sections 10 to 12
 are also the managed row registry of the shared benchmark driver
 (../libmizu/tools/bench.py): GROUPS below, the same workload closures the
 report times. The driver reaches them through tools/bench-arm.sh, never by
@@ -67,6 +72,7 @@ directory, which is what makes benchmarks.tasks importable to them):
 import asyncio
 import json
 import os
+import pickle
 import subprocess
 import sys
 import time
@@ -82,12 +88,12 @@ results = []
 np = None
 pymizu = None
 const = identity = plus_one = skewed = winsum = winsum_t = None
-frame_rows = col_touch = None
+frame_rows = frame_rows2 = col_touch = None
 module_paths = None
 
 
 def load():
-    global np, pymizu, module_paths, frame_rows, col_touch
+    global np, pymizu, module_paths, frame_rows, frame_rows2, col_touch
     global const, identity, plus_one, skewed, winsum, winsum_t
 
     # OpenBLAS idles its thread pool spinning at 100% CPU, which contends
@@ -108,6 +114,7 @@ def load():
     const, identity, plus_one = tasks.const, tasks.identity, tasks.plus_one
     skewed, winsum, winsum_t = tasks.skewed, tasks.winsum, tasks.winsum_t
     frame_rows, col_touch = tasks.frame_rows, tasks.col_touch
+    frame_rows2 = tasks.frame_rows2
     module_paths = tasks.module_paths
 
 
@@ -926,6 +933,243 @@ FRAME_MAP = Group(
     close=frame_map_close,
 )
 
+# 12. frame pickles: a copy-backed Frame through pickle at protocol 4
+
+PICKLE_ROWS = 4096
+# Operations per sample, sized on the packed state. The list state these
+# rows are compared with costs up to 400 times as much an operation, so the
+# counts sit near the floor to keep the slower arm of an `ab` to seconds.
+PICKLE_K_SMALL = 8000
+PICKLE_K_FLOOR = 3000
+PICKLE_K_LARGE = 3
+PICKLE_K_UINT64 = 500
+PICKLE_K_ADOPTED = 640
+PICKLE_K_MIXED = 500
+SEND_K_CHANNEL = 800
+SEND_K_TASK = 2000
+SEND_K_COMPLEX = 24
+SEND_K_TWO = 50
+
+
+def list_frame(columns):
+    """A copy-backed Frame from list-state columns, the state every version
+    reads."""
+    from pymizu._pymizu import _frame_rebuild
+
+    names = [f"c{i}" for i in range(len(columns))]
+    return _frame_rebuild(names, columns, None)
+
+
+def with_nulls(values):
+    return [None if k % 5 == 1 else v for k, v in enumerate(values)]
+
+
+def uint64_frame():
+    col = ("L", with_nulls([2**63 + k for k in range(PICKLE_ROWS)]))
+    return list_frame([col] * 8)
+
+
+def adopted_frame():
+    """Columns that borrow an Arrow producer's buffers, nulls in the
+    validity bitmap only."""
+    n = PICKLE_ROWS
+    source = list_frame(
+        [
+            ("g", with_nulls([0.5 * k for k in range(n)])),
+            ("i", with_nulls(list(range(n)))),
+            ("l", with_nulls([k << 32 for k in range(n)])),
+            ("L", with_nulls([2**63 + k for k in range(n)])),
+        ]
+        * 2
+    )
+    return pymizu.Frame.from_arrow(source)
+
+
+def mixed_numeric_frame():
+    n = PICKLE_ROWS
+    return list_frame(
+        [
+            ("b", with_nulls([k % 3 == 0 for k in range(n)])),
+            (
+                "t",
+                with_nulls([1700000000000000 + k for k in range(n)]),
+                "UTC",
+                "u",
+            ),
+            ("Z", with_nulls([complex(k, -k) for k in range(n)])),
+            ("C", [k % 256 for k in range(n)]),
+        ]
+        * 2
+    )
+
+
+def complex_frame(ncols, nrow):
+    col = ("Z", [complex(k, 0.5) for k in range(nrow)])
+    return list_frame([col] * ncols)
+
+
+def pickle_row(ident, framework, build, ops, doc):
+    def setup(state):
+        f = build()
+
+        def run():
+            for _ in range(ops):
+                pickle.loads(pickle.dumps(f, protocol=4))
+
+        return run, lambda: None
+
+    return Row(
+        ident,
+        "frame pickle",
+        framework,
+        "us/rt",
+        ops,
+        setup,
+        doc,
+        ["frame", "pickle"],
+    )
+
+
+# Probation. A round trip is dumps + loads in this process.
+PICKLE_SPECS = [
+    (
+        "framepickle.numeric.small",
+        "4 x 50 float64",
+        lambda: numeric_frame(4, 50),
+        PICKLE_K_SMALL,
+        "pickle dumps + loads of a copy-backed Frame of 4 float64"
+        " columns of 50 rows",
+    ),
+    (
+        "framepickle.numeric.floor",
+        "8 x 500 float64",
+        lambda: numeric_frame(8, 500),
+        PICKLE_K_FLOOR,
+        "the same round trip of 8 float64 columns of 500 rows, 32 KB,"
+        " just below the zero-copy floor",
+    ),
+    (
+        "framepickle.numeric.large",
+        "64 x 131,072 float64",
+        lambda: numeric_frame(64, 131072),
+        PICKLE_K_LARGE,
+        "the same round trip of 64 float64 columns of 131,072 rows, 64 MiB",
+    ),
+    (
+        "framepickle.uint64.nulls",
+        "8 x 4,096 uint64, nulls",
+        uint64_frame,
+        PICKLE_K_UINT64,
+        "the same round trip of 8 uint64 columns of 4,096 rows, one"
+        " value in five null",
+    ),
+    (
+        "framepickle.adopted.nulls",
+        "8 x 4,096 adopted, nulls",
+        adopted_frame,
+        PICKLE_K_ADOPTED,
+        "the same round trip of a Frame.from_arrow() frame of float64,"
+        " int32, int64 and uint64 columns with bitmap nulls",
+    ),
+    (
+        "framepickle.mixed",
+        "8 x 4,096 mixed",
+        mixed_numeric_frame,
+        PICKLE_K_MIXED,
+        "the same round trip of logical, timestamp, complex and raw columns",
+    ),
+]
+FRAME_PICKLE = Group(
+    "framepickle", [pickle_row(*spec) for spec in PICKLE_SPECS]
+)
+
+
+def pickled_channel(build, ops):
+    def body(ch):
+        f = build()
+        warmup(lambda: (ch.send(f), ch.recv(timeout=30)), n=20)
+
+        def run():
+            for _ in range(ops):
+                ch.send(f)
+                ch.recv(timeout=30)
+
+        return run
+
+    return channel_row(ECHO_PEER, body, capacity=1024)
+
+
+def pickled_task(build, ops, **args):
+    def body(p):
+        frames = build()
+        nrow = sum(len(f) for f in frames)
+        task = frame_rows if len(frames) == 1 else frame_rows2
+        assert p.submit(task, *frames).collect(timeout=60) == nrow
+
+        def run():
+            for _ in range(ops):
+                p.submit(task, *frames).collect(timeout=60)
+
+        return run
+
+    return pool_row(1, body, **args)
+
+
+def send_row(ident, framework, unit, ops, setup, doc, tags):
+    return Row(ident, "frame send", framework, unit, ops, setup, doc, tags)
+
+
+# Probation. Every row sends a Frame that takes the pickle path.
+FRAME_SEND = Group(
+    "framesend",
+    [
+        send_row(
+            "framesend.channel.floor",
+            "channel, 8 x 500",
+            "us/rt",
+            SEND_K_CHANNEL,
+            pickled_channel(lambda: numeric_frame(8, 500), SEND_K_CHANNEL),
+            "send a copy-backed Frame of 8 float64 columns of 500 rows to an"
+            " echo peer and receive it back",
+            ["frame", "pickle", "channel"],
+        ),
+        send_row(
+            "framesend.task.floor",
+            "task argument, 8 x 500",
+            "us/task",
+            SEND_K_TASK,
+            pickled_task(lambda: [numeric_frame(8, 500)], SEND_K_TASK),
+            "one worker, submit + collect of a task whose argument is the"
+            " same Frame",
+            ["frame", "pickle", "pool"],
+        ),
+        send_row(
+            "framesend.task.complex",
+            "task argument, complex",
+            "us/task",
+            SEND_K_COMPLEX,
+            pickled_task(lambda: [complex_frame(8, 32768)], SEND_K_COMPLEX),
+            "the same task over a Frame of 8 complex columns of 32,768 rows,"
+            " 4 MiB: past the zero-copy floor, but a complex column has no"
+            " Arrow type",
+            ["frame", "pickle", "pool"],
+        ),
+        send_row(
+            "framesend.task.two",
+            "two region-sized arguments",
+            "us/task",
+            SEND_K_TWO,
+            pickled_task(
+                lambda: [numeric_frame(8, 32768), numeric_frame(8, 32768)],
+                SEND_K_TWO,
+            ),
+            "a task of two Frame arguments of 8 float64 columns of 32,768"
+            " rows, 2 MiB each: the second moves the argument tuple to pickle",
+            ["frame", "pickle", "pool"],
+        ),
+    ],
+)
+
 GROUPS = [
     SEQUENTIAL,
     PIPELINED,
@@ -935,6 +1179,8 @@ GROUPS = [
     MAP,
     FRAME,
     FRAME_MAP,
+    FRAME_PICKLE,
+    FRAME_SEND,
 ]
 
 
@@ -1072,6 +1318,13 @@ def report_registered():
 
     print("\n== 11. frame maps (column sum over 64 x 8,192, 4 workers) ==")
     report_group(FRAME_MAP)
+
+    print("\n== 12. frame pickles (dumps + loads, protocol 4) ==")
+    report_group(FRAME_PICKLE)
+    for _, framework, build, *_ in PICKLE_SPECS:
+        size = len(pickle.dumps(build(), protocol=4))
+        note("frame pickle size", framework, size, "bytes")
+    report_group(FRAME_SEND)
 
 
 # The report-only sections

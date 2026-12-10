@@ -47,6 +47,12 @@ def frame_rows(f):
     return len(f)
 
 
+def frame_rows2(f, g):
+    """Two Frame arguments: the second region-sized one moves the whole
+    argument tuple to pickle."""
+    return len(f) + len(g)
+
+
 def col_touch(c):
     """The frame-map task: read every value of a numeric column (its sum)
     and take the length of any other, so the column is built either way."""
