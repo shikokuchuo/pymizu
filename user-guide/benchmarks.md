@@ -57,4 +57,4 @@ Only pymizu can run a pool of R workers, exchanging numpy arrays, polars DataFra
 - Choose `concurrent.interpreters` for stdlib-only isolation when you can require Python 3.14.
 - Choose free-threading when one language and shared-everything is acceptable.
 
-To reproduce these numbers, run `benchmarks/mizu-bench.py` (pymizu standalone), `benchmarks/mizu-stdlib-bench.py` (the comparison above), or `benchmarks/crosslang-map-bench.py` (the cross-language map comparison). The scripts report timings but assert nothing about them -- CI runner timing is too variable -- and dated records live in `benchmarks/notes.md`.
+To reproduce these numbers, run `benchmarks/mizu-bench.py` (pymizu standalone), `benchmarks/mizu-stdlib-bench.py` (the comparison above), or `benchmarks/crosslang-map-bench.py` (the cross-language map comparison). The scripts report timings but assert nothing about them -- CI runner timing is too variable. `benchmarks/notes.md` holds the rows measured at each release.

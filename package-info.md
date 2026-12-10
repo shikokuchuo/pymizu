@@ -19,7 +19,7 @@ Includes the [`cloudpickle`](#cloudpickle) and [`numpy`](#numpy) groups.
 | `pytest`      | `>=9`              | 2026-10-27     |      |
 | `coverage`    | --                  | 2026-11-29     |      |
 | `ruff`        | `==0.14.0`         | 2026-11-19     |      |
-| `pyrefly`     | --                  | 2026-12-03     |      |
+| `pyrefly`     | --                  | 2026-12-08     |      |
 | `build`       | --                  | 2026-09-10     |      |
 | `numpy`       | --                  | 2026-11-15     |      |
 | `cloudpickle` | --                  | 2026-11-18     |      |
