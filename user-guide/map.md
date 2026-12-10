@@ -49,6 +49,38 @@ result
      np.float64(-3.0),
      np.float64(-4.0)]
 
+## Mapping over a frame
+
+A [`Frame`](../reference/Frame.md#pymizu.Frame) as `x` maps over its columns: the map has one element per column, in column order, and `fn` receives each column in the form [`to_dict()`](../reference/Frame.md#pymizu.Frame.to_dict) gives it.
+
+``` python
+import pyarrow as pa
+
+table = pa.table({"a": np.arange(5.0), "b": np.arange(5.0) * 2})
+
+with pymizu.Pool.create(4) as pool:
+    sums = pool.map(np.sum, pymizu.Frame.from_arrow(table)).collect()
+
+[float(v) for v in sums]
+```
+
+    [10.0, 20.0]
+
+A frame past the shared-memory size floor (about 32 KiB) crosses in a shared-memory region of its own, separate from the map's. A frame that was itself received in shared memory, from a channel or as a task result, is used where it is, with no copy. Any other frame is written out once, however many workers run the map. Each worker then builds only the columns it runs:
+
+| Column | What `fn` receives |
+|----|----|
+| float64, int32, int64, uint8 | A read-only numpy view of the shared pages (the view object itself without numpy) |
+| bool, uint64 | A numpy array, built in the worker |
+| String, factor | A list, built in the worker |
+| Date, timestamp, duration | A numpy datetime array, built in the worker |
+
+The views are read-only: copy a column before writing to it.
+
+A frame below the floor, or one with a complex column, travels with the map's description instead. The whole frame is serialized once, and each worker builds its columns as private copies, which `fn` may write to. The two forms can differ in dtype for a column with nulls: an int32 column with nulls arrives as an int32 view from shared memory and as float64 from a copy, as [to_dict()](../reference/Frame.md#pymizu.Frame.to_dict) gives on either side of the floor.
+
+Only an exact [Frame](../reference/Frame.md#pymizu.Frame) maps this way. A pyarrow or polars table is an ordinary iterable to [Pool.map](../reference/pymizu.Pool.map.md), so build the [Frame](../reference/Frame.md#pymizu.Frame) first with [Frame.from_arrow()](../reference/Frame.md#pymizu.Frame.from_arrow). A frame source needs Python workers, and it does not stream: `stream=True`, a [pymizu.call](../reference/call.md#pymizu.call) spec and `pool.starmap()` each raise `TypeError`. Seeds, `template=`, `n_chunks=` and the outcomes work as for any other map, with the column index as the element index.
+
 ## Unpacked elements (starmap)
 
 `pool.starmap(fn, x)` unpacks each element of `x` as the call's positional arguments: `fn(*element, *args, **kwargs)`. This is the `multiprocessing.Pool.starmap` convention:
@@ -62,7 +94,7 @@ result
 
     [1024, 27]
 
-For the multi-iterable shape of `concurrent.futures.Executor.map`, zip the iterables first: `pool.starmap(fn, zip(xs, ys))`. Starmap needs Python workers: a [pymizu.call](../reference/call.md#pymizu.call) spec raises `TypeError`. Everything else (seeding, templates, streaming, the outcomes) works as in [Pool.map](../reference/pymizu.Pool.map.md).
+For the multi-iterable shape of `concurrent.futures.Executor.map`, zip the iterables first: `pool.starmap(fn, zip(xs, ys))`. Starmap needs Python workers: a [pymizu.call](../reference/call.md#pymizu.call) spec raises `TypeError`. A [Frame](../reference/Frame.md#pymizu.Frame) raises `TypeError` too: its elements are whole columns, which [Pool.map](../reference/pymizu.Pool.map.md) passes as single arguments. Everything else (seeding, templates, streaming, the outcomes) works as in [Pool.map](../reference/pymizu.Pool.map.md).
 
 ## Reproducible randomness
 
@@ -146,7 +178,7 @@ with pymizu.Pool.create(4) as pool:
     [5, 4, 3, 2, 1, 0, 1, 2, 3, 4]
     [5, 4, 3, 2, 1, 0, 1, 2, 3, 4]
 
-`m.run(x=...)` replaces the data for that and later runs: a raw-array replacement of the same dtype and length copies over the old data in place; anything else is written out fresh. A streaming prepared map keeps `x` on the submitter, so a replacement of any shape re-slices. Only a length change under `template=` uses fresh shared memory, as does the run after one collected with `collect="view"` (the previous output area belongs to the returned view). `m.run(seed=...)` reseeds the run's element streams and `m.run(collect=...)` chooses the result form -- both per-run options, because the seed travels with the run's tasks rather than the staged data.
+`m.run(x=...)` replaces the data for that and later runs: a raw-array replacement of the same dtype and length copies over the old data in place; anything else is written out fresh. A streaming prepared map keeps `x` on the submitter, so a replacement of any shape re-slices. Only a length change under `template=` uses fresh shared memory, as does the run after one collected with `collect="view"` (the previous output area belongs to the returned view). A prepared map over a frame keeps the frame's shared memory for every run, so repeated runs write the frame once. A replacement frame with the same number of columns keeps the staged map and swaps only the frame's own shared memory, when both frames are past the size floor. A different column count, a frame below the floor on either side, or a change between a frame and any other value stages the map fresh. `m.run(seed=...)` reseeds the run's element streams and `m.run(collect=...)` chooses the result form -- both per-run options, because the seed travels with the run's tasks rather than the staged data.
 
 ## Nested maps
 

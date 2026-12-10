@@ -235,7 +235,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1322" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1354" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Pool</span><span class="op">.</span><span class="fu">map</span>(</span>
@@ -260,9 +260,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <dd>
 <p>The callable to apply, or a <a href="../reference/call.html#pymizu.call" class="gdls-link"><code>call</code></a> spec.</p>
 </dd>
-<dt><code><span class="doc-parameter-name">x</span><span class="doc-parameter-annotation-sep">:</span> <span class="doc-parameter-annotation">_Iterable[_Any]</span></code></dt>
+<dt><code><span class="doc-parameter-name">x</span><span class="doc-parameter-annotation-sep">:</span> <span class="doc-parameter-annotation">Frame | _Iterable[_Any]</span></code></dt>
 <dd>
-<p>The iterable of elements.</p>
+<p>The iterable of elements, or a <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a>, whose columns are the elements. See Details.</p>
 </dd>
 <dt><code><span class="doc-parameter-name">args</span><span class="doc-parameter-annotation-sep">:</span> <span class="doc-parameter-annotation">_Iterable[_Any]</span> <span class="doc-parameter-default-sep op">=</span> <span class="doc-parameter-default">()</span></code></dt>
 <dd>
@@ -324,7 +324,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </dd>
 <dt><code> <span class="doc-parameter-annotation">TypeError</span></code></dt>
 <dd>
-<p><code>collect="view"</code> with a streaming <a href="../reference/call.html#pymizu.call" class="gdls-link"><code>call</code></a> spec.</p>
+<p><code>collect="view"</code> with a streaming <a href="../reference/call.html#pymizu.call" class="gdls-link"><code>call</code></a> spec, or a <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a> as <code>x</code> with <code>stream=True</code> or a spec.</p>
 </dd>
 <dt><code> <span class="doc-parameter-annotation">DeclinedError</span></code></dt>
 <dd>
@@ -336,6 +336,7 @@ With a spec, a non-portable constant or element at stage time.
 <section id="details" class="level2 doc-details">
 <h2 class="doc-details anchored" data-anchor-id="details">Details</h2>
 <p>One call writes <code>fn</code>, the constant <code>args</code>/<code>kwargs</code>, and <code>x</code> to shared memory once (or sends them inside chunk tasks when small), then submits one <em>runner</em> task per live worker. Runners claim adaptively sized element batches off a shared counter. A C-contiguous buffer of a supported dtype (float64/int32/int64/complex128/uint8) travels as bare bytes, and each worker wraps it once and indexes into it per element.</p>
+<p>A <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a> as <code>x</code> maps over its columns: the map has one element per column, in column order, and <code>fn</code> receives each column in its <a href="../reference/Frame.html#pymizu.Frame.to_dict" class="gdls-link"><code>to_dict()</code></a> form. A frame larger than about 32 KiB crosses in shared memory, written at most once and not at all when the frame was itself received that way. Its numeric columns then arrive as read-only views of the shared pages, so <code>fn</code> must copy a column before writing to it. Each worker builds only the columns it runs. A smaller frame, or one with a complex column, travels with the map’s description instead, and its columns arrive as private copies. The two forms can differ in dtype for a column with nulls, as <a href="../reference/Frame.html#pymizu.Frame.to_dict" class="gdls-link gdls-code">to_dict()</a> does on either side of that size. Only an exact <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link gdls-code">Frame</a> maps this way: a pyarrow or polars table is an ordinary iterable. A frame source needs Python workers and does not stream.</p>
 <p><code>seed</code> gives every element a deterministic stream of the stdlib <code>random</code> module. Element <code>i</code> runs under <code>random.seed(SHA-256(seed_bytes + key.to_bytes(8, "little")))</code>, where <code>key = i + offset</code>. The default <code>offset</code> is 0. Pass <code>seed=(seed, offset)</code> to shift every stream for maps split across runs or processes. Chunking, worker count, and steal order do not change the streams.</p>
 <p>For deterministic numpy draws, call <a href="../reference/current_rng.html#pymizu.current_rng" class="gdls-link"><code>current_rng()</code></a> inside the task. It returns the element’s <code>numpy.random.Generator</code>, created on first call from the same seed. Its derivation is separate from the stdlib stream. The legacy <code>np.random.*</code> functions draw from the worker’s shared global RandomState and stay order-dependent. The map does not seed other RNG libraries.</p>
 <p>A seeded map element must not submit and collect nested tasks. While the worker waits, it can run another map’s batches and clear this element’s <a href="../reference/current_rng.html#pymizu.current_rng" class="gdls-link"><code>current_rng()</code></a> state. A later call rebuilds the generator from the seed and restarts its stream. The stdlib streams survive.</p>
@@ -354,6 +355,22 @@ With a spec, a non-portable constant or element at stage time.
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>...     results <span class="op">=</span> pool.<span class="bu">map</span>(<span class="bu">abs</span>, <span class="bu">range</span>(<span class="op">-</span><span class="dv">5</span>, <span class="dv">5</span>)).collect()</span>
 <span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> results</span>
 <span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>[<span class="dv">5</span>, <span class="dv">4</span>, <span class="dv">3</span>, <span class="dv">2</span>, <span class="dv">1</span>, <span class="dv">0</span>, <span class="dv">1</span>, <span class="dv">2</span>, <span class="dv">3</span>, <span class="dv">4</span>]</span></code></pre></div>
+<p>Map over the columns of a frame:</p>
+<div id="567caac4" class="cell" data-execution_count="1">
+<div class="sourceCode cell-code" id="cb3"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> numpy <span class="im">as</span> np</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>table <span class="op">=</span> pa.table({<span class="st">"a"</span>: np.arange(<span class="fl">5.0</span>), <span class="st">"b"</span>: np.arange(<span class="fl">5.0</span>) <span class="op">*</span> <span class="dv">2</span>})</span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">2</span>) <span class="im">as</span> pool:</span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>    sums <span class="op">=</span> pool.<span class="bu">map</span>(np.<span class="bu">sum</span>, pymizu.Frame.from_arrow(table)).collect(</span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>        timeout<span class="op">=</span><span class="dv">10</span></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>[<span class="bu">float</span>(v) <span class="cf">for</span> v <span class="kw">in</span> sums]</span></code></pre></div>
+<div class="cell-output cell-output-display" data-execution_count="1">
+<pre><code>[10.0, 20.0]</code></pre>
+</div>
+</div>
 
 
 </section>

@@ -22,7 +22,7 @@ A task callable travels by pickle, so under the standard pickle it must be an im
 
 ## Frames as task arguments
 
-A [`Frame`](../reference/Frame.md#pymizu.Frame) argument follows the same rule: past the size floor it crosses as one shared-memory region, and the worker's callable reads it in place, as on a channel. Below the floor it pickles (the worker gets a copy), as it does with a complex column, which has no Arrow type. Only one region crosses per task: a second region-sized argument (another frame or a large buffer) moves the whole task to pickle, values exact. Raw pyarrow and polars frames stay on the pickle path and round-trip with their exact types -- construct the [Frame](../reference/Frame.md#pymizu.Frame) first to use the shared region instead.
+A [`Frame`](../reference/Frame.md#pymizu.Frame) argument follows the same rule: past the size floor it crosses as one shared-memory region, and the worker's callable reads it in place, as on a channel. Below the floor it pickles (the worker gets a copy), as it does with a complex column, which has no Arrow type. Only one newly written region crosses per task: a second argument that needs its own (another such frame, or a large buffer) moves the whole task to pickle, values exact. A frame that was itself received in shared memory, from a channel or as a task result, crosses by its existing region instead: it is not written again and does not count toward that limit, so several can ride one task beside a newly written argument. Raw pyarrow and polars frames stay on the pickle path and round-trip with their exact types -- construct the [Frame](../reference/Frame.md#pymizu.Frame) first to use the shared region instead.
 
 ## Outcomes
 

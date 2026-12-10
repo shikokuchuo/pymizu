@@ -657,7 +657,7 @@ It includes the ``token`` to pass to
 [`Pool.attach()`](`pymizu.Pool.attach`).
 :::
 
-map(self, fn: _Callable[..., _Any], x: _Iterable[_Any], *, args: _Iterable[_Any] = (), kwargs: dict[str, _Any] | None = None, template: _Any = None, n_chunks: int | None = None, seed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None, timeout: float | None = None, stream: bool = False, collect: str | None = None) -> _Any
+map(self, fn: _Callable[..., _Any], x: Frame | _Iterable[_Any], *, args: _Iterable[_Any] = (), kwargs: dict[str, _Any] | None = None, template: _Any = None, n_chunks: int | None = None, seed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None, timeout: float | None = None, stream: bool = False, collect: str | None = None) -> _Any
 
 Map ``fn`` over ``x`` on the pool.
 
@@ -668,9 +668,10 @@ Map ``fn`` over ``x`` on the pool.
 
 :   The callable to apply, or a [`call`](`pymizu.call`) spec.
 
-<code>[x]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[\_Any]]{.doc-parameter-annotation}</code>
+<code>[x]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [Frame | \_Iterable[\_Any]]{.doc-parameter-annotation}</code>
 
-:   The iterable of elements.
+:   The iterable of elements, or a [`Frame`](`pymizu.Frame`), whose
+    columns are the elements. See Details.
 
 <code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[\_Any]]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
 
@@ -742,7 +743,8 @@ Map ``fn`` over ``x`` on the pool.
 <code> [TypeError]{.doc-parameter-annotation}</code>
 
 :   ``collect="view"`` with a streaming
-    [`call`](`pymizu.call`) spec.
+    [`call`](`pymizu.call`) spec, or a [`Frame`](`pymizu.Frame`)
+    as ``x`` with ``stream=True`` or a spec.
 
 <code> [DeclinedError]{.doc-parameter-annotation}</code>
 
@@ -758,6 +760,21 @@ submits one *runner* task per live worker. Runners claim adaptively
 sized element batches off a shared counter. A C-contiguous buffer of a
 supported dtype (float64/int32/int64/complex128/uint8) travels as bare
 bytes, and each worker wraps it once and indexes into it per element.
+
+A [`Frame`](`pymizu.Frame`) as ``x`` maps over its columns: the map
+has one element per column, in column order, and ``fn`` receives each
+column in its [`to_dict()`](`pymizu.Frame.to_dict`) form. A frame
+larger than about 32 KiB crosses in shared memory, written at most
+once and not at all when the frame was itself received that way. Its
+numeric columns then arrive as read-only views of the shared pages,
+so ``fn`` must copy a column before writing to it. Each worker builds
+only the columns it runs. A smaller frame, or one with a complex
+column, travels with the map's description instead, and its columns
+arrive as private copies. The two forms can differ in dtype for a
+column with nulls, as `to_dict()` does on either side of that size.
+Only an exact `Frame` maps this way: a pyarrow or polars table is an
+ordinary iterable. A frame source needs Python workers and does not
+stream.
 
 ``seed`` gives every element a deterministic stream of the stdlib
 `random` module. Element ``i`` runs under
@@ -852,7 +869,22 @@ second thread (see the class docstring).
 [5, 4, 3, 2, 1, 0, 1, 2, 3, 4]
 ```
 
-map_prepare(self, fn: _Callable[..., _Any], x: _Iterable[_Any], *, args: _Iterable[_Any] = (), kwargs: dict[str, _Any] | None = None, template: _Any = None, n_chunks: int | None = None, stream: bool = False) -> PreparedMap
+Map over the columns of a frame:
+
+```{python}
+import numpy as np
+import pyarrow as pa
+import pymizu
+
+table = pa.table({"a": np.arange(5.0), "b": np.arange(5.0) * 2})
+with pymizu.Pool.create(2) as pool:
+    sums = pool.map(np.sum, pymizu.Frame.from_arrow(table)).collect(
+        timeout=10
+    )
+[float(v) for v in sums]
+```
+
+map_prepare(self, fn: _Callable[..., _Any], x: Frame | _Iterable[_Any], *, args: _Iterable[_Any] = (), kwargs: dict[str, _Any] | None = None, template: _Any = None, n_chunks: int | None = None, stream: bool = False) -> PreparedMap
 
 Stage a map for repeated runs and return a `PreparedMap`.
 
@@ -863,6 +895,10 @@ This takes the same arguments as [`map()`](`pymizu.Pool.map`) except
 [`PreparedMap.run()`](`pymizu.PreparedMap.run`). See
 [`PreparedMap`](`pymizu.PreparedMap`) for reuse and shared-memory
 lifetime.
+
+A [`Frame`](`pymizu.Frame`) as ``x`` maps over its columns, as in
+[`map()`](`pymizu.Pool.map`). The prepared map keeps the frame's
+shared memory for every run, so repeated runs write it only once.
 :::
 
 retire(self, slot: int) -> None
@@ -921,8 +957,10 @@ multi-iterable shape of `concurrent.futures.Executor.map`, zip first:
 ``pool.starmap(fn, zip(xs, ys))``. Elements must be iterables (a 2-D
 buffer's rows qualify; a 1-D buffer's scalars do not). A
 [`call`](`pymizu.call`) spec cannot starmap, because element unpacking
-is Python-only. Everything else (seeding, templates, streaming, the
-errors) works as in [`map()`](`pymizu.Pool.map`).
+is Python-only. A [`Frame`](`pymizu.Frame`) cannot starmap either: its
+elements are whole columns, which [`map()`](`pymizu.Pool.map`) passes
+as single arguments. Everything else (seeding, templates, streaming,
+the errors) works as in [`map()`](`pymizu.Pool.map`).
 :::
 
 stats(self) -> dict
@@ -1259,7 +1297,8 @@ block to release the shared memory.
 
 <code>[x]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation}</code>
 
-:   The data to map over.
+:   The data to map over. A [`Frame`](`pymizu.Frame`) maps over its
+    columns, as for [`Pool.map()`](`pymizu.Pool.map`).
 
 <code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
 
@@ -1326,6 +1365,12 @@ Run the prepared map once.
     staged fresh. With ``stream=True``, the staged data stays on the
     submitter and any replacement is sliced again. A length change
     with ``template`` stages fresh shared memory for the output area.
+    A [`Frame`](`pymizu.Frame`) that replaces a frame with the same
+    number of columns keeps the staged map and swaps only the frame's
+    own shared memory, when both frames cross in shared memory. A
+    different column count, a frame that is too small for shared
+    memory on either side, or a change between a frame and any other
+    value stages the map fresh.
 
 <code>[seed]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
 
@@ -2503,7 +2548,7 @@ Adopted buffers stay alive for the frame's lifetime: a frame built from a 4 GB t
 `to_dict()`'s masked reads copy where the Arrow export does not.
 When you want the exact producer type back, keep the default: a plain pyarrow or polars object pickles and comes back type-exact.
 On a pool, a `Frame` task argument and a frame returned from a task both ride the shared-memory region as on a channel (see [the pools guide](pools.qmd#frames-as-task-arguments)).
-`Pool.map` does not accept a frame as its element source.
+`Pool.map` maps over a frame's columns (see [the map guide](map.qmd#mapping-over-a-frame)).
 
 ## Sizing
 
@@ -2543,7 +2588,8 @@ Task arguments follow the same rules as [channel values](channels.qmd#what-cross
 
 A [`Frame`](`pymizu.Frame`) argument follows the same rule: past the size floor it crosses as one shared-memory region, and the worker's callable reads it in place, as on a channel.
 Below the floor it pickles (the worker gets a copy), as it does with a complex column, which has no Arrow type.
-Only one region crosses per task: a second region-sized argument (another frame or a large buffer) moves the whole task to pickle, values exact.
+Only one newly written region crosses per task: a second argument that needs its own (another such frame, or a large buffer) moves the whole task to pickle, values exact.
+A frame that was itself received in shared memory, from a channel or as a task result, crosses by its existing region instead: it is not written again and does not count toward that limit, so several can ride one task beside a newly written argument.
 Raw pyarrow and polars frames stay on the pickle path and round-trip with their exact types — construct the `Frame` first to use the shared region instead.
 
 ## Outcomes
@@ -2768,6 +2814,44 @@ with pymizu.Pool.create(4) as pool:
 result
 ```
 
+## Mapping over a frame
+
+A [`Frame`](`pymizu.Frame`) as `x` maps over its columns: the map has one element per column, in column order, and `fn` receives each column in the form [`to_dict()`](`pymizu.Frame.to_dict`) gives it.
+
+```{python}
+import pyarrow as pa
+
+table = pa.table({"a": np.arange(5.0), "b": np.arange(5.0) * 2})
+
+with pymizu.Pool.create(4) as pool:
+    sums = pool.map(np.sum, pymizu.Frame.from_arrow(table)).collect()
+
+[float(v) for v in sums]
+```
+
+A frame past the shared-memory size floor (about 32 KiB) crosses in a shared-memory region of its own, separate from the map's.
+A frame that was itself received in shared memory, from a channel or as a task result, is used where it is, with no copy.
+Any other frame is written out once, however many workers run the map.
+Each worker then builds only the columns it runs:
+
+| Column | What `fn` receives |
+|---|---|
+| float64, int32, int64, uint8 | A read-only numpy view of the shared pages (the view object itself without numpy) |
+| bool, uint64 | A numpy array, built in the worker |
+| String, factor | A list, built in the worker |
+| Date, timestamp, duration | A numpy datetime array, built in the worker |
+
+The views are read-only: copy a column before writing to it.
+
+A frame below the floor, or one with a complex column, travels with the map's description instead.
+The whole frame is serialized once, and each worker builds its columns as private copies, which `fn` may write to.
+The two forms can differ in dtype for a column with nulls: an int32 column with nulls arrives as an int32 view from shared memory and as float64 from a copy, as `to_dict()` gives on either side of the floor.
+
+Only an exact `Frame` maps this way.
+A pyarrow or polars table is an ordinary iterable to `Pool.map`, so build the `Frame` first with `Frame.from_arrow()`.
+A frame source needs Python workers, and it does not stream: `stream=True`, a `pymizu.call` spec and `pool.starmap()` each raise `TypeError`.
+Seeds, `template=`, `n_chunks=` and the outcomes work as for any other map, with the column index as the element index.
+
 ## Unpacked elements (starmap)
 
 `pool.starmap(fn, x)` unpacks each element of `x` as the call's positional arguments: `fn(*element, *args, **kwargs)`.
@@ -2782,6 +2866,7 @@ result
 
 For the multi-iterable shape of `concurrent.futures.Executor.map`, zip the iterables first: `pool.starmap(fn, zip(xs, ys))`.
 Starmap needs Python workers: a `pymizu.call` spec raises `TypeError`.
+A `Frame` raises `TypeError` too: its elements are whole columns, which `Pool.map` passes as single arguments.
 Everything else (seeding, templates, streaming, the outcomes) works as in `Pool.map`.
 
 ## Reproducible randomness
@@ -2876,6 +2961,9 @@ with pymizu.Pool.create(4) as pool:
 `m.run(x=...)` replaces the data for that and later runs: a raw-array replacement of the same dtype and length copies over the old data in place; anything else is written out fresh.
 A streaming prepared map keeps `x` on the submitter, so a replacement of any shape re-slices.
 Only a length change under `template=` uses fresh shared memory, as does the run after one collected with `collect="view"` (the previous output area belongs to the returned view).
+A prepared map over a frame keeps the frame's shared memory for every run, so repeated runs write the frame once.
+A replacement frame with the same number of columns keeps the staged map and swaps only the frame's own shared memory, when both frames are past the size floor.
+A different column count, a frame below the floor on either side, or a change between a frame and any other value stages the map fresh.
 `m.run(seed=...)` reseeds the run's element streams and `m.run(collect=...)` chooses the result form — both per-run options, because the seed travels with the run's tasks rather than the staged data.
 
 ## Nested maps

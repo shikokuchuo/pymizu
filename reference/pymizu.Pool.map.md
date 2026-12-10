@@ -4,7 +4,7 @@ Map `fn` over `x` on the pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1322)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1354)
 
 ``` python
 Pool.map(
@@ -27,8 +27,8 @@ Pool.map(
 `fn: _Callable[…, _Any]`  
 The callable to apply, or a [`call`](../reference/call.md#pymizu.call) spec.
 
-`x: _Iterable[_Any]`  
-The iterable of elements.
+`x: Frame | _Iterable[_Any]`  
+The iterable of elements, or a [`Frame`](../reference/Frame.md#pymizu.Frame), whose columns are the elements. See Details.
 
 `args: _Iterable[_Any] = ()`  
 Constant positional arguments appended to every call.
@@ -68,7 +68,7 @@ A task error re-raises from the collect as TaskError carrying the failing elemen
 Worker death carries the lost element ranges as `lost` (0-based half-open `(lo, hi)` pairs, possibly wider than what was lost; mizu's `mizu_error_worker_died$lost` carries the same set as a two-column matrix of inclusive 1-based ranges).
 
 `TypeError`  
-`collect="view"` with a streaming [`call`](../reference/call.md#pymizu.call) spec.
+`collect="view"` with a streaming [`call`](../reference/call.md#pymizu.call) spec, or a [`Frame`](../reference/Frame.md#pymizu.Frame) as `x` with `stream=True` or a spec.
 
 `DeclinedError`  
 With a spec, a non-portable constant or element at stage time.
@@ -76,6 +76,8 @@ With a spec, a non-portable constant or element at stage time.
 ## Details
 
 One call writes `fn`, the constant `args`/`kwargs`, and `x` to shared memory once (or sends them inside chunk tasks when small), then submits one *runner* task per live worker. Runners claim adaptively sized element batches off a shared counter. A C-contiguous buffer of a supported dtype (float64/int32/int64/complex128/uint8) travels as bare bytes, and each worker wraps it once and indexes into it per element.
+
+A [`Frame`](../reference/Frame.md#pymizu.Frame) as `x` maps over its columns: the map has one element per column, in column order, and `fn` receives each column in its [`to_dict()`](../reference/Frame.md#pymizu.Frame.to_dict) form. A frame larger than about 32 KiB crosses in shared memory, written at most once and not at all when the frame was itself received that way. Its numeric columns then arrive as read-only views of the shared pages, so `fn` must copy a column before writing to it. Each worker builds only the columns it runs. A smaller frame, or one with a complex column, travels with the map's description instead, and its columns arrive as private copies. The two forms can differ in dtype for a column with nulls, as [to_dict()](../reference/Frame.md#pymizu.Frame.to_dict) does on either side of that size. Only an exact [Frame](../reference/Frame.md#pymizu.Frame) maps this way: a pyarrow or polars table is an ordinary iterable. A frame source needs Python workers and does not stream.
 
 `seed` gives every element a deterministic stream of the stdlib `random` module. Element `i` runs under `random.seed(SHA-256(seed_bytes + key.to_bytes(8, "little")))`, where `key = i + offset`. The default `offset` is 0. Pass `seed=(seed, offset)` to shift every stream for maps split across runs or processes. Chunking, worker count, and steal order do not change the streams.
 
@@ -106,3 +108,20 @@ Threading: a map is a producer on the handle, so it raises [ConcurrentUseError](
 >>> results
 [5, 4, 3, 2, 1, 0, 1, 2, 3, 4]
 ```
+
+Map over the columns of a frame:
+
+``` python
+import numpy as np
+import pyarrow as pa
+import pymizu
+
+table = pa.table({"a": np.arange(5.0), "b": np.arange(5.0) * 2})
+with pymizu.Pool.create(2) as pool:
+    sums = pool.map(np.sum, pymizu.Frame.from_arrow(table)).collect(
+        timeout=10
+    )
+[float(v) for v in sums]
+```
+
+    [10.0, 20.0]

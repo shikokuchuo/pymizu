@@ -225,7 +225,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1377-L1405" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1417-L1449" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Pool</span><span class="op">.</span><span class="fu">map_prepare</span>(</span>
@@ -241,6 +241,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-text">
 <p>This takes the same arguments as <a href="../reference/pymizu.Pool.map.html" class="gdls-link"><code>map()</code></a> except <code>seed</code>, <code>timeout</code>, and <code>collect</code>. Those are per-run options of <a href="../reference/PreparedMap.html#pymizu.PreparedMap.run" class="gdls-link"><code>PreparedMap.run()</code></a>. See <a href="../reference/PreparedMap.html#pymizu.PreparedMap" class="gdls-link"><code>PreparedMap</code></a> for reuse and shared-memory lifetime.</p>
+<p>A <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a> as <code>x</code> maps over its columns, as in <a href="../reference/pymizu.Pool.map.html" class="gdls-link"><code>map()</code></a>. The prepared map keeps the frame’s shared memory for every run, so repeated runs write it only once.</p>
 </div>
 
 

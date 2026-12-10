@@ -225,7 +225,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1324-L1375" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1356-L1415" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Pool</span><span class="op">.</span><span class="fu">starmap</span>(</span>
@@ -243,7 +243,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div>
 </div>
 <div class="doc-text">
-<p>Calls <code>fn(*element, *args, **kwargs)</code> and returns the run’s <a href="../reference/Map.html#pymizu.Map" class="gdls-link"><code>Map</code></a> handle, as <a href="../reference/pymizu.Pool.map.html" class="gdls-link"><code>map()</code></a> does. This is the <code>multiprocessing.Pool.starmap</code> convention. For the multi-iterable shape of <code>concurrent.futures.Executor.map</code>, zip first: <code>pool.starmap(fn, zip(xs, ys))</code>. Elements must be iterables (a 2-D buffer’s rows qualify; a 1-D buffer’s scalars do not). A <a href="../reference/call.html#pymizu.call" class="gdls-link"><code>call</code></a> spec cannot starmap, because element unpacking is Python-only. Everything else (seeding, templates, streaming, the errors) works as in <a href="../reference/pymizu.Pool.map.html" class="gdls-link"><code>map()</code></a>.</p>
+<p>Calls <code>fn(*element, *args, **kwargs)</code> and returns the run’s <a href="../reference/Map.html#pymizu.Map" class="gdls-link"><code>Map</code></a> handle, as <a href="../reference/pymizu.Pool.map.html" class="gdls-link"><code>map()</code></a> does. This is the <code>multiprocessing.Pool.starmap</code> convention. For the multi-iterable shape of <code>concurrent.futures.Executor.map</code>, zip first: <code>pool.starmap(fn, zip(xs, ys))</code>. Elements must be iterables (a 2-D buffer’s rows qualify; a 1-D buffer’s scalars do not). A <a href="../reference/call.html#pymizu.call" class="gdls-link"><code>call</code></a> spec cannot starmap, because element unpacking is Python-only. A <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a> cannot starmap either: its elements are whole columns, which <a href="../reference/pymizu.Pool.map.html" class="gdls-link"><code>map()</code></a> passes as single arguments. Everything else (seeding, templates, streaming, the errors) works as in <a href="../reference/pymizu.Pool.map.html" class="gdls-link"><code>map()</code></a>.</p>
 </div>
 
 
