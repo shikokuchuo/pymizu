@@ -1261,75 +1261,68 @@ static int64_t validity_nulls(const uint8_t *bm, Py_ssize_t len, int64_t n) {
   return bitmap_nulls(bm, n);
 }
 
-/* *out stays NULL when no lane is null. -1 with an error set. */
-static int64_t pk_validity(const uint8_t *valid, int64_t n, PyObject **out) {
-  *out = NULL;
-  const int64_t nulls = bitmap_nulls(valid, n);
-  if (nulls == 0) return 0;
+static PyObject *pk_validity(const fcol *c) {
+  PYMIZU_ASSERT(c->valid != NULL && c->vnulls > 0);
+  const int64_t n = c->n, nb = (n + 7) / 8;
   uint8_t *dst;
-  const int64_t nb = (n + 7) / 8;
   PyObject *bm = pk_alloc(nb, 1, &dst);
-  if (bm == NULL) return -1;
-  memcpy(dst, valid, (size_t) nb);
+  if (bm == NULL) return NULL;
+  memcpy(dst, c->valid, (size_t) nb);
   /* an adopted bitmap's padding is unspecified */
   if ((n & 7) != 0) dst[nb - 1] &= (uint8_t) ((1u << (n & 7)) - 1);
-  PYMIZU_ASSERT(validity_nulls(dst, (Py_ssize_t) nb, n) == nulls);
-  *out = bm;
-  return nulls;
+  PYMIZU_ASSERT(validity_nulls(dst, (Py_ssize_t) nb, n) == c->vnulls);
+  return bm;
 }
 
-/* 0: raw uint8 has no missing value. */
-static int pk_null_fill(fcol_kind kind, uint8_t fill[16]) {
+static void pk_null_fill(fcol_kind kind, uint8_t fill[16]) {
   const uint64_t na_real = MIZU_NA_REAL_R_BITS;
   const int32_t na32 = MIZU_NA_INT32;
   const int64_t na64 = MIZU_NA_INT64;
   switch (kind) {
   case FCOL_F64:
     memcpy(fill, &na_real, 8);
-    return 1;
+    return;
   case FCOL_C128:
     memcpy(fill, &na_real, 8);
     memcpy(fill + 8, &na_real, 8);
-    return 1;
+    return;
   case FCOL_I32: case FCOL_LGL: case FCOL_DATE: case FCOL_DICT:
     memcpy(fill, &na32, 4);
-    return 1;
+    return;
   case FCOL_I64: case FCOL_TS: case FCOL_TD:
     memcpy(fill, &na64, 8);
-    return 1;
+    return;
   case FCOL_U64:   /* no sentinel: nulls are bitmap-only */
     memset(fill, 0, 8);
-    return 1;
-  case FCOL_U8:
-    return 0;
-  case FCOL_STR: case FCOL_STR64:
+    return;
+  case FCOL_U8: case FCOL_STR: case FCOL_STR64:
     break;
   }
   PYMIZU_ASSERT(!"column kind has no fixed-width null fill");
-  return 0;
 }
 
 static PyObject *pk_fixed(const fcol *c) {
   const size_t elt = (size_t) fcol_fixed_size(c->kind);
   PYMIZU_ASSERT(elt != 0);
   const int64_t n = c->n;
+  PYMIZU_ASSERT(c->valid == NULL ||
+                bitmap_nulls(c->valid, n) == c->vnulls);
+  if (c->kind == FCOL_U8 && c->valid != NULL &&
+      bitmap_nulls(c->valid, n) != 0) {
+    PyErr_SetString(MizuError, "pymizu: a raw (uint8) Frame column with "
+                    "nulls has no pickle form");
+    return NULL;
+  }
   uint8_t *dst;
   PyObject *out = pk_alloc(n, elt, &dst);
   if (out == NULL) return NULL;
   if (n != 0) memcpy(dst, c->values, (size_t) n * elt);
-  if (c->valid != NULL) {
+  if (c->valid != NULL && c->vnulls != 0) {
     /* an adopted column's values at null slots are unspecified */
     uint8_t fill[16];
-    const int nullable = pk_null_fill(c->kind, fill);
-    if (!nullable && bitmap_nulls(c->valid, n) != 0) {
-      Py_DECREF(out);
-      PyErr_SetString(MizuError, "pymizu: a raw (uint8) Frame column with "
-                      "nulls has no pickle form");
-      return NULL;
-    }
-    if (nullable)
-      BITMAP_EACH_NULL(c->valid, n, i, memcpy(dst + (size_t) i * elt, fill,
-                                              elt));
+    pk_null_fill(c->kind, fill);
+    BITMAP_EACH_NULL(c->valid, n, i, memcpy(dst + (size_t) i * elt, fill,
+                                            elt));
   }
   if (c->kind == FCOL_LGL) {
     const int32_t one = 1;
@@ -1343,13 +1336,12 @@ static PyObject *pk_fixed(const fcol *c) {
 
 static PyObject *pk_numeric(const fcol *c) {
   PyObject *vals = pk_fixed(c);
-  if (vals == NULL || c->kind != FCOL_U64 || c->valid == NULL) return vals;
-  PyObject *validity;
-  if (pk_validity(c->valid, c->n, &validity) < 0) {
+  if (vals == NULL || c->kind != FCOL_U64 || c->vnulls == 0) return vals;
+  PyObject *validity = pk_validity(c);
+  if (validity == NULL) {
     Py_DECREF(vals);
     return NULL;
   }
-  if (validity == NULL) return vals;
   PyObject *pair = PyTuple_Pack(2, vals, validity);
   Py_DECREF(vals);
   Py_DECREF(validity);
