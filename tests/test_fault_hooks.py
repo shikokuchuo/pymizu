@@ -66,6 +66,113 @@ def test_frame_input_wrap_failure_ends_the_creator():
     assert os.name == "nt" or _pymizu._region_zc(name) is None
 
 
+def test_frame_string_int32_geometry_checks():
+    def state(value):
+        return ["s"], [("s", [value])], None
+
+    before = _pymizu._test_fail_hits("frame-i32-limit")
+    good = _pymizu._frame_rebuild(*state("abc"))
+    bad = _pymizu._frame_rebuild(*state("abcd"))
+    for call in (
+        lambda: _pymizu._frame_rebuild(*state("abc")),
+        good.__reduce__,
+    ):
+        _pymizu._test_fail("frame-i32-limit")
+        call()
+    for call in (
+        lambda: _pymizu._frame_rebuild(*state("abcd")),
+        bad.__reduce__,
+    ):
+        _pymizu._test_fail("frame-i32-limit")
+        with pytest.raises(
+            OverflowError, match="string data exceeds the int32"
+        ):
+            call()
+    assert _pymizu._test_fail_hits("frame-i32-limit") == before + 4
+
+
+def test_frame_string_cumulative_int32_geometry_check():
+    before = _pymizu._test_fail_hits("frame-i32-cumulative")
+    for values in (["ab", "c"], ["ab", "cd"]):
+        frame = _pymizu._frame_rebuild(["s"], [("s", values)], None)
+        calls = (
+            lambda values=values: _pymizu._frame_rebuild(
+                ["s"], [("s", values)], None
+            ),
+            frame.__reduce__,
+        )
+        for call in calls:
+            _pymizu._test_fail("frame-i32-cumulative")
+            if values == ["ab", "c"]:
+                call()
+            else:
+                with pytest.raises(OverflowError, match="string data exceeds"):
+                    call()
+    values = ["ab", "cd"] + ["x"] * 300000
+    frame = _pymizu._frame_rebuild(["s"], [("s", values)], None)
+    root = _pymizu._frame_input(frame, 0)
+    assert _pymizu._frame_debug(root)["region"] is not None
+    _pymizu._test_fail("frame-i32-cumulative")
+    with pytest.raises(OverflowError, match="string data exceeds"):
+        root.__reduce__()
+    assert _pymizu._test_fail_hits("frame-i32-cumulative") == before + 5
+
+
+def test_frame_factor_level_int32_geometry_checks():
+    def listed(value):
+        return ["d"], [("d", [0], [value])], None
+
+    def packed(value):
+        return ["d"], [("d", bytes(4), [value])], None
+
+    before = _pymizu._test_fail_hits("frame-i32-limit")
+    good = _pymizu._frame_rebuild(*listed("abc"))
+    bad = _pymizu._frame_rebuild(*listed("abcd"))
+    for call in (
+        lambda: _pymizu._frame_rebuild(*listed("abc")),
+        lambda: _pymizu._frame_rebuild(*packed("abc")),
+        good.__reduce__,
+    ):
+        _pymizu._test_fail("frame-i32-limit")
+        call()
+    for call in (
+        lambda: _pymizu._frame_rebuild(*listed("abcd")),
+        lambda: _pymizu._frame_rebuild(*packed("abcd")),
+        bad.__reduce__,
+    ):
+        _pymizu._test_fail("frame-i32-limit")
+        with pytest.raises(
+            OverflowError, match="factor-level data exceeds the int32"
+        ):
+            call()
+    assert _pymizu._test_fail_hits("frame-i32-limit") == before + 6
+
+
+def test_frame_factor_cumulative_int32_geometry_check():
+    before = _pymizu._test_fail_hits("frame-i32-cumulative")
+    for levels in (["ab", "c"], ["ab", "cd"]):
+        frame = _pymizu._frame_rebuild(["d"], [("d", [0, 1], levels)], None)
+        calls = (
+            lambda levels=levels: _pymizu._frame_rebuild(
+                ["d"], [("d", [0, 1], levels)], None
+            ),
+            lambda levels=levels: _pymizu._frame_rebuild(
+                ["d"], [("d", bytes(8), levels)], None
+            ),
+            frame.__reduce__,
+        )
+        for call in calls:
+            _pymizu._test_fail("frame-i32-cumulative")
+            if levels == ["ab", "c"]:
+                call()
+            else:
+                with pytest.raises(
+                    OverflowError, match="factor-level data exceeds"
+                ):
+                    call()
+    assert _pymizu._test_fail_hits("frame-i32-cumulative") == before + 6
+
+
 def test_assert_expression_evaluates_only_in_debug_builds():
     expected = 1 if os.environ.get("PYMIZU_DEBUG") == "1" else 0
     assert _pymizu._test_assert_no_eval() == expected

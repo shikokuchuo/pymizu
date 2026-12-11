@@ -8,7 +8,8 @@
 static const char *const sites[] = {
   "task-wrapper", "result-tuple", "frame-cols", "short-rewrite",
   "codec-walk-decline", "codec-short-fill", "channel-abandon", "pool-abandon",
-  "stage-bytes-spill", "stage-alignment", "pv-stage-gate",
+  "stage-bytes-spill", "stage-alignment", "frame-i32-limit",
+  "frame-i32-cumulative", "pv-stage-gate",
   "pv-unregister-defer", "pv-last-hit-destroy", "pv-match-cols",
   "pv-hits-release"
 };
@@ -18,6 +19,7 @@ static unsigned hits[sizeof(sites) / sizeof(sites[0])];
 static int codec_fill_active;
 static atomic_int pv_gate;
 static int observe_r_attrs;
+static int frame_i32_remaining;
 static PyObject *observed_r_attrs;
 
 #ifdef MIZU_DEBUG
@@ -45,6 +47,7 @@ static int site_id_c(const char *site) {
 
 void pymizu_test_arm(const char *site) {
   armed = site_id_c(site);
+  frame_i32_remaining = 2;
   if (armed == site_id_c("stage-bytes-spill")) mizu_stage_bytes_test_fail = 1;
 }
 
@@ -100,6 +103,21 @@ void pymizu_test_stage_bytes_size(size_t *n) {
   armed = -1;
   hits[id]++;
   *n = SIZE_MAX;
+}
+
+void pymizu_test_frame_i32_limit(size_t *limit) {
+  const int id = site_id_c("frame-i32-limit");
+  if (armed == id) {
+    armed = -1;
+    hits[id]++;
+    *limit = 3;
+    return;
+  }
+  const int cumulative = site_id_c("frame-i32-cumulative");
+  if (armed != cumulative) return;
+  if (frame_i32_remaining == 2) hits[cumulative]++;
+  *limit = 3;
+  if (--frame_i32_remaining == 0) armed = -1;
 }
 
 void pymizu_test_stage_bytes_done(int failed) {

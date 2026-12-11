@@ -945,10 +945,14 @@ PICKLE_K_LARGE = 3
 PICKLE_K_UINT64 = 500
 PICKLE_K_ADOPTED = 640
 PICKLE_K_MIXED = 500
+PICKLE_K_STRING = 500
+PICKLE_K_FACTOR = 500
+PICKLE_K_FACTOR_HIGH = 100
 SEND_K_CHANNEL = 800
 SEND_K_TASK = 2000
 SEND_K_COMPLEX = 24
 SEND_K_TWO = 50
+SEND_K_MAP = 1000
 
 
 def list_frame(columns):
@@ -1001,6 +1005,53 @@ def mixed_numeric_frame():
         ]
         * 2
     )
+
+
+def pickle_string_frame(ncols, nrow, nulls=False):
+    values = [f"value-{k}-水" for k in range(257)]
+    col = ("s", [values[k % len(values)] for k in range(nrow)])
+    if nulls:
+        col = ("s", with_nulls(col[1]))
+    return list_frame([col] * ncols)
+
+
+def small_string_frame():
+    col = ("s", ["xx" if k & 1 else "yy" for k in range(500)])
+    return list_frame([col] * 8)
+
+
+def factor_frame(ncols, nrow, nlev):
+    levels = [f"level-{k}-水" for k in range(nlev)]
+    col = ("d", [k % nlev for k in range(nrow)], levels)
+    return list_frame([col] * ncols)
+
+
+def region_string_frame():
+    from pymizu import _pymizu
+
+    frame = _pymizu._frame_input(pickle_string_frame(8, PICKLE_ROWS), 0)
+    assert _pymizu._frame_debug(frame)["region"] is not None
+    return frame
+
+
+def pickle_mixed_frame():
+    n = PICKLE_ROWS
+    strings = pickle_string_frame(1, n, nulls=True).__reduce__()[1][1][0]
+    factors = factor_frame(1, n, 31).__reduce__()[1][1][0]
+    columns = [
+        ("b", with_nulls([k % 3 == 0 for k in range(n)])),
+        (
+            "t",
+            with_nulls([1700000000000000 + k for k in range(n)]),
+            "UTC",
+            "u",
+        ),
+        strings,
+        factors,
+        ("Z", with_nulls([complex(k, -k) for k in range(n)])),
+        ("C", [k % 256 for k in range(n)]),
+    ]
+    return list_frame(columns * 2)
 
 
 def complex_frame(ncols, nrow):
@@ -1078,6 +1129,60 @@ PICKLE_SPECS = [
         PICKLE_K_MIXED,
         "the same round trip of logical, timestamp, complex and raw columns",
     ),
+    (
+        "framepickle.string.small",
+        "8 x 500 strings",
+        lambda: pickle_string_frame(8, 500),
+        PICKLE_K_SMALL,
+        "the same round trip of 8 string columns of 500 rows",
+    ),
+    (
+        "framepickle.string.large",
+        "16 x 200,000 strings",
+        lambda: pickle_string_frame(16, 200000),
+        PICKLE_K_LARGE,
+        "the same round trip of 16 string columns of 200,000 rows",
+    ),
+    (
+        "framepickle.string.nulls",
+        "8 x 4,096 strings, nulls",
+        lambda: pickle_string_frame(8, PICKLE_ROWS, nulls=True),
+        PICKLE_K_STRING,
+        "the same round trip of 8 string columns of 4,096 rows, one value"
+        " in five null",
+    ),
+    (
+        "framepickle.string.region",
+        "8 x 4,096 region strings",
+        region_string_frame,
+        PICKLE_K_STRING,
+        "the same round trip of a region-backed Frame of 8 string columns"
+        " of 4,096 rows",
+    ),
+    (
+        "framepickle.factor.low",
+        "8 x 4,096 factors, 7 levels",
+        lambda: factor_frame(8, PICKLE_ROWS, 7),
+        PICKLE_K_FACTOR,
+        "the same round trip of 8 low-cardinality factor columns of"
+        " 4,096 rows",
+    ),
+    (
+        "framepickle.factor.high",
+        "8 x 4,096 factors, 2,048 levels",
+        lambda: factor_frame(8, PICKLE_ROWS, 2048),
+        PICKLE_K_FACTOR_HIGH,
+        "the same round trip of 8 high-cardinality factor columns of"
+        " 4,096 rows",
+    ),
+    (
+        "framepickle.mixed.all",
+        "12 x 4,096 mixed",
+        pickle_mixed_frame,
+        PICKLE_K_MIXED,
+        "the same round trip of logical, timestamp, string, factor, complex"
+        " and raw columns",
+    ),
 ]
 FRAME_PICKLE = Group(
     "framepickle", [pickle_row(*spec) for spec in PICKLE_SPECS]
@@ -1099,6 +1204,21 @@ def pickled_channel(build, ops):
     return channel_row(ECHO_PEER, body, capacity=1024)
 
 
+def pickled_nested_channel(build, ops):
+    def body(ch):
+        value = (build(),)
+        warmup(lambda: (ch.send(value), ch.recv(timeout=30)), n=20)
+
+        def run():
+            for _ in range(ops):
+                ch.send(value)
+                ch.recv(timeout=30)
+
+        return run
+
+    return channel_row(ECHO_PEER, body, capacity=1024)
+
+
 def pickled_task(build, ops, **args):
     def body(p):
         frames = build()
@@ -1113,6 +1233,20 @@ def pickled_task(build, ops, **args):
         return run
 
     return pool_row(1, body, **args)
+
+
+def pickled_frame_map(build, ops):
+    def body(p):
+        frame = build()
+        p.map(col_touch, frame).collect()
+
+        def run():
+            for _ in range(ops):
+                p.map(col_touch, frame).collect()
+
+        return run
+
+    return pool_row(1, body)
 
 
 def send_row(ident, framework, unit, ops, setup, doc, tags):
@@ -1166,6 +1300,36 @@ FRAME_SEND = Group(
             "a task of two Frame arguments of 8 float64 columns of 32,768"
             " rows, 2 MiB each: the second moves the argument tuple to pickle",
             ["frame", "pickle", "pool"],
+        ),
+        send_row(
+            "framesend.channel.string",
+            "channel, 8 x 500 strings",
+            "us/rt",
+            SEND_K_CHANNEL,
+            pickled_nested_channel(small_string_frame, SEND_K_CHANNEL),
+            "send a nested below-floor copy-backed Frame of 8 string columns"
+            " of 500 rows to an echo peer and receive it back",
+            ["frame", "pickle", "channel"],
+        ),
+        send_row(
+            "framesend.task.string",
+            "task argument, 8 x 500 strings",
+            "us/task",
+            SEND_K_TASK,
+            pickled_task(lambda: [small_string_frame()], SEND_K_TASK),
+            "one worker, submit + collect of a task whose argument is the"
+            " same below-floor string Frame",
+            ["frame", "pickle", "pool"],
+        ),
+        send_row(
+            "framesend.map.string",
+            "descriptor-carried map, 8 x 500 strings",
+            "us/map",
+            SEND_K_MAP,
+            pickled_frame_map(small_string_frame, SEND_K_MAP),
+            "one worker, Pool.map over a below-floor string Frame carried in"
+            " the pickled descriptor",
+            ["frame", "pickle", "map"],
         ),
     ],
 )
