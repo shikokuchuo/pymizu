@@ -15,6 +15,7 @@ test: ## pytest with coverage
 	coverage run -m pytest tests/
 	coverage combine
 	coverage report
+	coverage erase
 
 test-hooks: ## build and run the deterministic C fault injectors
 	PYMIZU_TEST_HOOKS=1 python setup.py build_ext --inplace --force

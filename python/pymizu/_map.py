@@ -600,6 +600,7 @@ def _stream_chunk(
     hi: int,
     sl: _Any,
     seed_spec: tuple[bytes, int] | None,
+    x_tag: int | None,
 ) -> tuple | None:
     """Worker-side streaming chunk task, riding an importable reference:
     the map context comes from the worker's name-keyed cache (one attach
@@ -609,11 +610,19 @@ def _stream_chunk(
     Template results write into the region's output area (the publish is
     None); generic results publish as the chunk's ordinary result."""
     ctx = _map_ctx(name)
+    if (
+        x_tag is not None
+        and x_tag != _pymizu.MIZU_TYPE_RAW
+        and (_np is None or not isinstance(sl, _np.ndarray))
+    ):
+        get = _raw_accessor(memoryview(sl).cast("B"), x_tag)
+    else:
+        get = sl.__getitem__
     batch = _run_batch(
         ctx.fn,
         ctx.args,
         ctx.kwargs,
-        sl.__getitem__,
+        get,
         lo,
         hi,
         seed_spec,
@@ -773,7 +782,7 @@ def _template_probe(template: _Any) -> tuple:
 def _wrap_out(raw: _Any, tag: int, n: int, m: int) -> _Any:
     """Assemble the gathered output area: a numpy array (n, m) — (n,) for
     m == 1 — when numpy is present, else a (cast) memoryview. `raw` is
-    the gather bytes (copy) or the `_MapOutView` exporter (view)."""
+    the gather bytearray (copy) or the `_MapOutView` exporter (view)."""
     if _np is not None:
         a = _np.frombuffer(raw, dtype=_TAG_NP[tag])
         return a.reshape(n, m) if m > 1 else a
@@ -1001,7 +1010,7 @@ def pool_map(
     collect_mode = _resolve_collect(plan, collect)
     probe, x, n = _probe_x(pool, plan.spec, x, plan.convert, plan.stream)
     if n == 0:
-        return Map._empty(pool, plan)
+        return Map._empty(pool, plan, collect_mode)
 
     live, free_rs, inj_cap, inline_entry = pool._h._map_caps()
     if free_rs == 0:
@@ -1191,6 +1200,7 @@ class _StreamWindow:
         "ranges",
         "w",
         "seed_spec",
+        "x_tag",
         "slicer",
         "tmpl",
         "handles",
@@ -1209,12 +1219,14 @@ class _StreamWindow:
         seed_spec: tuple[bytes, int] | None,
         slicer: _Callable[[int, int], _Any],
         tmpl: bool,
+        x_tag: int | None,
     ) -> None:
         self.pool = pool
         self.name = name
         self.ranges = ranges
         self.w = w
         self.seed_spec = seed_spec
+        self.x_tag = x_tag
         self.slicer = slicer
         self.tmpl = tmpl
         self.handles: list = [None] * len(ranges)
@@ -1244,6 +1256,7 @@ class _StreamWindow:
                             hi,
                             self.slicer(lo, hi),
                             self.seed_spec,
+                            self.x_tag,
                         ),
                         {},
                     ),
@@ -1785,11 +1798,12 @@ class Map:
         self._transferred = False  # a view collect owns the region
 
     @classmethod
-    def _empty(cls, pool: pymizu.Pool, plan: _Plan) -> Map:
+    def _empty(cls, pool: pymizu.Pool, plan: _Plan, collect_mode: str) -> Map:
         """The length-0 map: a handle like any other (the return type
         never varies), whose collect yields the empty result. No region,
         no tasks — nothing to cancel."""
         m = cls(pool, plan)
+        m.collect_mode = collect_mode
         m.kind = "empty"
         return m
 
@@ -1933,6 +1947,7 @@ class Map:
             self.seed,  # pyrefly: ignore [bad-argument-type]
             _stream_slicer(x, probe),
             plan.tprobe is not None,
+            None if probe is None else probe[0],
         )
         return not self.window.refill(remaining, expired)
 
@@ -1989,7 +2004,8 @@ class Map:
         if self.kind == "empty":
             if plan.tprobe is None:
                 return []
-            return _wrap_out(b"", plan.tprobe[0], 0, plan.tprobe[1])
+            raw = bytearray() if self.collect_mode == "copy" else b""
+            return _wrap_out(raw, plan.tprobe[0], 0, plan.tprobe[1])
         if self.kind == "blob":
             out = []
             for k in range(len(self.handles)):
@@ -2127,8 +2143,9 @@ class Map:
             Without ``template``, a list of results in input order. With
             ``template``, the gathered output area as a numpy array (a
             memoryview without numpy) of shape ``(n, m)``, or ``(n,)`` for
-            ``m == 1``. With ``collect="view"``, a zero-copy view of that area.
-            An empty map returns the empty result.
+            ``m == 1``. A ``collect="copy"`` result is independent and
+            writable; a ``collect="view"`` result is a read-only zero-copy view
+            of that area. An empty map returns the empty result.
         """
         self._gate()
         self._done = True
@@ -2517,7 +2534,7 @@ class PreparedMap:
         if x is not None:
             self._swap_x(x)
         if self._n == 0:
-            return Map._empty(self._pool, plan)
+            return Map._empty(self._pool, plan, collect_mode)
         if self._capsule is None:
             # a view-collected run transferred the region: restage fresh
             self._stage()
@@ -2554,6 +2571,7 @@ class PreparedMap:
                 seed_spec,  # pyrefly: ignore [bad-argument-type]
                 _stream_slicer(self._x, self._probe),
                 plan.tprobe is not None,
+                None if self._probe is None else self._probe[0],
             )
             timed_out = not m.window.refill(remaining, expired)
         else:

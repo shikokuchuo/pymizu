@@ -31,6 +31,10 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
   back-ref: a clean value collect keeps the stage for the O(1)
   re-arm, a view collect hands the region to the view, an unclean
   run drops it (the next run restages fresh).
+- Same-language streaming chunk tasks carry the input's raw wire tag.
+  For non-byte buffers, unless the decoded slice is already an ndarray,
+  `_stream_chunk` restores typed indexing through `_raw_accessor` over a
+  byte-cast memoryview.
 - The one-shot (`pool_map`) and prepared (`PreparedMap`) entries
   share the one path: `_Plan` (the fn/spec, args, template, and
   chunks gates — a bad `chunks` raises even on an empty x,
@@ -145,11 +149,13 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
   (header `out_*` fields carved from the pad — the struct stays 128
   bytes). Runners write results in place (`pymap_write_value`: a
   matching buffer memcpys, an m == 1 Python scalar converts). Collect
-  is one `_map_gather` memcpy or, with `collect="view"`, a read-only
-  `_MapOutView` exporter that owns the region capsule (unlink defers
-  to view teardown; the stage side drops its reference without
-  `_map_close`). A view-collected context's `view_owned` flag makes any
-  explicit close after that transfer a no-op.
+  is one `_map_gather` memcpy into a bytearray, making the copy result
+  writable, or, with `collect="view"`, a read-only `_MapOutView` exporter
+  that owns the region capsule (unlink defers to view teardown; the stage
+  side drops its reference without `_map_close`). An empty handle carries
+  the resolved collect mode so its zero-length owner matches. A
+  view-collected context's `view_owned` flag makes any explicit close after
+  that transfer a no-op.
 - Prepared maps: `Pool.map_prepare` stages the recipe once (fn,
   args, x, template, chunks, stream); `PreparedMap.run(x=, seed=,
   timeout=, collect=)` supplies the execution context per run —

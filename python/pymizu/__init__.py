@@ -1178,8 +1178,8 @@ class Pool:
             Stream slices of ``x`` to workers instead of writing the
             whole of ``x`` to shared memory first; see Details.
         collect
-            ``"copy"`` (the default) or ``"view"``; governs how a
-            template-backed output area is returned.
+            ``"copy"`` (the default) returns independent, writable template
+            results; ``"view"`` returns read-only, region-backed views.
 
         Returns
         -------

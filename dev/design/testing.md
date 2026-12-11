@@ -35,9 +35,10 @@ umbrella, which auto-enables strictness options future pytest releases
 add — CI installs pytest unpinned. No custom markers exist to declare.
 Coverage excludes `if TYPE_CHECKING:` blocks.
 
-Coverage: `coverage run -m pytest tests/`; `conftest.py` arms the
-spawned child/worker interpreters via `COVERAGE_PROCESS_START` so they
-measure themselves too.
+Coverage: `coverage run -m pytest tests/`, followed by `coverage combine`,
+`coverage report`, and `coverage erase`; `conftest.py` arms the spawned
+child/worker interpreters via `COVERAGE_PROCESS_START` so they measure
+themselves too.
 
 ## Cross-language tests
 
