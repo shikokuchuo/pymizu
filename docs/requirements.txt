@@ -1,1 +1,1 @@
-great-docs @ git+https://github.com/posit-dev/great-docs.git@main
+great-docs==0.18.0

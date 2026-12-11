@@ -53,8 +53,8 @@ dev = [
   "pandas",
   "duckdb",
 ]
-# Docs render deps only; the toolchain has its own requirements file because
-# a direct reference blocks PyPI uploads. Local docs builds:
+# Docs render deps only; the toolchain is pinned in docs/requirements.txt.
+# Local docs builds:
 #   pip install -r docs/requirements.txt
 #   pip install -e ".[docs]"
 docs = [

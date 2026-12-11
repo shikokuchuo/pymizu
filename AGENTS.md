@@ -91,8 +91,8 @@ its size budget; run it after editing them.
   Task callables live in `benchmarks/tasks.py` (same by-reference pickle
   reason as `tests/helpers.py`).
 - `docs/` — the documentation site, built with
-  [Great Docs](https://posit-dev.github.io/great-docs/) (unreleased, from
-  git main): `docs/index.qmd` is the landing page, `docs/user_guide/` the
+  [Great Docs](https://posit-dev.github.io/great-docs/):
+  `docs/index.qmd` is the landing page, `docs/user_guide/` the
   hand-written guides (numeric prefixes order the sidebar, `guide-section`
   frontmatter groups it), `docs/great-docs.yml` the config (site/canonical
   URLs, GitHub link, the `reference:` section list, `parser: numpy`, and the `authors:` block;

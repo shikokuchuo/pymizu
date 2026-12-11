@@ -237,19 +237,15 @@ string): building from the repo needs git metadata (all CI checkouts use
 `__version__` reads the installed metadata via `importlib.metadata`, with
 a `PackageNotFoundError` fallback to `"0.0.0"`. Extras: `numpy` /
 `cloudpickle` (runtime), `dev` (test/lint/typecheck toolchain), `docs`
-(the render deps only — great-docs itself comes from git main, see the Docs
-note), `all` (self-referencing).
+(the render deps; the great-docs toolchain is pinned separately in
+`docs/requirements.txt`), `all` (self-referencing).
 
 ## Docs build
 
-Docs: great-docs is installed from git main (unreleased; 0.17.0 lacks
-repo-root config discovery, so the install floats `@main` rather than a
-release pin). The docs workflow and local builds install the toolchain with
+Docs: great-docs is pinned to a stable release in `docs/requirements.txt`.
+The docs workflow and local builds install the toolchain with
 `pip install -r docs/requirements.txt`, then the render dependencies with
-`pip install -e ".[docs]"`; pin a release in that requirements file once one
-has the discovery, as a direct reference blocks PyPI uploads. A local install goes stale against main
-silently — compare the installed commit in site-packages' `direct_url.json`
-with `git ls-remote` before a render. The
+`pip install -e ".[docs]"`. The
 build puts `python/` on PYTHONPATH, so the render imports pymizu from the
 source tree — the extension must be built in place (`pip install -e .`, or
 `python setup.py build_ext --inplace` after `pip install setuptools`); a
