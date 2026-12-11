@@ -610,7 +610,7 @@ def test_frame_pickle_without_numpy(tmp_path):
         R = _pymizu._frame_rebuild
         na32, na64 = -(2**31), -(2**63)
         na_real = struct.pack("<Q", 0x7FF00000000007A2)
-        names = list("gilLCZbDtT")
+        names = list("gilLCZbsdDtT")
         columns = [
             ("g", [1.5, None]),
             ("i", [1, None]),
@@ -619,6 +619,8 @@ def test_frame_pickle_without_numpy(tmp_path):
             ("C", [0, 255]),
             ("Z", [1 + 2j, None]),
             ("b", [True, None]),
+            ("s", ["x", None]),
+            ("d", [0, None], ["x"]),
             ("D", [19000, None]),
             ("t", [5, None], "UTC", "n"),
             ("T", [7, None], "s"),
@@ -631,6 +633,8 @@ def test_frame_pickle_without_numpy(tmp_path):
             ("C", b"\\x00\\xff"),
             ("Z", struct.pack("<2d", 1, 2) + na_real * 2),
             ("b", struct.pack("<2i", 1, na32)),
+            ("s", (struct.pack("<3i", 0, 1, 1), b"x", b"\x01")),
+            ("d", struct.pack("<2i", 0, na32), ["x"]),
             ("D", struct.pack("<2i", 19000, na32)),
             ("t", struct.pack("<2q", 5, na64), "UTC", "n"),
             ("T", struct.pack("<2q", 7, na64), "s"),

@@ -86,19 +86,32 @@ on its own.
   with clear padding bits, and the value lanes at nulls are zero.
 - Integer row names are `bytes` of `nrow * 4`. String row names are a list
   and automatic ones `None`.
-- A string (`s`) or factor (`d`) payload is a list, one `str` or 0-based
-  code per element and `None` at a null.
+- A string (`s`) is `(offsets, data, validity)`: int32 offsets into compacted
+  UTF-8 `data`, with `validity` either `None` or a bitmap when nulls exist. Every
+  null has a zero-length span, so all `data` belongs to valid strings and must
+  be UTF-8; offsets must be nondecreasing, end at the data length and fall on
+  character boundaries. A region column's int64 offsets narrow only after its
+  compacted data length fits int32. Emit decode-checks every valid source span,
+  preserving `UnicodeDecodeError` from dumps for invalid adopted UTF-8.
+- A factor (`d`) is `bytes` of 0-based int32 codes, with `MIZU_NA_INT32` for
+  NA. Levels stay a list of `str` in the existing aux position, followed by
+  the optional ordered mark. Region 1-based codes normalize only after the
+  sentinel check and range validation.
 - On emit a column's bitmap, where it has one, decides its nulls: an adopted
   column's values at null slots and its bitmap's padding are unspecified.
-  The fills, the logical normalization and the padding clear are made in the
-  copy, never in the Frame.
-- The rebuild checks each packed column tuple's arity. `rb_packed` validates
-  a payload in full (component types, whole lanes, the row count the first
-  column set, logical values, the bitmap's length and padding) before it
-  allocates, then copies into the column's own storage:
-  the Frame keeps no payload object. A malformed state raises the
-  `ValueError` "malformed frame rebuild state". An all-valid uint64 bitmap is
-  dropped and the column marked `known_free`.
+  The fills, string compaction, logical normalization and padding clear are
+  made in the copy, never in the Frame. String validity comes from scanning
+  the bitmap itself, not a region's possibly uncomputed null count.
+- The rebuild checks each packed column tuple's arity and validates a payload
+  in full (component types, whole lanes, the row count the first column set,
+  logical values and factor codes, string geometry and UTF-8 boundaries, and
+  every bitmap's length and padding) before it allocates, then copies into
+  the column's own storage: the Frame keeps no payload object. A malformed
+  state raises the `ValueError` "malformed frame rebuild state". An all-valid
+  supplied bitmap is dropped and the column marked `known_free`.
+- String data and factor-level bytes use checked int32 accumulation in both
+  the list and packed paths. Data beyond that owned layout raises an
+  `OverflowError` naming the int32 limit instead of narrowing an offset.
 - A list payload of any kind, the only form earlier versions wrote, still
   rebuilds. An earlier version rejects a state that holds a packed payload
   as malformed.

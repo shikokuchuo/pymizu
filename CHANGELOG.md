@@ -35,8 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Faster `Pool.map()` over a large list.
 - Faster `Pool.map()` with a `pymizu.call()` source spec, especially
   spec-stream maps with many chunks.
-- Faster pickling of numeric `Frame` columns. Earlier versions cannot read
-  these pickles.
+- Faster pickling of numeric, string, and factor `Frame` columns. Earlier
+  versions cannot read these pickles.
 - Faster sends of nested list, tuple, and dict payloads between Python
   processes. Both ends need this version: an older pymizu fails the
   receive of such a payload with "corrupt payload slot".
@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rebuilding a `Frame` with string data or factor levels beyond the supported
+  int32 layout now raises an informative size error instead of narrowing an
+  offset.
 - Received zero-copy views now fail to open if their payload pages cannot be
   made read-only, rather than returning a writable view.
 - Re-sending a nested `Frame` after passing it to an Arrow consumer such as

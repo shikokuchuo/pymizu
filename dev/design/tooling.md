@@ -22,8 +22,8 @@ otherwise its expression is not evaluated. Use it instead of ordinary C
 registration compile only into hook objects. `make test-hooks` puts the
 in-place `python/` package on `PYTHONPATH` (the `.venv` install is
 non-editable) and covers the task wrapper / result allocation failures, the
-`r_attrs` observer, the real pool reservation rewrite, and release assertion
-no-evaluation. `make test-debug-hooks` runs the full suite against combined
+`r_attrs` observer, the real pool reservation rewrite, frame-pickle int32
+geometry boundaries, and release assertion no-evaluation. `make test-debug-hooks` runs the full suite against combined
 debug + hook objects, including the aborting assertion probe.
 `Pool.dump()["tasks"][*]["waiter"]` is the stale-announce oracle.
 `make check-release-hooks` forces release restoration and rejects every

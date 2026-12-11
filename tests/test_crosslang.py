@@ -6,6 +6,7 @@ path) are present — the skip_if_no_child_mizu() mirror."""
 import gc
 import os
 import pathlib
+import pickle
 import shutil
 import subprocess
 import sys
@@ -3002,6 +3003,8 @@ def test_r_peer_frame_factor_and_int64_columns(r_mizu):
     pa = pytest.importorskip("pyarrow")
     src = r"""
 df <- data.frame(f = factor(rep(c("aa", "bb", NA), 100000)),
+                 z = factor(rep(NA_character_, 300000),
+                            levels = c("aa", "bb")),
                  i = bit64::as.integer64(1:300000))
 mizu::mizu_send(ch, df)
 mizu::mizu_recv(ch, timeout = 60)
@@ -3012,6 +3015,10 @@ mizu::mizu_recv(ch, timeout = 60)
         d = f.to_dict()
         assert d["f"][:5] == ["aa", "bb", None, "aa", "bb"]
         assert d["i"].dtype == np.int64 and d["i"][:3].tolist() == [1, 2, 3]
+        g = pickle.loads(pickle.dumps(f, protocol=4))
+        gd = g.to_dict()
+        assert gd["f"][:5] == ["aa", "bb", None, "aa", "bb"]
+        assert set(gd["z"]) == {None}
         t = pa.table(f)
         assert t.schema.field("f").type == pa.dictionary(
             pa.int32(), pa.string()
@@ -3019,6 +3026,24 @@ mizu::mizu_recv(ch, timeout = 60)
         assert t.column("f").null_count == 100000
         assert t.column("f").slice(0, 3).to_pylist() == ["aa", "bb", None]
         assert t.schema.field("i").type == pa.int64()
+    finally:
+        ch.close()
+
+
+def test_r_peer_frame_factor_code_outside_levels_rejected_pickle(r_mizu):
+    src = r"""
+df <- data.frame(x = 1:300000)
+df$f <- structure(rep.int(2L, 300000), levels = "a", class = "factor")
+mizu::mizu_send(ch, df)
+mizu::mizu_recv(ch, timeout = 60)
+"""
+    ch = pymizu.Channel.create(src, launcher=r_mizu)
+    try:
+        f = ch.recv(60)
+        with pytest.raises(
+            pymizu.MizuError, match="factor code outside the levels"
+        ):
+            pickle.dumps(f, protocol=4)
     finally:
         ch.close()
 

@@ -108,6 +108,17 @@ def packed_payload(kind, values):
     return lanes
 
 
+def string_payload(values):
+    offsets = [0]
+    data = bytearray()
+    for value in values:
+        if value is not None:
+            data += value.encode()
+        offsets.append(len(data))
+    validity = bitmap(values) if None in values else None
+    return struct.pack(f"<{len(offsets)}i", *offsets), bytes(data), validity
+
+
 def same_pair():
     h = _pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     p, _ = _pymizu._channel_attach(h.token)
@@ -204,9 +215,18 @@ def test_golden_list_state_pickle_loads():
         + struct.pack("<4d", 0.0, -1.5, 0, 0),
     )
     assert by["b"] == ("b", struct.pack("<4i", 1, NA32, 0, 1))
-    assert by["s"] == ("s", ["a", None, "héllo 水", ""])
-    assert by["d"] == ("d", [1, None, 0, 1], ["x", "ü"])
-    assert by["o"] == ("d", [0, 0, None, 2], ["lo", "mid", "hi"], True)
+    assert by["s"] == ("s", string_payload(["a", None, "héllo 水", ""]))
+    assert by["d"] == (
+        "d",
+        pack("i", [1, None, 0, 1]),
+        ["x", "ü"],
+    )
+    assert by["o"] == (
+        "d",
+        pack("i", [0, 0, None, 2]),
+        ["lo", "mid", "hi"],
+        True,
+    )
     assert by["D"] == ("D", struct.pack("<4i", 19000, NA32, -1, 0))
     assert by["t"] == (
         "t",
@@ -266,8 +286,8 @@ def test_mixed_packed_and_list_states_rebuild():
         [
             ("i", pack("i", [1, None, 3])),
             ("i", [4, 5, None]),
-            ("s", ["x", None, "z"]),
-            ("d", [0, None, 1], ["p", "q"]),
+            ("s", string_payload(["x", None, "z"])),
+            ("d", pack("i", [0, None, 1]), ["p", "q"]),
             ("L", [7, None, 9]),
         ],
         struct.pack("<3i", 1, 2, 3),
@@ -278,6 +298,80 @@ def test_mixed_packed_and_list_states_rebuild():
     )
     assert got.to_dict()["a"].tolist() == [1, 2]
     assert got.row_names == ["r", "q"]
+
+
+# Strings and factors ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["a", None, "héllo 水", ""],
+        ["a", "héllo 水", ""],
+        [None, None, None],
+        ["水"],
+        [],
+    ],
+)
+def test_string_packed_round_trip(values):
+    f = R(["s"], [("s", values)], None)
+    assert state(f)[1] == [("s", string_payload(values))]
+    assert_same(roundtrip(f), f)
+    assert_same(R(*state(f)), f)
+
+
+@pytest.mark.parametrize(
+    "codes,levels,ordered",
+    [
+        ([1, None, 0, 1], ["x", "ü"], False),
+        ([0, 1, 2], ["lo", "mid", "hi"], True),
+        ([None, None], [], False),
+        ([0], ["水"], False),
+        ([], ["unused"], False),
+    ],
+)
+def test_factor_packed_round_trip(codes, levels, ordered):
+    column = ("d", codes, levels, *((True,) if ordered else ()))
+    f = R(["d"], [column], None)
+    want = ("d", pack("i", codes), levels, *((True,) if ordered else ()))
+    assert state(f)[1] == [want]
+    assert_same(roundtrip(f), f)
+    assert_same(R(*state(f)), f)
+
+
+def test_high_cardinality_factor_round_trip():
+    levels = [f"level-{k}-水" for k in range(3000)]
+    codes = [k % len(levels) for k in range(10000)]
+    f = R(["d"], [("d", codes, levels)], None)
+    g = roundtrip(f)
+    assert state(g) == state(f)
+    assert g.to_dict()["d"] == [levels[k] for k in codes]
+
+
+def test_packed_string_all_valid_bitmap_is_discarded():
+    for payload, want in [
+        ((struct.pack("<i", 0), b"", b""), (struct.pack("<i", 0), b"", None)),
+        (
+            (struct.pack("<2i", 0, 1), b"a", b"\x01"),
+            (struct.pack("<2i", 0, 1), b"a", None),
+        ),
+    ]:
+        f = R(["s"], [("s", payload)], None)
+        assert state(f)[1] == [("s", want)]
+        assert _pymizu._frame_debug(f)["known_free"] == (True,)
+
+
+def test_packed_payloads_keep_no_bytes_alive():
+    payloads = [string_payload(["a", None, "水"]), pack("i", [0, None, 2])]
+    held = (*payloads[0], payloads[1])
+    before = [sys.getrefcount(x) for x in held]
+    f = R(
+        ["s", "d"],
+        [("s", payloads[0]), ("d", payloads[1], ["a", "b", "c"])],
+        None,
+    )
+    assert [sys.getrefcount(x) for x in held] == before
+    assert f.to_dict() == {"s": ["a", None, "水"], "d": ["a", None, "c"]}
 
 
 # Numeric columns and integer row names ---------------------------------------
@@ -506,6 +600,71 @@ def test_adopted_null_lanes_take_the_sentinel():
         assert state(g)[1][0][1] == pack(kind, want)
 
 
+def test_adopted_strings_compact_null_spans_and_bitmap_padding():
+    n = 9
+    valid = bytes([0b01101101, 0xFF])
+    nulls = [k for k in range(n) if not (valid[k >> 3] >> (k & 7)) & 1]
+    offsets = struct.pack(f"<{n + 1}i", *range(n + 1))
+    data = bytearray(b"a" * n)
+    for k in nulls:
+        data[k] = 0xFF
+    arr = pa.Array.from_buffers(
+        pa.string(),
+        n,
+        [pa.py_buffer(valid), pa.py_buffer(offsets), pa.py_buffer(data)],
+    )
+    f = pymizu.Frame.from_arrow(pa.table({"s": arr}))
+    assert _pymizu._frame_debug(f)["adopted"] == (True,)
+    want = [None if k in nulls else "a" for k in range(n)]
+    assert state(f)[1] == [("s", string_payload(want))]
+    g = roundtrip(f)
+    assert g.to_dict()["s"] == want
+    assert state(g) == state(f)
+
+
+def test_adopted_factor_bitmap_nulls():
+    n = 9
+    valid = bytes([0b01101101, 0xFF])
+    nulls = [k for k in range(n) if not (valid[k >> 3] >> (k & 7)) & 1]
+    codes = [99 if k in nulls else k % 3 for k in range(n)]
+    lanes = struct.pack(f"<{n}i", *codes)
+    indices = pa.Array.from_buffers(
+        pa.int32(), n, [pa.py_buffer(valid), pa.py_buffer(lanes)]
+    )
+    levels = ["lo", "mid", "hi"]
+    arr = pa.DictionaryArray.from_arrays(indices, pa.array(levels))
+    f = pymizu.Frame.from_arrow(pa.table({"d": arr}))
+    want = [None if k in nulls else codes[k] for k in range(n)]
+    assert state(f)[1] == [("d", pack("i", want), levels)]
+    g = roundtrip(f)
+    assert state(g) == state(f)
+    assert g.to_dict()["d"] == [None if v is None else levels[v] for v in want]
+
+
+@pytest.mark.parametrize("nulls", [False, True], ids=["null-free", "nulls"])
+def test_region_backed_string_and_factor_columns_round_trip(nulls):
+    n = max(20000, 2 * _pymizu.MIZU_ZC_FLOOR // 8)
+    strings = [
+        None if nulls and k % 7 == 0 else f"s{k % 100}" for k in range(n)
+    ]
+    codes = [None if nulls and k % 5 == 0 else k % 3 for k in range(n)]
+    levels = ["lo", "mid", "hi"]
+    arr = pa.DictionaryArray.from_arrays(
+        pa.array(codes, type=pa.int32()), pa.array(levels)
+    )
+    f = pymizu.Frame.from_arrow(pa.table({"s": strings, "d": arr}))
+    with region_backed(f) as region:
+        g = roundtrip(region)
+    assert state(g)[1] == [
+        ("s", string_payload(strings)),
+        ("d", pack("i", codes), levels),
+    ]
+    assert g.to_dict()["s"] == strings
+    assert g.to_dict()["d"] == [
+        None if k is None else levels[k] for k in codes
+    ]
+
+
 def test_region_backed_numeric_columns_round_trip():
     n = max(20000, 2 * _pymizu.MIZU_ZC_FLOOR // 8)
     t = adopted_table(n)
@@ -658,6 +817,50 @@ def packed_malformed_states():
         (["a"], [("t", pack("t", [0]), "UTC", "us")], None),
         (["a"], [("t", pack("t", [0]), "bad\udce9tz", "u")], None),
         (["a"], [("T", pack("T", [0]), 7)], None),
+        # packed strings: shape, offset geometry, UTF-8 and validity
+        (["a"], [("s", ())], None),
+        (["a"], [("s", (struct.pack("<2i", 0, 0), b""))], None),
+        (["a"], [("s", (struct.pack("<i", 0), b"", None, b""))], None),
+        (["a"], [("s", ([0, 0], b"", None))], None),
+        (["a"], [("s", (struct.pack("<i", 0), bytearray(), None))], None),
+        (["a"], [("s", (struct.pack("<i", 0), b"", bytearray()))], None),
+        (["a"], [("s", (b"", b"", None))], None),
+        (["a"], [("s", (b"\0" * 5, b"", None))], None),
+        (["a"], [("s", (struct.pack("<2i", 1, 1), b"", None))], None),
+        (["a"], [("s", (struct.pack("<2i", -1, 0), b"", None))], None),
+        (["a"], [("s", (struct.pack("<3i", 0, 2, 1), b"aa", None))], None),
+        (["a"], [("s", (struct.pack("<2i", 0, 2), b"a", None))], None),
+        (["a"], [("s", (struct.pack("<2i", 0, 0), b"a", None))], None),
+        (["a"], [("s", (struct.pack("<2i", 0, 1), b"\xff", None))], None),
+        (
+            ["a"],
+            [("s", (struct.pack("<3i", 0, 1, 3), "水".encode(), None))],
+            None,
+        ),
+        (["a"], [("s", (struct.pack("<2i", 0, 1), b"a", b"\0"))], None),
+        (
+            ["a"],
+            [("s", (struct.pack("<3i", 0, 0, 1), b"\xff", b"\x01"))],
+            None,
+        ),
+        (["a"], [("s", (struct.pack("<2i", 0, 1), b"a", b""))], None),
+        (["a"], [("s", (struct.pack("<2i", 0, 1), b"a", b"\x81"))], None),
+        (["a"], [("s", (struct.pack("<i", 0), b"", b"\0"))], None),
+        (["a"], [("s", (struct.pack("<i", 0), b"a", None))], None),
+        (["a", "b"], [("i", i2), ("s", string_payload(["x"]))], None),
+        # packed factors: codes, levels and auxiliaries
+        (["a"], [("d", b"\0" * 5, ["x"])], None),
+        (["a"], [("d", pack("i", [0]))], None),
+        (["a"], [("d", pack("i", [0]), None)], None),
+        (["a"], [("d", pack("i", [0]), ("x",))], None),
+        (["a"], [("d", pack("i", [0]), [1])], None),
+        (["a"], [("d", pack("i", [0]), ["bad\udce9"])], None),
+        (["a"], [("d", pack("i", [1]), ["x"])], None),
+        (["a"], [("d", pack("i", [-1]), ["x"])], None),
+        (["a"], [("d", pack("i", [0]), [])], None),
+        (["a"], [("d", bytearray(pack("i", [0])), ["x"])], None),
+        (["a"], [("d", pack("i", [0]), ["x"], False, "extra")], None),
+        (["a", "b"], [("i", i2), ("d", pack("i", [0]), ["x"])], None),
         # packed integer row names: whole int32 lanes of the row count
         (["a"], [("i", i2)], b"\0" * 7),
         (["a"], [("i", i2)], b"\0" * 9),
