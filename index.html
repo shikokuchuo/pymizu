@@ -87,7 +87,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-e4905e05cf270da7700f6a21dbb814dc.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-4662582e0a415e24cad6831e0839e2fd.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -217,6 +217,14 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </header>
 
 
+<style>
+section.level1:first-of-type > h1:first-child,
+section.level2:first-of-type > h2:first-child,
+.column-body-outset-right > section.level1:first-of-type > h1,
+#quarto-document-content > section:first-of-type > h1 {
+  margin-top: 4px !important;
+}
+</style>
 
 <div class="no-row-height column-margin column-container"><div class="gd-homepage-sidebar">
 <section id="links" class="level4">
@@ -229,15 +237,29 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </section>
 <section id="developers" class="level4">
 <h4 class="anchored" data-anchor-id="developers">Developers</h4>
-<div><span><p><strong style="padding-bottom: 4px;">Charlie Gao</strong></p></span><span style="margin-top: -0.15em; display: block;"><p><small>Author</small></p></span><span><p><small style="margin-top: -0.15em; display: block;">Posit Software, PBC</small></p></span><span style="margin-top: -0.15em; display: block;"><a href="mailto:charlie.gao@posit.co" title="Email"><i class="bi bi-envelope-fill"></i></a> <a href="https://github.com/shikokuchuo" title="GitHub"><i class="bi bi-github"></i></a> <a href="https://shikokuchuo.net" title="Website"><i class="bi bi-globe"></i></a> <a href="https://orcid.org/0000-0002-0750-061X" title="ORCID"><i class="fa-brands fa-orcid"></i></a></span></div>
+<div>
+<span>
+<p>
+<strong style="padding-bottom: 4px;">Charlie Gao</strong>
+</p>
+</span><span style="margin-top: -0.15em; display: block;">
+<p>
+<small>Author</small>
+</p>
+</span><span>
+<p>
+<small style="margin-top: -0.15em; display: block;">Posit Software, PBC</small>
+</p>
+</span><span style="margin-top: -0.15em; display: block;"><a href="mailto:charlie.gao@posit.co" title="Email"><i class="bi bi-envelope-fill"></i></a> <a href="https://github.com/shikokuchuo" title="GitHub"><i class="bi bi-github"></i></a> <a href="https://shikokuchuo.net" title="Website"><i class="bi bi-globe"></i></a> <a href="https://orcid.org/0000-0002-0750-061X" title="ORCID"><i class="fa-brands fa-orcid"></i></a></span>
+</div>
 </section>
 <section id="community" class="level4">
 <h4 class="anchored" data-anchor-id="community">Community</h4>
-<p><a href="./contributing.html">Contributing guide</a><br> <a href="./code-of-conduct.html">Code of conduct</a><br> <a href="./license.html">Full license</a> <span title="MIT License" class="gd-spdx-badge">MIT</span><br> <a href="./citation.html">Citing pymizu</a><br></p>
+<p><a href="./contributing.html">Contributing guide</a><br> <a href="./code-of-conduct.html">Code of conduct</a><br> <a href="./license.html">Full license</a> <span class="gd-spdx-badge" title="MIT License">MIT</span><br> <a href="./citation.html">Citing pymizu</a><br></p>
 </section>
 <section id="meta" class="level4">
 <h4 class="anchored" data-anchor-id="meta">Meta</h4>
-<p><strong>Requires:</strong> Python <code>&gt;=3.11</code> <br> <strong>Provides-Extra:</strong> <code class="gd-no-link">numpy</code>, <code class="gd-no-link">cloudpickle</code>, <code class="gd-no-link">dev</code>, <code class="gd-no-link">docs</code>, <code class="gd-no-link">all</code> <br> <a href="package-info.html">Package Info</a></p>
+<p><strong>Requires:</strong> Python <code>&gt;=3.11</code><br> <strong>Provides-Extra:</strong> <code>numpy</code>, <code>cloudpickle</code>, <code>dev</code>, <code>docs</code>, <code>all</code><br> <a href="package-info.html">Package Info</a></p>
 </section>
 </div></div><p><img src="assets/logo.svg" class="light-content" align="right" width="240" alt="pymizu logo"> <img src="assets/logo-dark.svg" class="dark-content" align="right" width="240" alt="pymizu logo"></p>
 <p>Thread-speed async and parallel Python over shared memory.</p>
@@ -262,7 +284,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </section>
 <section id="quickstart" class="level2">
 <h2 class="anchored" data-anchor-id="quickstart">Quickstart</h2>
-<div id="6e28c528" class="cell" data-execution_count="1">
+<div id="9df6e02e" class="cell" data-execution_count="1">
 <div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
@@ -357,7 +379,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="concurrent.futures-and-asyncio" class="level2">
 <h2 class="anchored" data-anchor-id="concurrent.futures-and-asyncio"><code>concurrent.futures</code> and asyncio</h2>
 <p><a href="./reference/PoolExecutor.html#pymizu.PoolExecutor" class="gdls-link gdls-code">PoolExecutor</a> adapts a pool to the stdlib <code>concurrent.futures.Executor</code> interface, so code written against <code>ProcessPoolExecutor</code> drops in, and <code>submit</code> returns real <code>Future</code> objects:</p>
-<div id="6fdec244" class="cell" data-execution_count="2">
+<div id="7b905ac6" class="cell" data-execution_count="2">
 <div class="sourceCode cell-code" id="cb4"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.PoolExecutor.create(<span class="dv">4</span>) <span class="im">as</span> ex:</span>
 <span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    futures <span class="op">=</span> [ex.submit(<span class="bu">pow</span>, <span class="dv">2</span>, i) <span class="cf">for</span> i <span class="kw">in</span> <span class="bu">range</span>(<span class="dv">4</span>)]</span>
 <span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    result <span class="op">=</span> [f.result() <span class="cf">for</span> f <span class="kw">in</span> futures]</span>
@@ -368,7 +390,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 </div>
 <p><a href="./reference/pymizu.Pool.submit.html" class="gdls-link gdls-code">Pool.submit()</a> returns an awaitable <a href="./reference/Task.html#pymizu.Task" class="gdls-link gdls-code">Task</a>, so native asyncio code needs no executor or <code>asyncio.wrap_future</code>. Batch collectors and map handles are awaitable too:</p>
-<div id="fcc27e91" class="cell" data-execution_count="3">
+<div id="67ea4f06" class="cell" data-execution_count="3">
 <div class="sourceCode cell-code" id="cb6"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
 <span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    task <span class="op">=</span> pool.submit(<span class="bu">pow</span>, <span class="dv">2</span>, <span class="dv">16</span>)</span>
 <span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    result <span class="op">=</span> <span class="cf">await</span> task</span>
@@ -384,7 +406,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h2 class="anchored" data-anchor-id="parallel-map">Parallel map</h2>
 <p><code>Pool.map(fn, x)</code> maps <code>fn</code> over <code>x</code> on the pool and returns a <a href="./reference/Map.html#pymizu.Map" class="gdls-link gdls-code">Map</a> handle immediately. The function and data cross into shared memory once. Workers divide the elements among themselves, claiming ranges from a shared cursor. <code>handle.collect()</code> returns the results in order, or <code>await handle</code> in asyncio code.</p>
 <p>A map also nests: the mapped function can map over its own pool with <a href="./reference/current_pool.html#pymizu.current_pool" class="gdls-link gdls-code">pymizu.current_pool()</a>, deadlock-free.</p>
-<div id="669d7dd0" class="cell" data-execution_count="4">
+<div id="3722fff6" class="cell" data-execution_count="4">
 <div class="sourceCode cell-code" id="cb8"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
 <span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>    result <span class="op">=</span> pool.<span class="bu">map</span>(<span class="bu">abs</span>, <span class="bu">range</span>(<span class="op">-</span><span class="dv">5</span>, <span class="dv">5</span>)).collect()</span>
 <span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a></span>
@@ -849,7 +871,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
       &nbsp;
     </div>   
     <div class="nav-footer-center">
-<p>Developed by <a href="https://shikokuchuo.net"><strong>Charlie&nbsp;Gao</strong></a>. <br>Site created with <strong>Great&nbsp;Docs</strong>.</p>
+<p>Developed by <a href="https://shikokuchuo.net"><strong>Charlie&nbsp;Gao</strong></a>.<br>Site created with <strong>Great&nbsp;Docs</strong>.</p>
 </div>
     <div class="nav-footer-right">
       &nbsp;
