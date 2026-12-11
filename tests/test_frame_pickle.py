@@ -622,6 +622,20 @@ def test_adopted_strings_compact_null_spans_and_bitmap_padding():
     assert state(g) == state(f)
 
 
+def test_adopted_string_offsets_rechecked_when_pickling():
+    offsets = bytearray(struct.pack("<3i", 0, 1, 2))
+    arr = pa.Array.from_buffers(
+        pa.string(), 2, [None, pa.py_buffer(offsets), pa.py_buffer(b"ab")]
+    )
+    f = pymizu.Frame.from_arrow(pa.table({"s": arr}))
+    assert _pymizu._frame_debug(f)["adopted"] == (True,)
+    offsets[-4:] = struct.pack("<i", 3)
+    with pytest.raises(
+        pymizu.MizuError, match="invalid string data in shared region"
+    ):
+        pickle.dumps(f, protocol=4)
+
+
 def test_adopted_factor_bitmap_nulls():
     n = 9
     valid = bytes([0b01101101, 0xFF])
