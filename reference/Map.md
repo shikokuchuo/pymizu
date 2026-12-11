@@ -4,7 +4,7 @@ The handle for one submitted map run.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1726-L2229)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L1739-L2246)
 
 ``` python
 Map(
@@ -31,7 +31,7 @@ Stop the run: workers halt within about one batch.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2192-L2211)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2209-L2228)
 
 ``` python
 cancel()
@@ -45,7 +45,7 @@ Block for the map's results.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2111-L2136)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2127-L2153)
 
 ``` python
 collect(timeout=None)
@@ -61,7 +61,7 @@ Seconds to wait for completion; None waits indefinitely. On expiry the outstandi
 #### Returns
 
 `Without template, a list of results in input order. With`  
-`template`, the gathered output area as a numpy array (a memoryview without numpy) of shape `(n, m)`, or `(n,)` for `m == 1`. With `collect="view"`, a zero-copy view of that area. An empty map returns the empty result.
+`template`, the gathered output area as a numpy array (a memoryview without numpy) of shape `(n, m)`, or `(n,)` for `m == 1`. A `collect="copy"` result is independent and writable; a `collect="view"` result is a read-only zero-copy view of that area. An empty map returns the empty result.
 
 ### collect_async()
 
@@ -69,7 +69,7 @@ Return an `asyncio.Future` for the results from `collect()`.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2138-L2160)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2155-L2177)
 
 ``` python
 collect_async()

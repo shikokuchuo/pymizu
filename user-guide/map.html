@@ -295,7 +295,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 
 
 <p><code>Pool.map(fn, x)</code> maps <code>fn</code> over <code>x</code> on the pool and returns a <a href="../reference/Map.html#pymizu.Map" class="gdls-link gdls-code">Map</a> handle immediately: setup and submission happen at the call, and you collect results from the handle. A map is not a loop over <code>pool.submit()</code>: the function, its constant <code>args=</code>/<code>kwargs=</code>, and the data are written to shared memory once, and one <em>runner</em> task per worker divides up the elements:</p>
-<div id="111743ab" class="cell" data-execution_count="1">
+<div id="4efefb06" class="cell" data-execution_count="1">
 <div class="sourceCode cell-code" id="cb1"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
@@ -320,7 +320,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h1>Scheduling</h1>
 <p>Each runner claims batches of elements from a shared counter, and the batch size adapts: a cheap <code>fn</code> runs in large batches at near-zero scheduling cost, while an expensive or uneven one takes smaller batches to keep workers balanced. <code>n_chunks=</code> sets the batch size directly.</p>
 <p>A 1-D C-contiguous numpy array of float64, int32, int64, complex128, or uint8 crosses as raw bytes. Each worker views the same array in shared memory and reads its elements directly, so <code>x</code> is never serialized:</p>
-<div id="966dc063" class="cell" data-execution_count="2">
+<div id="d00070b6" class="cell" data-execution_count="2">
 <div class="sourceCode cell-code" id="cb3"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> numpy <span class="im">as</span> np</span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
@@ -344,7 +344,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="mapping-over-a-frame" class="level1">
 <h1>Mapping over a frame</h1>
 <p>A <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a> as <code>x</code> maps over its columns: the map has one element per column, in column order, and <code>fn</code> receives each column in the form <a href="../reference/Frame.html#pymizu.Frame.to_dict" class="gdls-link"><code>to_dict()</code></a> gives it.</p>
-<div id="7d712fd6" class="cell" data-execution_count="3">
+<div id="5fce0c1d" class="cell" data-execution_count="3">
 <div class="sourceCode cell-code" id="cb5"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
 <span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>table <span class="op">=</span> pa.table({<span class="st">"a"</span>: np.arange(<span class="fl">5.0</span>), <span class="st">"b"</span>: np.arange(<span class="fl">5.0</span>) <span class="op">*</span> <span class="dv">2</span>})</span>
@@ -391,7 +391,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="unpacked-elements-starmap" class="level1">
 <h1>Unpacked elements (starmap)</h1>
 <p><code>pool.starmap(fn, x)</code> unpacks each element of <code>x</code> as the call’s positional arguments: <code>fn(*element, *args, **kwargs)</code>. This is the <code>multiprocessing.Pool.starmap</code> convention:</p>
-<div id="b060e9c3" class="cell" data-execution_count="4">
+<div id="cd0d46b6" class="cell" data-execution_count="4">
 <div class="sourceCode cell-code" id="cb7"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
 <span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>    result <span class="op">=</span> pool.starmap(<span class="bu">pow</span>, [(<span class="dv">2</span>, <span class="dv">10</span>), (<span class="dv">3</span>, <span class="dv">3</span>)]).collect()</span>
 <span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a></span>
@@ -405,7 +405,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="reproducible-randomness" class="level1">
 <h1>Reproducible randomness</h1>
 <p><code>seed=</code> (an int or bytes) gives every element its own deterministic stream of the stdlib <code>random</code> module. Element <code>i</code> is seeded from SHA-256 of the seed and <code>i</code>. Results are identical for any chunking, worker count, or steal order:</p>
-<div id="918a19bd" class="cell" data-execution_count="5">
+<div id="e95eb546" class="cell" data-execution_count="5">
 <div class="sourceCode cell-code" id="cb9"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> random</span>
 <span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> draw(i):</span>
@@ -421,7 +421,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <p>Pass <code>seed=(seed, offset)</code> to shift every element’s stream by <code>offset</code> positions, for maps split across runs or processes.</p>
 <p><code>seed=</code> covers the stdlib <code>random</code> module only. To draw from numpy, call <a href="../reference/current_rng.html#pymizu.current_rng" class="gdls-link gdls-code">pymizu.current_rng()</a> inside the task: the element’s own <code>numpy.random.Generator</code>, derived from the same seed and created once per element:</p>
-<div id="b7873602" class="cell" data-execution_count="6">
+<div id="8ef3a0ce" class="cell" data-execution_count="6">
 <div class="sourceCode cell-code" id="cb11"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> draw_np(i):</span>
 <span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> pymizu.current_rng().random()</span>
 <span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a></span>
@@ -438,7 +438,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="templates" class="level1">
 <h1>Templates</h1>
 <p>A <code>template=</code> example buffer (for example <code>np.empty(m, dtype=...)</code>) declares that every <code>fn</code> result is <code>m</code> values of that dtype. Workers write results directly into a shared <code>n x m</code> output area, so each result crosses the process boundary once, with no serialization. Each result must be a matching buffer; when <code>m == 1</code>, a plain Python scalar also works:</p>
-<div id="4e965ec0" class="cell" data-execution_count="7">
+<div id="07462793" class="cell" data-execution_count="7">
 <div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> math</span>
 <span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
@@ -449,12 +449,12 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <pre><code>array([0.69314718, 1.09861229, 1.38629436])</code></pre>
 </div>
 </div>
-<p>With a template, <code>collect="copy"</code> (the default) returns the output as one numpy array of shape <code>(n, m)</code> — <code>(n,)</code> when <code>m == 1</code> — or a memoryview when numpy is not installed. <code>collect="view"</code> returns the shared output area itself as a read-only zero-copy view, released when the view is garbage-collected. The view exports <code>__arrow_c_array__</code>, so an Arrow consumer such as pyarrow or polars wraps it without numpy. With numpy, reach the view through the result’s <code>.base</code> (<code>arr.base</code> when <code>m == 1</code>, one link deeper when <code>m &gt; 1</code>); without numpy, it is <code>mv.obj</code> on the memoryview.</p>
+<p>With a template, <code>collect="copy"</code> (the default) returns the output as one numpy array of shape <code>(n, m)</code> — <code>(n,)</code> when <code>m == 1</code> — or a memoryview when numpy is not installed. The copy result is independent and writable. <code>collect="view"</code> returns the shared output area itself as a read-only zero-copy view, released when the view is garbage-collected. The view exports <code>__arrow_c_array__</code>, so an Arrow consumer such as pyarrow or polars wraps it without numpy. With numpy, reach the view through the result’s <code>.base</code> (<code>arr.base</code> when <code>m == 1</code>, one link deeper when <code>m &gt; 1</code>); without numpy, it is <code>mv.obj</code> on the memoryview.</p>
 </section>
 <section id="streaming-maps" class="level1">
 <h1>Streaming maps</h1>
 <p>With <code>stream=True</code>, the map does not write the whole of <code>x</code> to shared memory; it streams slices to workers as they take work. Slices travel as ordinary chunk tasks under a sliding submit/collect window: at most <code>min(n_chunks, 2 * live workers, free result slots)</code> tasks stay outstanding, so shared-memory use is bounded by <code>window x slice</code> instead of <code>sizeof(x)</code>. The chunk count defaults to <code>min(len(x), 32 * live workers)</code>; <code>n_chunks=</code> overrides it.</p>
-<div id="42e82ff8" class="cell" data-execution_count="8">
+<div id="2a149211" class="cell" data-execution_count="8">
 <div class="sourceCode cell-code" id="cb15"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
 <span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>    result <span class="op">=</span> pool.<span class="bu">map</span>(<span class="bu">abs</span>, <span class="bu">range</span>(<span class="op">-</span><span class="dv">5</span>, <span class="dv">5</span>), stream<span class="op">=</span><span class="va">True</span>).collect()</span>
 <span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a></span>
@@ -468,7 +468,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="prepared-maps" class="level1">
 <h1>Prepared maps</h1>
 <p><code>pool.map_prepare()</code> stages a map once for repeated runs: the data is written to shared memory once, and each worker sets up the map once. Each <code>m.run()</code> then costs only the task submissions and the collection, reuses each worker’s cached setup, and returns the run’s handle:</p>
-<div id="8d3010cb" class="cell" data-execution_count="9">
+<div id="d92f53ae" class="cell" data-execution_count="9">
 <div class="sourceCode cell-code" id="cb17"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Pool.create(<span class="dv">4</span>) <span class="im">as</span> pool:</span>
 <span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">with</span> pool.map_prepare(<span class="bu">abs</span>, <span class="bu">range</span>(<span class="op">-</span><span class="dv">5</span>, <span class="dv">5</span>)) <span class="im">as</span> m:</span>
 <span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a>        <span class="bu">print</span>(m.run().collect())</span>
@@ -483,7 +483,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="nested-maps" class="level1">
 <h1>Nested maps</h1>
 <p>Maps nest: a task can start a map on its worker’s own pool handle, via <a href="../reference/current_pool.html#pymizu.current_pool" class="gdls-link gdls-code">pymizu.current_pool()</a>. The runner submissions land on the worker’s own queue, and while the worker waits it runs its own runners while idle workers steal the rest — a nested map cannot deadlock the pool.</p>
-<div id="8329a2b4" class="cell" data-execution_count="10">
+<div id="2e4c6005" class="cell" data-execution_count="10">
 <div class="sourceCode cell-code" id="cb19"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> nested_total(parts):</span>
 <span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> <span class="bu">sum</span>(pymizu.current_pool().<span class="bu">map</span>(<span class="bu">sum</span>, parts).collect())</span>
 <span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a></span>
