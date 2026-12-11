@@ -5,6 +5,7 @@ collect_any (the position stamp defers to the envelope's element index),
 worker-death lost ranges, buffer x forms, prepared maps, and the
 unclean-run restage — over real spawned workers."""
 
+import array
 import os
 import pickle
 import time
@@ -256,6 +257,7 @@ def test_stream_window_expired_at_collect(pool):
         None,
         lambda lo, hi: [0, 1][lo:hi],
         False,
+        None,
     )
     try:
         assert win.refill(lambda: None, script.at("refill"))
@@ -282,6 +284,7 @@ def test_stream_window_expired_at_refill(pool):
         None,
         lambda lo, hi: [0, 1][lo:hi],
         False,
+        None,
     )
     try:
         assert win.refill(lambda: None, script.at("refill"))
@@ -448,6 +451,9 @@ def test_stream_spec_fn_template(pool):
             n_chunks=chunks,
         ).collect()
         np.testing.assert_array_equal(out, np.sqrt(x))
+        assert out.flags.writeable
+        out += 1
+        np.testing.assert_array_equal(out, np.sqrt(x) + 1)
 
     fn = pymizu.call(
         source="import numpy as np\nnp.array([x, x * 2], dtype=float)"
@@ -629,6 +635,26 @@ def test_stream_numpy_int64_x(pool):
     assert all(isinstance(v, np.integer) for v in out)
 
 
+@pytest.mark.parametrize("n,chunks", [(50, 7), (10000, 2)])
+def test_stream_array_x(pool, n, chunks):
+    x = array.array("q", range(n))
+    want = [i * i for i in range(n)]
+    assert pool.map(square, x, stream=True, n_chunks=chunks).collect() == want
+    out = pool.map(
+        square,
+        x,
+        template=np.empty(1, dtype=np.int64),
+        stream=True,
+        n_chunks=chunks,
+    ).collect()
+    np.testing.assert_array_equal(out, want)
+    pm = pool.map_prepare(square, x, stream=True, n_chunks=chunks)
+    try:
+        assert pm.run().collect() == want
+    finally:
+        pm.close()
+
+
 def test_stream_numpy_strided_x_falls_back(pool):
     # a non-contiguous view is not raw-eligible: elements pickle per slice
     a = np.arange(20, dtype=np.float64)[::2]
@@ -642,6 +668,9 @@ def test_stream_template_copy(pool):
     assert isinstance(out, np.ndarray)
     assert out.shape == (100,)
     np.testing.assert_array_equal(out, np.arange(100) * 2.0)
+    assert out.flags.writeable
+    out += 1
+    np.testing.assert_array_equal(out, np.arange(100) * 2.0 + 1)
 
 
 def test_stream_template_view(pool):

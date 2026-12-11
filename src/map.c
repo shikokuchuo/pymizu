@@ -667,7 +667,7 @@ static PyObject *py_map_write(PyObject *Py_UNUSED(module),
 }
 
 PyDoc_STRVAR(map_gather_doc,
-"_map_gather(capsule) -> bytes\n\n\
+"_map_gather(capsule) -> bytearray\n\n\
 The output area copied out, n * m elements of the template's wire type —\n\
 the whole cross-process gather is this one memcpy.");
 
@@ -679,7 +679,7 @@ static PyObject *py_map_gather(PyObject *Py_UNUSED(module), PyObject *caps) {
     return NULL;
   }
   uint64_t nbytes = mh->h.n * mh->h.out_m * mh->h.out_elt;
-  return PyBytes_FromStringAndSize(
+  return PyByteArray_FromStringAndSize(
     (const char *) mh->shm->addr + mh->h.out_off, (Py_ssize_t) nbytes);
 }
 

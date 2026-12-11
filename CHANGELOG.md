@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed incorrect `Pool.map(stream=True)` results for typed buffer inputs such
+  as `array.array`, including prepared streaming maps.
+- `Pool.map()` template results collected with `collect="copy"` were read-only
+  on most paths and are now writable on all of them.
 - Rebuilding a `Frame` with string data or factor levels beyond the supported
   int32 layout now raises an informative size error instead of narrowing an
   offset.

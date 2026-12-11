@@ -882,6 +882,9 @@ def test_map_template_scalar(pool):
     assert out.shape == (100,)
     assert out.dtype == np.float64
     np.testing.assert_array_equal(out, np.arange(100) * 2.0)
+    assert out.flags.writeable
+    out += 1
+    np.testing.assert_array_equal(out, np.arange(100) * 2.0 + 1)
 
 
 def test_map_template_m2(pool):
@@ -942,6 +945,12 @@ def test_map_template_seeded(pool):
 def test_map_template_empty(pool):
     out = pool.map(scalar_double, [], template=np.empty(1)).collect()
     assert out.shape == (0,)
+    assert out.flags.writeable
+    out += 1
+    view = pool.map(
+        scalar_double, [], template=np.empty(1), collect="view"
+    ).collect()
+    assert not view.flags.writeable
 
 
 def test_map_template_int32(pool):
@@ -1078,6 +1087,9 @@ def test_map_prepared_template(pool):
         for _ in range(3):
             out = pm.run().collect()
             np.testing.assert_array_equal(out, np.arange(100) * 2.0)
+            assert out.flags.writeable
+            out += 1
+            np.testing.assert_array_equal(out, np.arange(100) * 2.0 + 1)
     finally:
         pm.close()
 
@@ -1089,6 +1101,10 @@ def test_map_prepared_empty_template(pool):
         out = pm.run().collect()
         assert out.shape == (0, 2)
         assert out.dtype == np.float64
+        assert out.flags.writeable
+        out += 1
+        view = pm.run(collect="view").collect()
+        assert not view.flags.writeable
     finally:
         pm.close()
 
@@ -1476,6 +1492,9 @@ def test_map_spec_template_and_view(pool):
     x = np.arange(1.0, 6.0)
     out = pool.map(pymizu.call("math.log"), x, template=np.empty(1)).collect()
     assert out == pytest.approx(np.log(x))
+    assert out.flags.writeable
+    out += 1
+    assert out == pytest.approx(np.log(x) + 1)
     v = pool.map(
         pymizu.call("math.log"), x, template=np.empty(1), collect="view"
     ).collect()
@@ -1965,6 +1984,7 @@ def test_map_write_scalar_forms():
     name, capsule = Q._map_stage(desc, None, 4, 1, np.empty(1), False, 1)
     try:
         Q._map_write(capsule, 0, [7])
+        assert isinstance(Q._map_gather(capsule), bytearray)
         assert Q._map_gather(capsule)[:8] == np.float64(7.0).tobytes()
         with pytest.raises(pymizu.MizuError, match="out of bounds"):
             Q._map_write(capsule, 3, [1.0, 2.0])

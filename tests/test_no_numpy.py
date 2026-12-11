@@ -72,9 +72,28 @@ def test_map_int64_without_numpy(tmp_path):
             # _TAG_MV (memoryview.cast("q"))
             assert p.map(square, x).collect() == [i * i for i in range(50)]
             # template collect: _wrap_out's memoryview path for tag 32
-            out = p.map(square, x, template=array.array("q", [0])).collect()
+            template = array.array("q", [0])
+            out = p.map(square, x, template=template).collect()
             assert type(out) is memoryview and out.format == "q"
             assert list(out) == [i * i for i in range(50)]
+            assert not out.readonly
+            out[0] = -1
+            assert out[0] == -1
+
+            assert p.map(square, x, stream=True, n_chunks=7).collect() == [
+                i * i for i in range(50)
+            ]
+            out = p.map(
+                square,
+                x,
+                template=template,
+                stream=True,
+                n_chunks=7,
+            ).collect()
+            assert list(out) == [i * i for i in range(50)]
+            assert not out.readonly
+            out[0] = -1
+            assert out[0] == -1
 
             fn = pymizu.call(
                 source="import array\\narray.array('q', [x, x * 2])"
@@ -89,8 +108,14 @@ def test_map_int64_without_numpy(tmp_path):
                 out = p.map(fn, x, template=template, **kwargs).collect()
                 assert type(out) is memoryview and out.shape == (50, 2)
                 assert out.tolist() == want
-            out = p.map(fn, [], template=template).collect()
-            assert type(out) is memoryview and out.tolist() == []
+                assert out.readonly is (kwargs.get("collect") == "view")
+                if not out.readonly:
+                    out[0, 0] = -1
+                    assert out[0, 0] == -1
+            for kwargs, readonly in (({}, False), ({"collect": "view"}, True)):
+                out = p.map(fn, [], template=template, **kwargs).collect()
+                assert type(out) is memoryview and out.tolist() == []
+                assert out.readonly is readonly
         finally:
             p.stop()
         """,
@@ -120,6 +145,9 @@ def test_stream_spec_template_without_numpy(tmp_path):
             ).collect()
             assert type(out) is memoryview and out.format == "d"
             assert list(out) == list(x)
+            assert not out.readonly
+            out[0] = -1.0
+            assert out[0] == -1.0
         finally:
             p.stop()
         """,

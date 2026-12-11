@@ -151,6 +151,7 @@ result
 ```
 
 With a template, `collect="copy"` (the default) returns the output as one numpy array of shape `(n, m)` — `(n,)` when `m == 1` — or a memoryview when numpy is not installed.
+The copy result is independent and writable.
 `collect="view"` returns the shared output area itself as a read-only zero-copy view, released when the view is garbage-collected.
 The view exports `__arrow_c_array__`, so an Arrow consumer such as pyarrow or polars wraps it without numpy.
 With numpy, reach the view through the result's `.base` (`arr.base` when `m == 1`, one link deeper when `m > 1`); without numpy, it is `mv.obj` on the memoryview.
