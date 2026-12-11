@@ -1366,29 +1366,32 @@ static PyObject *pk_numeric(const fcol *c) {
   return pair;
 }
 
-static int pk_str_span(const fcol *c, int64_t i, const uint8_t **src,
-                       size_t *len) {
-  int64_t lo, hi;
+typedef struct {
+  const fcol *c;
   const uint8_t *base;
+  const void *offsets;
+} pk_str_source;
+
+static int pk_str_span(const pk_str_source *s, int64_t i, const uint8_t **src,
+                       size_t *len) {
+  const fcol *c = s->c;
+  int64_t lo, hi;
   if (c->kind == FCOL_STR64) {
-    const mizu_mizs_geom g = mizu_mizs_geometry(c->n);
-    const uint8_t *block = c->values;
-    const int64_t *offs = (const int64_t *) (block + g.offsets);
+    const int64_t *offs = s->offsets;
     lo = offs[i];
     hi = offs[i + 1];
-    base = block + g.data;
   } else {
     PYMIZU_ASSERT(c->kind == FCOL_STR);
-    const int32_t *offs = (const int32_t *) c->values;
+    const int32_t *offs = s->offsets;
     lo = offs[i];
     hi = offs[i + 1];
-    base = c->bytes;
   }
   if (lo < 0 || hi < lo || hi > c->bytes_len) {
     PyErr_SetString(MizuError,
                     "pymizu: invalid string data in shared region");
     return -1;
   }
+  const uint8_t *base = s->base;
   if (base == NULL) {
     PYMIZU_ASSERT(lo == 0 && hi == 0);
     base = (const uint8_t *) "";
@@ -1405,13 +1408,22 @@ static PyObject *pk_string(const fcol *c) {
                     "pymizu: a Frame column is too large to pickle");
     return NULL;
   }
+  pk_str_source source = {.c = c};
+  if (n != 0 && c->kind == FCOL_STR64) {
+    const mizu_mizs_geom g = mizu_mizs_geometry(n);
+    source.base = c->values + g.data;
+    source.offsets = c->values + g.offsets;
+  } else {
+    source.base = c->bytes;
+    source.offsets = c->values;
+  }
   const int64_t nulls = c->valid != NULL ? bitmap_nulls(c->valid, n) : 0;
   size_t total = 0;
   for (int64_t i = 0; i < n; i++) {
     if (c->valid != NULL && !bitmap_at(c->valid, i)) continue;
     const uint8_t *src;
     size_t len;
-    if (pk_str_span(c, i, &src, &len) != 0) return NULL;
+    if (pk_str_span(&source, i, &src, &len) != 0) return NULL;
     if (frame_i32_add(&total, len, "string data") != 0) return NULL;
   }
   uint8_t *offs, *data;
@@ -1427,11 +1439,13 @@ static PyObject *pk_string(const fcol *c) {
     if (c->valid == NULL || bitmap_at(c->valid, i)) {
       const uint8_t *src;
       size_t len;
-      if (pk_str_span(c, i, &src, &len) != 0) goto fail;
-      PyObject *s = PyUnicode_DecodeUTF8((const char *) src,
-                                         (Py_ssize_t) len, NULL);
-      if (s == NULL) goto fail;
-      Py_DECREF(s);
+      if (pk_str_span(&source, i, &src, &len) != 0) goto fail;
+      if (!mizu_ix_utf8_valid(src, len)) {
+        PyObject *s = PyUnicode_DecodeUTF8((const char *) src,
+                                           (Py_ssize_t) len, NULL);
+        if (s == NULL) goto fail;
+        Py_DECREF(s);
+      }
       if (len != 0) memcpy(data + total, src, len);
       total += len;
     }
@@ -1463,21 +1477,24 @@ fail:
 }
 
 static PyObject *pk_factor(const fcol *c) {
-  PyObject *out = pk_fixed(c);
+  PYMIZU_ASSERT(c->valid == NULL ||
+                bitmap_nulls(c->valid, c->n) == c->vnulls);
+  uint8_t *dst;
+  PyObject *out = pk_alloc(c->n, 4, &dst);
   if (out == NULL) return NULL;
-  uint8_t *dst = (uint8_t *) PyBytes_AS_STRING(out);
   for (int64_t i = 0; i < c->n; i++) {
-    if (c->valid != NULL && !bitmap_at(c->valid, i)) continue;
-    const int32_t code = mizu_py_i32_at(c->values, (uint64_t) i);
-    int32_t normalized;
-    if (code == MIZU_NA_INT32) {
-      normalized = MIZU_NA_INT32;
-    } else if (c->codes1) {
-      if (code < 1 || (int64_t) code > c->nlev) goto corrupt;
-      normalized = code - 1;
-    } else {
-      if (code < 0 || (int64_t) code >= c->nlev) goto corrupt;
-      normalized = code;
+    int32_t normalized = MIZU_NA_INT32;
+    if (c->valid == NULL || bitmap_at(c->valid, i)) {
+      const int32_t code = mizu_py_i32_at(c->values, (uint64_t) i);
+      if (code != MIZU_NA_INT32) {
+        if (c->codes1) {
+          if (code < 1 || (int64_t) code > c->nlev) goto corrupt;
+          normalized = code - 1;
+        } else {
+          if (code < 0 || (int64_t) code >= c->nlev) goto corrupt;
+          normalized = code;
+        }
+      }
     }
     memcpy(dst + 4 * i, &normalized, 4);
   }
@@ -1538,13 +1555,11 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
       }
       size_t level_bytes = 0;
       for (int64_t j = 0; j < c->nlev; j++) {
+        const Py_ssize_t len = c->lev_off[j + 1] - c->lev_off[j];
         PyObject *s = PyUnicode_DecodeUTF8(
-          (const char *) c->bytes + c->lev_off[j],
-          c->lev_off[j + 1] - c->lev_off[j], NULL);
-        Py_ssize_t len;
-        if (s != NULL && (PyUnicode_AsUTF8AndSize(s, &len) == NULL ||
-                          frame_i32_add(&level_bytes, (size_t) len,
-                                        "factor-level data") != 0)) {
+          (const char *) c->bytes + c->lev_off[j], len, NULL);
+        if (s != NULL && frame_i32_add(&level_bytes, (size_t) len,
+                                       "factor-level data") != 0) {
           Py_DECREF(s);
           s = NULL;
         }
@@ -1682,24 +1697,15 @@ static int rb_string(fcol *c, PyObject *payload, int64_t nrow) {
   for (int64_t i = 1; i <= n; i++) {
     const int32_t cur = mizu_py_i32_at(offs, (uint64_t) i);
     if (cur < prev || (int64_t) cur > data_len) return RB_MALFORMED;
+    if (i < n && cur > 0 && cur < data_len && (src[cur] & 0xc0) == 0x80)
+      return RB_MALFORMED;
+    if (bm != NULL && !bitmap_at(bm, i - 1) && cur != prev)
+      return RB_MALFORMED;
     prev = cur;
   }
   if ((int64_t) prev != data_len ||
       !mizu_ix_utf8_valid(src, (size_t) data_len))
     return RB_MALFORMED;
-  for (int64_t i = 1; i < n; i++) {
-    const int32_t off = mizu_py_i32_at(offs, (uint64_t) i);
-    if (off > 0 && off < data_len && (src[off] & 0xc0) == 0x80)
-      return RB_MALFORMED;
-  }
-  if (bm != NULL) {
-    for (int64_t i = 0; i < n; i++) {
-      if (!bitmap_at(bm, i) &&
-          mizu_py_i32_at(offs, (uint64_t) i) !=
-            mizu_py_i32_at(offs, (uint64_t) i + 1))
-        return RB_MALFORMED;
-    }
-  }
   c->values = mizu_py_ix_alloc((uint64_t) n + 1, 4);
   if (c->values == NULL) return RB_NOMEM;
   memcpy(c->values, offs, (size_t) off_len);
