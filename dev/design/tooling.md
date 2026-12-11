@@ -60,10 +60,12 @@ python3 ../libmizu/tools/bench.py lint
   of a fixed operation count with its own setup and teardown; a group is the
   rows that share a process, run in registry order (the `map` rows share one
   pool). Ids, units and directions mirror mizu's registry where the scenario
-  does. The `frame` and `framemap` groups are probation-only. They are
-  separate groups because the `framemap` rows are `na` against a release
-  that cannot map a `Frame`, which would otherwise take `frame.byname.wide`
-  out of an `ab` against that release.
+  does. The `frame`, `framemap`, `framepickle` and `framesend` groups are
+  probation-only. `frame` and `framemap` are separate groups because the
+  `framemap` rows are `na` against a release that cannot map a `Frame`,
+  which would otherwise take `frame.byname.wide` out of an `ab` against that
+  release. The report also prints the serialized size of each `framepickle`
+  frame, a count that needs no timing comparison.
 - Each row takes one discarded warm-up sample and five measured ones on
   `time.perf_counter_ns()`. The count is never sized at run time: a faster arm
   given a longer batch would be measured on a different workload. Choose a

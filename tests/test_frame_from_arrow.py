@@ -1081,7 +1081,7 @@ def test_frame_rebuild_bool_column_pickles():
     # own pickle form reads the sentinel back out (the reduce's LGL arm)
     f = _pymizu._frame_rebuild(["b"], [("b", [True, None, False])], None)
     _, state = f.__reduce__()
-    assert state[1][0] == ("b", [True, None, False])
+    assert state[1][0] == ("b", struct.pack("<3i", 1, -(2**31), 0))
     g = pickle.loads(pickle.dumps(f))
     assert g.to_dict()["b"].tolist() == [1, -(2**31), 0]
 
@@ -1094,11 +1094,10 @@ def test_frame_pickle_dict_column_with_nulls():
 
 
 def test_frame_pickle_int_row_names():
-    # int row names rebuild as a buffer; the pickle form converts them
-    # back to a plain list of ints
+    # int row names rebuild as a buffer; the pickle form packs its lanes
     f = _pymizu._frame_rebuild(["a"], [("i", [1, 2])], [10, 20])
     _, state = f.__reduce__()
-    assert state[2] == [10, 20]
+    assert state[2] == struct.pack("<2i", 10, 20)
     g = pickle.loads(pickle.dumps(f))
     assert g.row_names.tolist() == [10, 20]
 

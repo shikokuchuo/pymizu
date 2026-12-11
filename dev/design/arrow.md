@@ -67,6 +67,42 @@ root Frame for a Frame source (`dev/design/map.md`):
 `Frame._column(i)` is the per-column `to_dict()` form (`fcol_to_obj` on one
 column), the map's element accessor.
 
+## Pickle form
+
+`Frame.__reduce__` returns `_frame_rebuild` and the state
+`(names, columns, row_names)`, one `(kind, payload[, aux...])` tuple per
+column (`Frame_reduce` and `frame_rebuild` in `src/interop_frame.c`). The
+state needs no numpy on either end, and each column picks its payload form
+on its own.
+
+- A numeric column (`g`, `i`, `l`, `C`, `Z`, `b`, `D`, `t`, `T`) is one
+  `bytes` of its lanes in the in-memory little-endian layout. A null is the
+  kind's sentinel: `MIZU_NA_REAL_R_BITS` (both parts of a complex),
+  `MIZU_NA_INT32` or `MIZU_NA_INT64`. A valid lane is verbatim, NaN payloads
+  included. A logical holds only 0, 1 or the sentinel. Raw uint8 has no null
+  form: a raw column with bitmap nulls does not pickle.
+- A uint64 column (`L`) has no sentinel. It is the same `bytes`, or the pair
+  `(values, validity)` when it has nulls: the bitmap is `(n + 7) / 8` bytes
+  with clear padding bits, and the value lanes at nulls are zero.
+- Integer row names are `bytes` of `nrow * 4`. String row names are a list
+  and automatic ones `None`.
+- A string (`s`) or factor (`d`) payload is a list, one `str` or 0-based
+  code per element and `None` at a null.
+- On emit a column's bitmap, where it has one, decides its nulls: an adopted
+  column's values at null slots and its bitmap's padding are unspecified.
+  The fills, the logical normalization and the padding clear are made in the
+  copy, never in the Frame.
+- The rebuild checks each packed column tuple's arity. `rb_packed` validates
+  a payload in full (component types, whole lanes, the row count the first
+  column set, logical values, the bitmap's length and padding) before it
+  allocates, then copies into the column's own storage:
+  the Frame keeps no payload object. A malformed state raises the
+  `ValueError` "malformed frame rebuild state". An all-valid uint64 bitmap is
+  dropped and the column marked `known_free`.
+- A list payload of any kind, the only form earlier versions wrote, still
+  rebuilds. An earlier version rejects a state that holds a packed payload
+  as malformed.
+
 ## Provenance registry
 
 The provenance registry (`src/shmframe.c`): an outgoing frame whose

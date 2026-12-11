@@ -722,14 +722,11 @@ size_t mizu_py_blob_frame(uint8_t *dst, size_t cap, char **names, int ncols,
   }
   if (rn_kind == ROW_NAMES_I32) {
     Py_buffer v;
-    if (PyObject_GetBuffer(row_names, &v, PyBUF_ND | PyBUF_FORMAT) < 0)
-      return 0;
-    int ok = v.strides == NULL && v.ndim == 1 &&
-      v.len == (Py_ssize_t) rows * 4 &&
-      mizu_py_wire_type_of(&v) == MIZU_TYPE_INT;
-    if (ok) ixe_intv_i32(&w, (const int32_t *) v.buf, (Py_ssize_t) rows);
+    const int rc = mizu_py_row_names_i32(row_names, rows, 0, &v);
+    if (rc < 0) return 0;
+    if (rc == 0) goto malformed;
+    ixe_intv_i32(&w, (const int32_t *) v.buf, (Py_ssize_t) rows);
     PyBuffer_Release(&v);
-    if (!ok) goto malformed;
     goto extras;
   }
 malformed:

@@ -1772,6 +1772,52 @@ mizu::mizu_recv(ch, timeout = 60)
         ch.close()
 
 
+def test_r_peer_frame_numeric_pickle_round_trip(r_mizu):
+    # region-backed logical, complex and raw columns, which no Python
+    # producer makes: their NA lanes pickle as the sentinels
+    import pickle
+    import struct
+
+    src = r"""
+n <- 40000L
+df <- data.frame(
+  b = rep(c(TRUE, NA, FALSE, TRUE), n / 4),
+  i = rep(c(1L, NA, 3L, 4L), n / 4),
+  x = rep(c(1.5, NA, NaN, 4), n / 4),
+  z = rep(c(1+2i, NA, 0-1.5i, 2i), n / 4)
+)
+df$r <- as.raw(rep(c(0, 1, 254, 255), n / 4))
+mizu::mizu_send(ch, df)
+mizu::mizu_recv(ch, timeout = 60)
+"""
+    na32 = struct.pack("<i", -(2**31))
+    na_real = struct.pack("<Q", 0x7FF00000000007A2)
+    nan = struct.pack("<Q", 0x7FF8000000000000)
+    want = {
+        "b": struct.pack("<i", 1) + na32 + struct.pack("<2i", 0, 1),
+        "i": struct.pack("<i", 1) + na32 + struct.pack("<2i", 3, 4),
+        "x": struct.pack("<d", 1.5) + na_real + nan + struct.pack("<d", 4),
+        "z": struct.pack("<2d", 1, 2)
+        + na_real * 2
+        + struct.pack("<4d", 0, -1.5, 0, 2),
+        "r": bytes([0, 1, 254, 255]),
+    }
+    ch = pymizu.Channel.create(src, launcher=r_mizu)
+    try:
+        f = ch.recv(30)
+        assert _pymizu._frame_debug(f)["region"] is not None
+        g = pickle.loads(pickle.dumps(f, protocol=4))
+        ch.send(b"")
+    finally:
+        ch.close()
+    assert _pymizu._frame_debug(g)["region"] is None
+    names, columns, rn = g.__reduce__()[1]
+    assert names == list(want) and rn is None
+    assert [kind for kind, _ in columns] == ["b", "i", "g", "Z", "C"]
+    for name, (_, lanes) in zip(names, columns, strict=True):
+        assert lanes == want[name] * 10000, name
+
+
 def test_r_peer_frame_remote_columns(r_mizu):
     # R's frame writer emits a view column as a remote leaf (tag 33):
     # the read borrows a view over the referenced region — REFHELD, one

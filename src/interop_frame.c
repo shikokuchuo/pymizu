@@ -1214,9 +1214,192 @@ int frame_stage_fill(MizuFrame *f, ArrowSchema *schema_out,
 
 // The Frame's pickle form -------------------------------------------------------------
 
-/* The plain-Python state for __reduce__: (names, columns, row_names) with
-   per-column (kind, payload[, aux]) tuples. Payloads are plain lists, so
-   the state is numpy-free. */
+/* Lanes 64k onward of an n-lane bitmap, a set bit per null lane. */
+static inline uint64_t bitmap_null_word(const uint8_t *bm, int64_t n,
+                                        int64_t k) {
+  const int64_t lanes = n - 64 * k, bytes = (lanes + 7) / 8;
+  PYMIZU_ASSERT(k >= 0 && lanes > 0);
+  uint64_t w = 0;
+  memcpy(&w, bm + 8 * k, bytes >= 8 ? 8 : (size_t) bytes);
+  w = ~w;
+  return lanes >= 64 ? w : w & ((UINT64_C(1) << lanes) - 1);
+}
+
+static int64_t bitmap_nulls(const uint8_t *bm, int64_t n) {
+  int64_t nulls = 0;
+  for (int64_t k = 0; 64 * k < n; k++)
+    nulls += __builtin_popcountll(bitmap_null_word(bm, n, k));
+  return nulls;
+}
+
+/* Runs body with lane i at each null lane of an n-lane bitmap. */
+#define BITMAP_EACH_NULL(bm, n, i, body)                                  \
+  for (int64_t k_ = 0; 64 * k_ < (n); k_++)                               \
+    for (uint64_t w_ = bitmap_null_word((bm), (n), k_); w_ != 0;          \
+         w_ &= w_ - 1) {                                                  \
+      const int64_t i = 64 * k_ + __builtin_ctzll(w_);                    \
+      body;                                                               \
+    }
+
+static PyObject *pk_alloc(int64_t n, size_t elt, uint8_t **dst) {
+  if (n < 0 || (uint64_t) n > (uint64_t) PY_SSIZE_T_MAX / elt) {
+    PyErr_SetString(PyExc_OverflowError,
+                    "pymizu: a Frame column is too large to pickle");
+    return NULL;
+  }
+  PyObject *out = PyBytes_FromStringAndSize(NULL,
+                                            (Py_ssize_t) ((size_t) n * elt));
+  if (out != NULL) *dst = (uint8_t *) PyBytes_AS_STRING(out);
+  return out;
+}
+
+/* -1 when the bitmap is not (n + 7) / 8 bytes with clear padding, else its
+   null count. */
+static int64_t validity_nulls(const uint8_t *bm, Py_ssize_t len, int64_t n) {
+  if ((int64_t) len != n / 8 + ((n & 7) != 0)) return -1;
+  if ((n & 7) != 0 && (bm[len - 1] >> (n & 7)) != 0) return -1;
+  return bitmap_nulls(bm, n);
+}
+
+static PyObject *pk_validity(const fcol *c) {
+  PYMIZU_ASSERT(c->valid != NULL && c->vnulls > 0);
+  const int64_t n = c->n, nb = (n + 7) / 8;
+  uint8_t *dst;
+  PyObject *bm = pk_alloc(nb, 1, &dst);
+  if (bm == NULL) return NULL;
+  memcpy(dst, c->valid, (size_t) nb);
+  /* an adopted bitmap's padding is unspecified */
+  if ((n & 7) != 0) dst[nb - 1] &= (uint8_t) ((1u << (n & 7)) - 1);
+  PYMIZU_ASSERT(validity_nulls(dst, (Py_ssize_t) nb, n) == c->vnulls);
+  return bm;
+}
+
+static void pk_null_fill(fcol_kind kind, uint8_t fill[16]) {
+  const uint64_t na_real = MIZU_NA_REAL_R_BITS;
+  const int32_t na32 = MIZU_NA_INT32;
+  const int64_t na64 = MIZU_NA_INT64;
+  switch (kind) {
+  case FCOL_F64:
+    memcpy(fill, &na_real, 8);
+    return;
+  case FCOL_C128:
+    memcpy(fill, &na_real, 8);
+    memcpy(fill + 8, &na_real, 8);
+    return;
+  case FCOL_I32: case FCOL_LGL: case FCOL_DATE: case FCOL_DICT:
+    memcpy(fill, &na32, 4);
+    return;
+  case FCOL_I64: case FCOL_TS: case FCOL_TD:
+    memcpy(fill, &na64, 8);
+    return;
+  case FCOL_U64:   /* no sentinel: nulls are bitmap-only */
+    memset(fill, 0, 8);
+    return;
+  case FCOL_U8: case FCOL_STR: case FCOL_STR64:
+    break;
+  }
+  PYMIZU_ASSERT(!"column kind has no fixed-width null fill");
+}
+
+static PyObject *pk_fixed(const fcol *c) {
+  const size_t elt = (size_t) fcol_fixed_size(c->kind);
+  PYMIZU_ASSERT(elt != 0);
+  const int64_t n = c->n;
+  PYMIZU_ASSERT(c->valid == NULL ||
+                bitmap_nulls(c->valid, n) == c->vnulls);
+  if (c->kind == FCOL_U8 && c->valid != NULL &&
+      bitmap_nulls(c->valid, n) != 0) {
+    PyErr_SetString(MizuError, "pymizu: a raw (uint8) Frame column with "
+                    "nulls has no pickle form");
+    return NULL;
+  }
+  uint8_t *dst;
+  PyObject *out = pk_alloc(n, elt, &dst);
+  if (out == NULL) return NULL;
+  if (n != 0) memcpy(dst, c->values, (size_t) n * elt);
+  if (c->valid != NULL && c->vnulls != 0) {
+    /* an adopted column's values at null slots are unspecified */
+    uint8_t fill[16];
+    pk_null_fill(c->kind, fill);
+    BITMAP_EACH_NULL(c->valid, n, i, memcpy(dst + (size_t) i * elt, fill,
+                                            elt));
+  }
+  if (c->kind == FCOL_LGL) {
+    const int32_t one = 1;
+    for (int64_t i = 0; i < n; i++) {
+      const int32_t v = mizu_py_i32_at(dst, (uint64_t) i);
+      if (v != 0 && v != 1 && v != MIZU_NA_INT32) memcpy(dst + 4 * i, &one, 4);
+    }
+  }
+  return out;
+}
+
+static PyObject *pk_numeric(const fcol *c) {
+  PyObject *vals = pk_fixed(c);
+  if (vals == NULL || c->kind != FCOL_U64 || c->vnulls == 0) return vals;
+  PyObject *validity = pk_validity(c);
+  if (validity == NULL) {
+    Py_DECREF(vals);
+    return NULL;
+  }
+  PyObject *pair = PyTuple_Pack(2, vals, validity);
+  Py_DECREF(vals);
+  Py_DECREF(validity);
+  return pair;
+}
+
+static PyObject *pk_list(const fcol *c) {
+  PyObject *payload = PyList_New((Py_ssize_t) c->n);
+  if (payload == NULL) return NULL;
+  for (int64_t j = 0; j < c->n; j++) {
+    PyObject *v = NULL;
+    /* the bitmap is authoritative wherever one exists; the factor
+       sentinel check is the owned invariant */
+    if (c->valid != NULL && !bitmap_at(c->valid, j)) {
+      Py_INCREF(Py_None);
+      v = Py_None;
+    } else if (c->kind == FCOL_STR) {
+      const int32_t *offs = (const int32_t *) c->values;
+      v = PyUnicode_DecodeUTF8((const char *) c->bytes + offs[j],
+                               offs[j + 1] - offs[j], NULL);
+    } else if (c->kind == FCOL_STR64) {
+      PYMIZU_ASSERT(c->valid != NULL);
+      mizu_mizs_geom g = mizu_mizs_geometry(c->n);
+      const uint8_t *block = c->values;
+      const int64_t *offs = (const int64_t *) (block + g.offsets);
+      int64_t lo = offs[j], hi = offs[j + 1];
+      if (lo < 0 || hi < lo || hi > c->bytes_len) {
+        PyErr_SetString(MizuError, "pymizu: invalid string data in "
+                        "shared region");
+      } else {
+        v = PyUnicode_DecodeUTF8((const char *) block + g.data + lo,
+                                 (Py_ssize_t) (hi - lo), NULL);
+      }
+    } else {
+      PYMIZU_ASSERT(c->kind == FCOL_DICT);
+      const int32_t *codes = (const int32_t *) c->values;
+      if (codes[j] == MIZU_NA_INT32) {
+        Py_INCREF(Py_None);
+        v = Py_None;
+      } else {
+        int32_t k = c->codes1 ? codes[j] - 1 : codes[j];
+        if (k < 0 || k >= c->nlev) {
+          PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
+                          "(a factor code outside the levels)");
+        } else {
+          v = PyLong_FromLong(k);
+        }
+      }
+    }
+    if (v == NULL) {
+      Py_DECREF(payload);
+      return NULL;
+    }
+    PyList_SET_ITEM(payload, (Py_ssize_t) j, v);
+  }
+  return payload;
+}
+
 static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
   frame_cols *fc = self->fc;
   PyObject *names = PyList_New(fc->ncols);
@@ -1235,8 +1418,9 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
   }
   for (int i = 0; i < fc->ncols; i++) {
     fcol *c = &fc->cols[i];
-    PyObject *payload = PyList_New((Py_ssize_t) c->n);
     PyObject *tuple = NULL;
+    const int listed = c->kind == FCOL_STR || c->kind == FCOL_STR64 ||
+      c->kind == FCOL_DICT;
     const char *kind = c->kind == FCOL_F64 ? "g" :
       c->kind == FCOL_I32 ? "i" :
       c->kind == FCOL_U64 ? "L" :
@@ -1248,105 +1432,8 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
       c->kind == FCOL_DICT ? "d" :
       c->kind == FCOL_DATE ? "D" :
       c->kind == FCOL_TD ? "T" : "t";
+    PyObject *payload = listed ? pk_list(c) : pk_numeric(c);
     if (payload == NULL) goto fail;
-    for (int64_t j = 0; j < c->n; j++) {
-      PyObject *v = NULL;
-      /* the bitmap is authoritative wherever one exists (an adopted
-         column's values at null slots are unspecified); the switch's
-         sentinel checks are the owned invariant */
-      if (c->valid != NULL && !bitmap_at(c->valid, j)) {
-        Py_INCREF(Py_None);
-        v = Py_None;
-      } else switch (c->kind) {
-      case FCOL_F64: {
-        double x;
-        memcpy(&x, c->values + 8 * j, 8);
-        v = PyFloat_FromDouble(x);
-        break;
-      }
-      case FCOL_I32: case FCOL_LGL: case FCOL_DATE: {
-        int32_t x;
-        memcpy(&x, c->values + 4 * j, 4);
-        if (c->kind == FCOL_LGL) {
-          v = x == MIZU_NA_INT32 ? (Py_INCREF(Py_None), Py_None) :
-            PyBool_FromLong(x != 0);
-        } else {
-          v = x == MIZU_NA_INT32 ? (Py_INCREF(Py_None), Py_None) :
-            PyLong_FromLong(x);
-        }
-        break;
-      }
-      case FCOL_I64: case FCOL_TS: case FCOL_TD: {
-        int64_t x;
-        memcpy(&x, c->values + 8 * j, 8);
-        v = x == MIZU_NA_INT64 ? (Py_INCREF(Py_None), Py_None) :
-          PyLong_FromLongLong(x);
-        break;
-      }
-      case FCOL_U64: {
-        /* no sentinel: nulls are the bitmap checked above */
-        uint64_t x;
-        memcpy(&x, c->values + 8 * j, 8);
-        v = PyLong_FromUnsignedLongLong(x);
-        break;
-      }
-      case FCOL_U8:
-        v = PyLong_FromLong(c->values[j]);
-        break;
-      case FCOL_C128: {
-        double re, im;
-        memcpy(&re, c->values + 16 * j, 8);
-        memcpy(&im, c->values + 16 * j + 8, 8);
-        v = PyComplex_FromDoubles(re, im);
-        break;
-      }
-      case FCOL_STR: {
-        const int32_t *offs = (const int32_t *) c->values;
-        v = PyUnicode_DecodeUTF8((const char *) c->bytes + offs[j],
-                                 offs[j + 1] - offs[j], NULL);
-        break;
-      }
-      case FCOL_STR64: {
-        PYMIZU_ASSERT(c->valid != NULL);
-        mizu_mizs_geom g = mizu_mizs_geometry(c->n);
-        const uint8_t *block = c->values;
-        /* the in-block validity section IS c->valid for a region string
-           column (tree_column_fill sets it unconditionally): a null rode
-           the pre-switch bitmap check */
-        const int64_t *offs = (const int64_t *) (block + g.offsets);
-        int64_t lo = offs[j], hi = offs[j + 1];
-        if (lo < 0 || hi < lo || hi > c->bytes_len) {
-          PyErr_SetString(MizuError, "pymizu: invalid string data in "
-                          "shared region");
-        } else {
-          v = PyUnicode_DecodeUTF8((const char *) block + g.data + lo,
-                                   (Py_ssize_t) (hi - lo), NULL);
-        }
-        break;
-      }
-      case FCOL_DICT: {
-        const int32_t *codes = (const int32_t *) c->values;
-        if (codes[j] == MIZU_NA_INT32) {
-          Py_INCREF(Py_None);
-          v = Py_None;
-        } else {
-          int32_t k = c->codes1 ? codes[j] - 1 : codes[j];
-          if (k < 0 || k >= c->nlev) {
-            PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
-                            "(a factor code outside the levels)");
-          } else {
-            v = PyLong_FromLong(k);
-          }
-        }
-        break;
-      }
-      }
-      if (v == NULL) {
-        Py_DECREF(payload);
-        goto fail;
-      }
-      PyList_SET_ITEM(payload, (Py_ssize_t) j, v);
-    }
     /* PyTuple_Pack borrows its arguments: every fresh reference built for
        a pack must leave with the tuple */
     PyObject *kobj = PyUnicode_FromString(kind);
@@ -1407,22 +1494,16 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
     rn = row_names;
     Py_INCREF(rn);
   } else {
-    /* the numpy int32 / memoryview form -> a list of ints */
     Py_buffer v;
-    if (PyObject_GetBuffer(row_names, &v, PyBUF_ND | PyBUF_FORMAT) == 0) {
-      Py_ssize_t n = v.len / 4;
-      rn = PyList_New(n);
-      if (rn != NULL)
-        for (Py_ssize_t j = 0; j < n; j++) {
-          PyObject *x = PyLong_FromLong(((const int32_t *) v.buf)[j]);
-          if (x == NULL) {
-            Py_CLEAR(rn);
-            break;
-          }
-          PyList_SET_ITEM(rn, j, x);
-        }
-      PyBuffer_Release(&v);
+    const int rc = mizu_py_row_names_i32(row_names, fc->nrow, 1, &v);
+    if (rc < 0) goto fail;
+    if (rc == 0) {
+      PyErr_SetString(MizuError, "pymizu: a Frame's row_names are not "
+                      "int32 or character of the row count");
+      goto fail;
     }
+    rn = PyBytes_FromStringAndSize((const char *) v.buf, v.len);
+    PyBuffer_Release(&v);
     if (rn == NULL) goto fail;
   }
   PyObject *state = PyTuple_Pack(3, names, columns, rn);
@@ -1439,6 +1520,85 @@ fail:
   Py_DECREF(names);
   Py_DECREF(columns);
   return NULL;
+}
+
+enum { RB_OK = 0, RB_MALFORMED, RB_NOMEM };
+
+/* nrow: -1 for the first column. */
+static int rb_packed(fcol *c, PyObject *payload, int64_t nrow) {
+  PYMIZU_ASSERT(nrow >= -1 && c->values == NULL && c->valid == NULL);
+  PyObject *vals = payload, *validity = NULL;
+  if (c->kind == FCOL_U64 && PyTuple_Check(payload)) {
+    if (PyTuple_GET_SIZE(payload) != 2) return RB_MALFORMED;
+    vals = PyTuple_GET_ITEM(payload, 0);
+    validity = PyTuple_GET_ITEM(payload, 1);
+    if (!PyBytes_Check(validity)) return RB_MALFORMED;
+  }
+  if (!PyBytes_Check(vals)) return RB_MALFORMED;
+  const size_t elt = (size_t) fcol_fixed_size(c->kind);
+  if (elt == 0 || c->kind == FCOL_DICT) return RB_MALFORMED;
+  const size_t len = (size_t) PyBytes_GET_SIZE(vals);
+  if (len % elt != 0) return RB_MALFORMED;
+  const int64_t n = (int64_t) (len / elt);
+  if (nrow >= 0 && n != nrow) return RB_MALFORMED;
+  const uint8_t *src = (const uint8_t *) PyBytes_AS_STRING(vals);
+  if (c->kind == FCOL_LGL) {
+    for (int64_t i = 0; i < n; i++) {
+      const int32_t v = mizu_py_i32_at(src, (uint64_t) i);
+      if (v != 0 && v != 1 && v != MIZU_NA_INT32) return RB_MALFORMED;
+    }
+  }
+  const uint8_t *bm = NULL;
+  int64_t nulls = 0;
+  if (validity != NULL) {
+    bm = (const uint8_t *) PyBytes_AS_STRING(validity);
+    nulls = validity_nulls(bm, PyBytes_GET_SIZE(validity), n);
+    if (nulls < 0) return RB_MALFORMED;
+  }
+  uint8_t *values = mizu_py_ix_alloc((uint64_t) n, elt);
+  if (values == NULL) return RB_NOMEM;
+  if (n != 0) memcpy(values, src, len);
+  uint8_t *valid = NULL;
+  if (nulls != 0) {
+    const size_t nb = (size_t) PyBytes_GET_SIZE(validity);
+    valid = malloc(nb);
+    if (valid == NULL) {
+      free(values);
+      PyErr_NoMemory();
+      return RB_NOMEM;
+    }
+    memcpy(valid, bm, nb);
+    BITMAP_EACH_NULL(bm, n, i, memset(values + 8 * i, 0, 8));
+  }
+  c->n = n;
+  c->values = values;
+  if (c->kind == FCOL_U64) {
+    fcol_set_valid(c, valid, nulls);
+    c->valid_owned = valid != NULL;
+    if (valid == NULL) c->known_free = 1;
+  }
+  return RB_OK;
+}
+
+/* (kind, payload[, tz][, unit]): a pre-unit pickle restores as µs. */
+static int rb_temporal_aux(fcol *c, PyObject *t) {
+  const Py_ssize_t tn = PyTuple_GET_SIZE(t);
+  const int ui = c->kind == FCOL_TS ? 3 : 2;
+  c->unit = FCOL_UNIT_US;
+  if (c->kind == FCOL_TS && tn >= 3) {
+    PyObject *tz = PyTuple_GET_ITEM(t, 2);
+    if (tz != NULL && PyUnicode_Check(tz)) {
+      const char *tzs = PyUnicode_AsUTF8(tz);
+      if (tzs == NULL) return -1;
+      snprintf(c->tz, sizeof(c->tz), "%s", tzs);
+    }
+  }
+  if (tn > ui) {
+    PyObject *un = PyTuple_GET_ITEM(t, ui);
+    const char *us = PyUnicode_Check(un) ? PyUnicode_AsUTF8(un) : NULL;
+    if (us == NULL || us[1] != '\0' || !fcol_set_unit(c, us[0])) return -1;
+  }
+  return 0;
 }
 
 static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
@@ -1462,12 +1622,8 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
     if (!PyTuple_Check(t) || PyTuple_GET_SIZE(t) < 2) goto malformed;
     const char *kind = PyUnicode_AsUTF8(PyTuple_GET_ITEM(t, 0));
     PyObject *payload = PyTuple_GET_ITEM(t, 1);
-    if (kind == NULL || !PyList_Check(payload)) goto malformed;
-    Py_ssize_t n = PyList_GET_SIZE(payload);
-    if (nrow < 0) nrow = n;
-    if (n != nrow) goto malformed;
+    if (kind == NULL) goto malformed;
     fcol *c = &cols[i];
-    c->n = n;
     switch (kind[0]) {
     case 'g': case 'Z': case 'C': case 'i': case 'l': case 'L': case 'b':
     case 'D': case 't': case 'T': case 's': case 'd':
@@ -1486,6 +1642,23 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
       kind[0] == 'T' ? FCOL_TD :
       kind[0] == 't' ? FCOL_TS :
       kind[0] == 's' ? FCOL_STR : FCOL_DICT;
+    if (!PyList_Check(payload)) {
+      const Py_ssize_t max_arity = c->kind == FCOL_TS ? 4 :
+        c->kind == FCOL_TD ? 3 : 2;
+      if (PyTuple_GET_SIZE(t) > max_arity) goto malformed;
+      const int rc = rb_packed(c, payload, nrow);
+      if (rc == RB_NOMEM) goto nomem;
+      if (rc != RB_OK) goto malformed;
+      if (nrow < 0) nrow = c->n;
+      if ((c->kind == FCOL_TS || c->kind == FCOL_TD) &&
+          rb_temporal_aux(c, t) != 0)
+        goto malformed;
+      continue;
+    }
+    Py_ssize_t n = PyList_GET_SIZE(payload);
+    if (nrow < 0) nrow = n;
+    if (n != nrow) goto malformed;
+    c->n = n;
     int elt = fcol_fixed_size(c->kind);
     if (c->kind == FCOL_STR) {
       int32_t *offs = malloc(((size_t) n + 1) * 4);
@@ -1705,26 +1878,9 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
         goto malformed;
       }
     }
-    if (c->kind == FCOL_TS || c->kind == FCOL_TD) {
-      /* (kind, payload[, tz][, unit]): a pre-unit pickle restores as µs */
-      const Py_ssize_t tn = PyTuple_GET_SIZE(t);
-      const int ui = c->kind == FCOL_TS ? 3 : 2;
-      c->unit = FCOL_UNIT_US;
-      if (c->kind == FCOL_TS && tn >= 3) {
-        PyObject *tz = PyTuple_GET_ITEM(t, 2);
-        if (tz != NULL && PyUnicode_Check(tz)) {
-          const char *tzs = PyUnicode_AsUTF8(tz);
-          if (tzs == NULL) goto malformed;
-          snprintf(c->tz, sizeof(c->tz), "%s", tzs);
-        }
-      }
-      if (tn > ui) {
-        PyObject *un = PyTuple_GET_ITEM(t, ui);
-        const char *us = PyUnicode_Check(un) ? PyUnicode_AsUTF8(un) : NULL;
-        if (us == NULL || us[1] != '\0' || !fcol_set_unit(c, us[0]))
-          goto malformed;
-      }
-    }
+    if ((c->kind == FCOL_TS || c->kind == FCOL_TD) &&
+        rb_temporal_aux(c, t) != 0)
+      goto malformed;
     goto next_col;
   nomem_malformed:
     goto malformed;
@@ -1771,6 +1927,13 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
         goto fc_malformed;
     rownames = rn;
     Py_INCREF(rownames);
+  } else if (PyBytes_Check(rn)) {
+    const Py_ssize_t len = PyBytes_GET_SIZE(rn);
+    if (len % 4 != 0 || len / 4 != nrow) goto fc_malformed;
+    rownames = ixr_vec_raw(IXR_DT_I32,
+                           (const uint8_t *) PyBytes_AS_STRING(rn),
+                           (uint64_t) nrow, 4);
+    if (rownames == NULL) goto fc_fail;
   } else if (PyList_Check(rn) && PyList_GET_SIZE(rn) == nrow) {
     int32_t *buf = malloc((size_t) (nrow != 0 ? nrow : 1) * 4);
     if (buf == NULL) goto fc_nomem;
