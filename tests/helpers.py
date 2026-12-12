@@ -217,6 +217,25 @@ def registry_value():
     return "reference"
 
 
+def _pep562_value():
+    return "pep562"
+
+
+_pep562_value.__qualname__ = "pep562_value"
+
+
+class TaskNamespace:
+    @staticmethod
+    def nested_value():
+        return "nested"
+
+
+def __getattr__(name):
+    if name == "pep562_value":
+        return _pep562_value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def batch_result(values):
     from pymizu import _pymizu
 

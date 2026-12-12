@@ -152,6 +152,16 @@ def test_fn_resolve_first_import():
         assert p.submit(helpers_late.forty_two).collect(timeout=10) == 42
 
 
+def test_fn_module_dict_miss_uses_pep562(pool):
+    assert "pep562_value" not in helpers.__dict__
+    assert pool.submit(helpers.pep562_value).collect(timeout=10) == "pep562"
+
+
+def test_fn_nested_qualname_uses_attribute_walk(pool):
+    task = pool.submit(helpers.TaskNamespace.nested_value)
+    assert task.collect(timeout=10) == "nested"
+
+
 def test_fn_cloudpickle_by_value_registration(pool):
     cloudpickle = pytest.importorskip("cloudpickle")
     fn = helpers.registry_value

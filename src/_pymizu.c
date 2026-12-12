@@ -123,6 +123,7 @@ PyObject *mizu_py_str_arrow_c_stream;
    Unicode one, the kwnames contract's interned-name fast case). */
 static PyObject *mizu_py_str_module;      /* __module__ */
 static PyObject *mizu_py_str_qualname;    /* __qualname__ */
+static PyObject *mizu_py_str_cloudpickle;
 static PyObject *mizu_py_str_base;
 PyObject *mizu_py_str_dtype;
 PyObject *mizu_py_str_fortran;            /* F */
@@ -1398,7 +1399,7 @@ static PyObject *fn_resolve(PyObject *mod, PyObject *qual);
    loaded. Parent-module registrations cover their descendants. */
 static int fn_by_value_registered(PyObject *mod) {
   PyObject *mods = PyImport_GetModuleDict();
-  PyObject *cp = PyDict_GetItemString(mods, "cloudpickle");
+  PyObject *cp = PyDict_GetItemWithError(mods, mizu_py_str_cloudpickle);
   if (cp == NULL || cp == Py_None) {
     PyErr_Clear();
     return 0;
@@ -5116,6 +5117,26 @@ static PyObject *fn_qual_walk(PyObject *obj, PyObject *qual) {
     Py_DECREF(obj);
     return NULL;
   }
+  if (qn > 0 && PyModule_CheckExact(obj) && PyUnicode_CheckExact(qual)) {
+    Py_ssize_t dot = PyUnicode_FindChar(qual, '.', 0, qn, 1);
+    if (dot == -2) {
+      Py_DECREF(obj);
+      return NULL;
+    }
+    if (dot < 0) {
+      PyObject *dict = PyModule_GetDict(obj);   /* borrowed */
+      PyObject *next = PyDict_GetItemWithError(dict, qual);
+      if (next != NULL) {
+        Py_INCREF(next);
+        Py_DECREF(obj);
+        return next;
+      }
+      if (PyErr_Occurred()) {
+        Py_DECREF(obj);
+        return NULL;
+      }
+    }
+  }
   while (qi < qn) {
     Py_ssize_t dot = qi;
     while (dot < qn && PyUnicode_ReadChar(qual, dot) != '.') dot++;
@@ -5136,7 +5157,14 @@ static PyObject *fn_qual_walk(PyObject *obj, PyObject *qual) {
 }
 
 static PyObject *fn_resolve(PyObject *mod, PyObject *qual) {
-  PyObject *obj = PyImport_GetModule(mod);  /* new ref; NULL, no error, on miss */
+  PyObject *obj;
+  if (PyUnicode_CheckExact(mod)) {
+    PyObject *mods = PyImport_GetModuleDict();
+    obj = PyDict_GetItemWithError(mods, mod);   /* borrowed */
+    Py_XINCREF(obj);
+  } else {
+    obj = PyImport_GetModule(mod);   /* new ref; NULL, no error, on miss */
+  }
   if (obj == Py_None) {                     /* None sentinel: a miss — the */
     Py_DECREF(obj);                         /* machinery raises its proper */
     obj = NULL;                             /* "import halted" ImportError */
@@ -11648,6 +11676,7 @@ PyInit__pymizu(void)
     PyUnicode_InternFromString("__arrow_c_stream__");
   mizu_py_str_module = PyUnicode_InternFromString("__module__");
   mizu_py_str_qualname = PyUnicode_InternFromString("__qualname__");
+  mizu_py_str_cloudpickle = PyUnicode_InternFromString("cloudpickle");
   mizu_py_str_base = PyUnicode_InternFromString("base");
   mizu_py_str_dtype = PyUnicode_InternFromString("dtype");
   mizu_py_str_fortran = PyUnicode_InternFromString("F");
@@ -11670,7 +11699,8 @@ PyInit__pymizu(void)
   if (mizu_py_str_arrow_c_array == NULL ||
       mizu_py_str_arrow_c_stream == NULL ||
       mizu_py_str_module == NULL || mizu_py_str_qualname == NULL ||
-      mizu_py_str_base == NULL || mizu_py_str_dtype == NULL ||
+      mizu_py_str_cloudpickle == NULL || mizu_py_str_base == NULL ||
+      mizu_py_str_dtype == NULL ||
       mizu_py_str_fortran == NULL ||
       mizu_py_str_str == NULL || mizu_py_str_view == NULL ||
       mizu_py_str_empty == NULL ||
