@@ -1047,9 +1047,12 @@ def pool_map(
         and (probe is None or probe[2] <= inline_entry)
     ):
         cand = _native_desc(fn, plan.args, plan.kwargs, x)
-        worst = _pymizu._pickle_dumps((_chunk, (cand, n, n, seed_spec), {}))
-        if len(worst) <= inline_entry:
-            blob = cand
+        if len(cand) <= inline_entry:
+            worst = _pymizu._pickle_dumps(
+                (_chunk, (cand, n, n, seed_spec), {})
+            )
+            if len(worst) <= inline_entry:
+                blob = cand
 
     m = Map(pool, plan)
     m.seed = seed_spec
@@ -2372,6 +2375,13 @@ class PreparedMap:
             probe,
             plan.lang,
         )
+        if (
+            not plan.spec
+            and probe is None
+            and _np is not None
+            and type(x) is _np.ndarray
+        ):
+            self._x = None
         _, self._morsel, self._n_morsels = _morsel_geometry(
             n, plan.n_chunks, live, free_rs, inj_cap
         )
@@ -2422,28 +2432,29 @@ class PreparedMap:
                 self._capsule = None
                 self._name = None
             return
-        probe = _pymizu._map_probe_x(x, plan.convert)
-        if probe is not None and probe[0] == _TAG_COMPLEX and _np is None:
-            probe = None
-        if (
-            self._capsule is not None
-            and self._probe is not None
-            and probe is not None
-            and probe[0] == self._probe[0]
-            and probe[1] == self._n
-        ):
-            try:
-                _pymizu._map_swap_x(self._capsule, x, plan.convert, plan.lang)
-            except Exception:
-                # a conversion warning escalated after the write completed:
-                # the section holds the new x but the staged state is
-                # distrusted — drop it so the next run restages
-                self._capsule = None
-                self._name = None
+        if self._capsule is not None and self._probe is not None:
+            probe = _pymizu._map_probe_x(x, plan.convert)
+            if probe is not None and probe[0] == _TAG_COMPLEX and _np is None:
+                probe = None
+            if (
+                probe is not None
+                and probe[0] == self._probe[0]
+                and probe[1] == self._n
+            ):
+                try:
+                    _pymizu._map_swap_x(
+                        self._capsule, x, plan.convert, plan.lang
+                    )
+                except Exception:
+                    # a conversion warning escalated after the write completed:
+                    # the section holds the new x but the staged state is
+                    # distrusted — drop it so the next run restages
+                    self._capsule = None
+                    self._name = None
+                    self._x = x
+                    raise
                 self._x = x
-                raise
-            self._x = x
-            return
+                return
         self._set_x(x)
         # drop the staged region: the capsule destructor unlinks it, and a
         # straggler against it dies at its stale-generation claim word

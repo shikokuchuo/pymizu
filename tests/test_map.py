@@ -11,6 +11,7 @@ import signal
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 from tests.helpers import (
@@ -188,6 +189,26 @@ def test_map_region_path(pool):
     assert m.name is not None
     assert m.capsule is not None
     assert m.collect() == x
+
+
+def test_map_region_skips_oversize_blob_probe(pool, monkeypatch):
+    np = pytest.importorskip("numpy")
+    from pymizu import _map
+
+    dumps = _map._pymizu._pickle_dumps
+    calls = 0
+
+    def counted_dumps(obj):
+        nonlocal calls
+        calls += 1
+        return dumps(obj)
+
+    monkeypatch.setattr(_map._pymizu, "_pickle_dumps", counted_dumps)
+    x = np.zeros(pool._h._map_caps()[3], dtype=np.float32)
+    m = pool.map(identity, x, n_chunks=1)
+    assert m.kind == "region"
+    assert calls == 1
+    assert m.collect() == [0.0] * len(x)
 
 
 def test_map_native_descriptor_pickle_shape():
@@ -1314,6 +1335,41 @@ def test_map_prepared_replace_ndarray_restages(pool):
                 out, [np.sum(row) for row in replacement]
             )
             assert pm._name != name
+    finally:
+        pm.close()
+
+
+def test_map_prepared_whole_ndarray_releases_source(pool):
+    x = np.arange(12, dtype=np.float32).reshape(3, 4)
+    source = weakref.ref(x)
+    pm = pool.map_prepare(np.sum, x)
+    try:
+        del x
+        assert source() is None
+        np.testing.assert_allclose(pm.run().collect(), [6.0, 22.0, 38.0])
+    finally:
+        pm.close()
+
+
+def test_map_prepared_descriptor_replace_probes_once(pool, monkeypatch):
+    from pymizu import _map
+
+    x = np.arange(12, dtype=np.float32).reshape(3, 4)
+    pm = pool.map_prepare(np.sum, x)
+    probe = _map._pymizu._map_probe_x
+    calls = 0
+
+    def counted_probe(value, convert):
+        nonlocal calls
+        calls += 1
+        return probe(value, convert)
+
+    monkeypatch.setattr(_map._pymizu, "_map_probe_x", counted_probe)
+    try:
+        np.testing.assert_allclose(
+            pm.run(x=x + 1).collect(), np.sum(x + 1, axis=1)
+        )
+        assert calls == 1
     finally:
         pm.close()
 

@@ -140,7 +140,9 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
   deserialize their own copies: N-D rows are writable views of one
   worker-private whole array, not shared-memory views. Spec and streaming
   maps keep the list fallback; prepared descriptor replacements restage so
-  cached worker contexts cannot retain the old array.
+  cached worker contexts cannot retain the old array. Preparation drops its
+  source-array reference after serializing the descriptor; later runs and
+  restages use the descriptor alone.
 - The pool-signal capsule is worker-local only (raw addresses — a
   runner calls `_Pool._signals()` on its own handle, never one from
   the submitter). The cancel word is the fail-fast store, set by an
