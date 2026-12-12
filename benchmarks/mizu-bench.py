@@ -782,6 +782,135 @@ MAP = Group(
     close=map_close,
 )
 
+# 6a. native descriptor-carried ndarray maps (probation)
+
+
+def native_map_collect(p, fn, x, kind):
+    m = p.map(fn, x)
+    assert m.kind == kind
+    m.collect(timeout=30)
+
+
+def native_map_case(dtype, shape, kind, k):
+    def setup(p):
+        x = np.arange(np.prod(shape), dtype=dtype).reshape(shape)
+        fn = plus_one if len(shape) == 1 else np.sum
+        native_map_collect(p, fn, x, kind)
+
+        def run():
+            for _ in range(k):
+                native_map_collect(p, fn, x, kind)
+
+        return run, lambda: None
+
+    return setup
+
+
+def native_prepared_case(dtype, shape, k):
+    def setup(p):
+        x = np.arange(np.prod(shape), dtype=dtype).reshape(shape)
+        replacement = x + 1
+        fn = plus_one if len(shape) == 1 else np.sum
+        pm = p.map_prepare(fn, x)
+        try:
+            m = pm.run(x=replacement)
+            assert m.kind == "region"
+            m.collect(timeout=30)
+        except BaseException:
+            pm.close()
+            raise
+
+        def run():
+            for _ in range(k):
+                m = pm.run(x=replacement)
+                assert m.kind == "region"
+                m.collect(timeout=30)
+
+        return run, pm.close
+
+    return setup
+
+
+def native_map_row(ident, dtype, shape, kind, k, doc, prepared=False):
+    setup = (
+        native_prepared_case(dtype, shape, k)
+        if prepared
+        else native_map_case(dtype, shape, kind, k)
+    )
+    return Row(
+        ident,
+        "map native ndarray",
+        "pymizu prepared" if prepared else f"pymizu {kind}",
+        "us/elt",
+        k * shape[0],
+        setup,
+        doc,
+        ["map", "native"],
+    )
+
+
+NATIVE_MAP = Group(
+    "mapnative",
+    [
+        native_map_row(
+            "mapnative.f32.blob",
+            "float32",
+            (256,),
+            "blob",
+            200,
+            "four workers, Pool.map of v + 1 over 256 float32 elements",
+        ),
+        native_map_row(
+            "mapnative.f32.region",
+            "float32",
+            (100000,),
+            "region",
+            2,
+            "four workers, Pool.map of v + 1 over 100,000 float32 elements",
+        ),
+        native_map_row(
+            "mapnative.nd.blob",
+            "float64",
+            (64, 4),
+            "blob",
+            250,
+            "four workers, Pool.map of numpy.sum over 64 four-element rows",
+        ),
+        native_map_row(
+            "mapnative.nd.region",
+            "float64",
+            (2000, 1000),
+            "region",
+            5,
+            "four workers, Pool.map of numpy.sum over 2,000 1,000-element "
+            "rows",
+        ),
+        native_map_row(
+            "mapnative.f32.prepared",
+            "float32",
+            (100000,),
+            "region",
+            2,
+            "four workers, prepared replacement over 100,000 float32 elements",
+            True,
+        ),
+        native_map_row(
+            "mapnative.nd.prepared",
+            "float64",
+            (2000, 1000),
+            "region",
+            5,
+            "four workers, prepared replacement over 2,000 1,000-element rows",
+            True,
+        ),
+    ],
+    open=lambda: pymizu.Pool.create(
+        4, max_submitters=2, slot_size=65536, launcher=worker_launcher
+    ),
+    close=lambda p: p.stop(timeout=15),
+)
+
+
 # 10. frames as task arguments
 
 FRAME_WIDE_COLS = 8192
@@ -1341,6 +1470,7 @@ GROUPS = [
     FANOUT,
     STREAMING,
     MAP,
+    NATIVE_MAP,
     FRAME,
     FRAME_MAP,
     FRAME_PICKLE,

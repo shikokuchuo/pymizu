@@ -1217,6 +1217,10 @@ class Pool:
         sized element batches off a shared counter. A C-contiguous buffer of a
         supported dtype (float64/int32/int64/complex128/uint8) travels as bare
         bytes, and each worker wraps it once and indexes into it per element.
+        On a native, non-streaming map, any other exact, C-contiguous,
+        non-object numpy array travels whole with the map's description. Each
+        chunk or worker deserializes a private copy; N-D elements are writable
+        views of that copy, not views of shared memory.
 
         A [`Frame`](`pymizu.Frame`) as ``x`` maps over its columns: the map
         has one element per column, in column order, and ``fn`` receives each

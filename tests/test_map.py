@@ -26,6 +26,7 @@ from tests.helpers import (
     is_even,
     kill_at,
     map_ctx_names,
+    map_row_write_report,
     mixed_type,
     mul_add,
     nested_map,
@@ -676,6 +677,75 @@ def test_map_numpy_chunking_invariance(pool):
         assert pool.map(identity, a, n_chunks=chunks).collect() == want
 
 
+def test_map_numpy_whole_array_gate(pool):
+    from pymizu import _map
+
+    a = np.arange(24, dtype=np.float32).reshape(6, 4)
+    probe, x, n = _map._probe_x(pool, False, a)
+    assert probe is None
+    assert x is a
+    assert n == 6
+
+    flat = np.arange(6, dtype=np.float32)
+    probe, x, n = _map._probe_x(pool, False, flat)
+    assert probe is None
+    assert x is flat
+    assert n == 6
+
+    for spec, stream in ((True, False), (False, True)):
+        probe, x, n = _map._probe_x(pool, spec, a, stream=stream)
+        assert probe is None
+        assert type(x) is list
+        assert n == 6
+
+    probe, x, n = _map._probe_x(pool, True, flat, convert=True)
+    assert probe == (pymizu._pymizu.MIZU_TYPE_REAL, 6, 48)
+    assert x is flat
+    assert n == 6
+
+    class ArraySubclass(np.ndarray):
+        pass
+
+    for value in (
+        a[::2],
+        np.array([1, 2], dtype=object),
+        a.view(ArraySubclass),
+    ):
+        probe, x, _ = _map._probe_x(pool, False, value)
+        assert probe is None
+        assert type(x) is list
+
+
+@pytest.mark.parametrize("kind", ["blob", "region"])
+def test_map_numpy_nd_rows_private_base(pool, kind):
+    x = np.arange(24, dtype=np.float32).reshape(6, 4)
+    want = x.copy()
+    args = (bytes(region_n(pool)),) if kind == "region" else ()
+    m = pool.map(map_row_write_report, x, args=args, n_chunks=1)
+    assert m.kind == kind
+    reports = m.collect()
+    base_ptrs = set()
+    for i, report in enumerate(reports):
+        values, writable, dtype, base, shape, base_ptr, row_ptr = report
+        assert values == want[i].tolist()
+        assert writable
+        assert dtype == x.dtype.str
+        assert base == "ndarray"
+        assert shape == x.shape
+        assert row_ptr - base_ptr == i * want[i].nbytes
+        base_ptrs.add(base_ptr)
+    assert len(base_ptrs) == 1
+    np.testing.assert_array_equal(x, want)
+
+
+def test_map_numpy_zero_length_axes(pool):
+    m = pool.map(identity, np.empty((0, 3), dtype=np.float32))
+    assert m.kind == "empty"
+    assert m.collect() == []
+    x = np.empty((3, 0), dtype=np.float32)
+    assert pool.map(np.sum, x).collect() == [0.0] * 3
+
+
 # -- runner results (the typed map-result codec) ------------------------------
 
 
@@ -1222,6 +1292,28 @@ def test_map_prepared_replace_x_restages(pool):
         assert [float(v) for v in out] == [1.0] * 4
         # an empty replacement short-circuits
         assert pm.run(x=[]).collect() == []
+    finally:
+        pm.close()
+
+
+def test_map_prepared_replace_ndarray_restages(pool):
+    x = np.arange(12, dtype=np.float32).reshape(3, 4)
+    pm = pool.map_prepare(np.sum, x)
+    try:
+        pm.run().collect()
+        replacements = [
+            x + 10,
+            (x + 20).reshape(3, 2, 2),
+            (x + 30).astype(np.float64),
+            (x + 40).reshape(4, 3),
+        ]
+        for replacement in replacements:
+            name = pm._name
+            out = pm.run(x=replacement).collect()
+            np.testing.assert_allclose(
+                out, [np.sum(row) for row in replacement]
+            )
+            assert pm._name != name
     finally:
         pm.close()
 

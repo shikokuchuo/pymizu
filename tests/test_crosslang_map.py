@@ -310,6 +310,14 @@ def test_map_spec_converted_dtypes(r_pool):
         assert [complex(v) for v in out] == [complex(v) * 2 for v in a]
 
 
+def test_map_spec_ndarray_nd_rows(r_pool):
+    import numpy as np
+
+    a = np.arange(24, dtype=np.float32).reshape(6, 4)
+    out = r_pool.map(pymizu.call("base::sum"), a).collect()
+    np.testing.assert_allclose(out, np.sum(a, axis=1))
+
+
 def test_map_spec_uint64_past_int64_max_warns(r_pool):
     import numpy as np
 

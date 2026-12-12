@@ -30,11 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shared-memory size floor exported as `string` before.
 - Faster re-sends of a received `Frame` with unchanged string columns after
   a round trip through an Arrow consumer such as `pa.table(frame)`.
-- Faster `Pool.map()` collection and lower shared-memory use for a
-  (non-prepared) map collected by value.
-- Faster `Pool.map()` over a large list.
-- Faster `Pool.map()` with a `pymizu.call()` source spec, especially
-  spec-stream maps with many chunks.
+- Faster `Pool.map()` over large lists, float32 and multi-dimensional numpy
+  arrays, and source specs, with faster collection, prepared replacement, and
+  lower shared-memory use for non-prepared maps collected by value.
 - Faster pickling of numeric, string, and factor `Frame` columns. Earlier
   versions cannot read these pickles.
 - Faster sends of nested list, tuple, and dict payloads between Python
