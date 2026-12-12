@@ -11,10 +11,12 @@ from collections.abc import Callable as _Callable
 from concurrent.futures import Executor as _Executor
 from concurrent.futures import Future as _Future
 from functools import partial as _partial
+from itertools import batched as _batched
 from itertools import islice as _islice
 from typing import TYPE_CHECKING
 from typing import Any as _Any
 from typing import Self as _Self
+from typing import override as _override
 
 import pymizu as _pkg
 from pymizu import _pymizu
@@ -28,12 +30,6 @@ _SLOT_RETRY_SECONDS = 0.01
 
 def _process_chunk(fn, chunk):
     return [fn(*args) for args in chunk]
-
-
-def _batched(iterable, n):
-    it = iter(iterable)
-    while batch := tuple(_islice(it, n)):
-        yield batch
 
 
 def _result_or_cancel(fut, timeout=None):
@@ -67,6 +63,7 @@ class _TaskFuture(_Future):
         self._task = task
         self._on_cancel = on_cancel
 
+    @_override
     def cancel(self) -> bool:
         if not super().cancel():
             return False
@@ -189,6 +186,7 @@ class PoolExecutor(_Executor):
             pymizu.Pool.create(n_workers, **pool_kwargs), stop_pool=True
         )
 
+    @_override
     def map(
         self,
         fn: _Callable[..., _Any],
@@ -284,6 +282,7 @@ class PoolExecutor(_Executor):
             return _chain_from_iterable_of_lists(results)
         return results
 
+    @_override
     def submit(
         self, fn: _Callable[..., _Any], /, *args: _Any, **kwargs: _Any
     ) -> _Future:
@@ -383,6 +382,7 @@ class PoolExecutor(_Executor):
             _pymizu._task_frame(fn, args, kwargs), None
         )
 
+    @_override
     def shutdown(
         self, wait: bool = True, *, cancel_futures: bool = False
     ) -> None:

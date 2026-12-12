@@ -510,20 +510,16 @@ static PyObject *py_map_x_view(PyObject *Py_UNUSED(module), PyObject *caps) {
    element index" contract rides the `_pymizu_map_index` attribute the
    worker's error envelope reads. */
 static void pymap_annotate_index(uint64_t index) {
-  PyObject *t = NULL, *v = NULL, *tb = NULL;
-  PyErr_Fetch(&t, &v, &tb);
-  if (v != NULL) {
-    PyErr_NormalizeException(&t, &v, &tb);
-    PyObject *i = PyLong_FromUnsignedLongLong((unsigned long long) index);
-    if (i != NULL) {
-      if (PyObject_SetAttrString(v, "_pymizu_map_index", i) < 0)
-        PyErr_Clear();
-      Py_DECREF(i);
-    } else {
+  PyObject *exc = PyErr_GetRaisedException();
+  PyObject *i = PyLong_FromUnsignedLongLong((unsigned long long) index);
+  if (i != NULL) {
+    if (PyObject_SetAttrString(exc, "_pymizu_map_index", i) < 0)
       PyErr_Clear();
-    }
+    Py_DECREF(i);
+  } else {
+    PyErr_Clear();
   }
-  PyErr_Restore(t, v, tb);
+  PyErr_SetRaisedException(exc);
 }
 
 static void pymap_raise_value(mizu_pymap *mh, uint64_t index) {

@@ -18,7 +18,6 @@
 #include <string.h>
 
 #include "pyinterop.h"
-#include <structmember.h>
 #include "pyshmframe.h"
 #include "pyframe.h"
 #ifdef MIZU_TEST_HOOKS
@@ -204,7 +203,7 @@ static int ixref_init(PyObject *self, PyObject *args,
 }
 
 static PyMemberDef ixref_members[] = {
-  { "id", T_OBJECT_EX, offsetof(MizuIxRef, id), READONLY,
+  { "id", Py_T_OBJECT_EX, offsetof(MizuIxRef, id), Py_READONLY,
     "the region identifier" },
   { NULL, 0, 0, 0, NULL }
 };
@@ -5081,9 +5080,8 @@ static void ixw_buffer(ixw *w, PyObject *obj) {
       shape64[i] = (int64_t) v.shape[i];
     ix_labels lb;
     if (mizu_py_labels_of(obj, v.ndim, shape64, &lb) < 0) {
-      PyObject *et, *ev, *tb;
-      PyErr_Fetch(&et, &ev, &tb);
-      PyObject *es = ev != NULL ? PyObject_Str(ev) : NULL;
+      PyObject *exc = PyErr_GetRaisedException();
+      PyObject *es = PyObject_Str(exc);
       const char *rs = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
       /* the stash gate's message carries the "pymizu: " prefix: strip it
          so the walk's reason stays a bare rule (fc_err_reraise's
@@ -5091,9 +5089,7 @@ static void ixw_buffer(ixw *w, PyObject *obj) {
       if (rs != NULL && strncmp(rs, "pymizu: ", 8) == 0) rs += 8;
       ixw_decline(w, rs != NULL ? rs : "an invalid label stash");
       Py_XDECREF(es);
-      Py_XDECREF(et);
-      Py_XDECREF(ev);
-      Py_XDECREF(tb);
+      Py_DECREF(exc);
       PyBuffer_Release(&v);
       return;
     }
@@ -5547,9 +5543,8 @@ static void ixs_decline(const char *what) {
    DeclinedError, or Frame.from_arrow's MizuError, over one message. */
 static void ixs_export_failure(int foreign) {
   const int missing = PyErr_ExceptionMatches(PyExc_ImportError);
-  PyObject *et, *ev, *tb;
-  PyErr_Fetch(&et, &ev, &tb);
-  PyObject *es = ev != NULL ? PyObject_Str(ev) : NULL;
+  PyObject *exc = PyErr_GetRaisedException();
+  PyObject *es = PyObject_Str(exc);
   char what[256];
   snprintf(what, sizeof(what), missing ? "the Arrow export needs pyarrow: %s" :
            "the Arrow export failed: %s",
@@ -5561,9 +5556,7 @@ static void ixs_export_failure(int foreign) {
     PyErr_Format(MizuError, "pymizu: Frame.from_arrow: %s", what);
   }
   Py_XDECREF(es);
-  Py_XDECREF(et);
-  Py_XDECREF(ev);
-  Py_XDECREF(tb);
+  Py_DECREF(exc);
 }
 
 // The front-end driver -------------------------------------------------------------
@@ -6228,17 +6221,17 @@ mizu_py_stage_rc pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
    MizuError and out-of-contract exceptions pass through. name names the
    column when known. */
 static void fc_err_reraise(const char *name) {
-  PyObject *et, *ev, *tb;
-  PyErr_Fetch(&et, &ev, &tb);   /* the caller's failure always carries one */
-  if (et == NULL) {
+  PyObject *exc = PyErr_GetRaisedException();
+  if (exc == NULL) {
     PyErr_SetString(MizuError, "pymizu: Frame.from_arrow: a failure");
     return;
   }
-  if (!PyErr_GivenExceptionMatches(et, MizuDeclinedError)) {
-    PyErr_Restore(et, ev, tb);
+  if (!PyErr_GivenExceptionMatches((PyObject *) Py_TYPE(exc),
+                                   MizuDeclinedError)) {
+    PyErr_SetRaisedException(exc);
     return;
   }
-  PyObject *es = ev != NULL ? PyObject_Str(ev) : NULL;
+  PyObject *es = PyObject_Str(exc);
   const char *msg = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
   if (msg != NULL && strncmp(msg, "pymizu: ", 8) == 0) msg += 8;
   if (name != NULL)
@@ -6248,9 +6241,7 @@ static void fc_err_reraise(const char *name) {
     PyErr_Format(MizuError, "pymizu: Frame.from_arrow: %s",
                  msg != NULL ? msg : "a failure");
   Py_XDECREF(es);
-  Py_DECREF(et);
-  Py_XDECREF(ev);
-  Py_XDECREF(tb);
+  Py_DECREF(exc);
 }
 
 /* The uint64 format's verbatim classify: a 'L' column builds/adopts

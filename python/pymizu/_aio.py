@@ -36,6 +36,7 @@ import time as _time
 from collections import deque as _deque
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any as _Any
+from typing import override as _override
 
 from pymizu._pymizu import CLOSED as _CLOSED
 from pymizu._pymizu import PEER_GONE as _GONE
@@ -83,6 +84,7 @@ class _WaiterFuture(_asyncio.Future):
         self.want = 1
         self.batch = False
 
+    @_override
     def cancel(self, msg: _Any = None) -> bool:
         detach, self._detach = self._detach, None
         if detach is not None and not self.done():

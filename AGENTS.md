@@ -38,7 +38,7 @@ its size budget; run it after editing them.
 
 ## Requirements
 
-- Python >= 3.11, 64-bit platform. Linux: kernel >= 5.3. macOS: >= 10.15
+- Python >= 3.12, 64-bit platform. Linux: kernel >= 5.3. macOS: >= 10.15
   (the parker's `UL_COMPARE_AND_WAIT_SHARED` ulock opcode). Windows: the
   build requires clang-cl (`dev/design/tooling.md`).
 - Raw CPython C API only — no pybind11/Cython/cffi. No numpy at build

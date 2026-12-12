@@ -232,9 +232,6 @@ def test_numpy_arg_recycles_region_with_garbage_header(pool):
     assert pool.submit(array_sum, a).collect(timeout=10) == a.sum()
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 12), reason="PEP 688 __buffer__ is CPython 3.12+"
-)
 def test_size_pass_view_carried_into_write(pool):
     # the write pass consumes the size pass's open buffer view — one
     # negotiation per leaf, so an exporter refusing a second export still

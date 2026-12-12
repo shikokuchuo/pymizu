@@ -95,9 +95,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- Support for Python 3.10, which reached end of life in October 2026.
-  pymizu now requires Python 3.11 or later; pip on Python 3.10 continues
-  to install 0.1.1, the last release that supports it.
+- Dropped Python 3.10 (end of life in October 2026) and 3.11. pymizu now
+  requires Python 3.12 or later; pip on either older version installs the
+  last compatible release.
 
 ## [0.1.1] - 2026-11-12
 

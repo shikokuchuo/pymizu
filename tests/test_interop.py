@@ -951,9 +951,6 @@ def test_declined_path_and_reason():
     assert "type 'object'" in exc_info.value.reason
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 12), reason="PEP 688 __buffer__ is CPython 3.12+"
-)
 def test_a_declined_write_pass_fails_the_send():
     # an exporter whose later __buffer__ call fails declines walk 2
     # mid-write: the send must fail, never stage a partial stream
@@ -2096,9 +2093,6 @@ def test_overflow_dim_intv_body():
         h.destroy()
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 12), reason="PEP 688 __buffer__ is CPython 3.12+"
-)
 def test_write_hooks_write_pass_failure():
     # a PEP 688 exporter whose __buffer__ fails on the write pass: both
     # buffer requests decline the leaf, the deterministic second pass then
