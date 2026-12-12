@@ -151,6 +151,22 @@ def test_codec_fallback(echo):
 
 
 @pytest.mark.parametrize(
+    "n",
+    [3, pymizu._pymizu.MIZU_ZC_FLOOR_RAW + 1],
+    ids=["small", "large"],
+)
+def test_bytearray_roundtrip_stays_exact(echo, n):
+    value = bytearray(i % 251 for i in range(n))
+    assert echo.send(value) is None
+    out = echo.recv(timeout=10)
+    assert type(out) is bytearray
+    assert out == value
+    assert not memoryview(out).readonly
+    out[0] ^= 0xFF
+    assert out != value
+
+
+@pytest.mark.parametrize(
     ("n", "stream_size"), [(221, 240), (222, 241)], ids=["inline", "reserve"]
 )
 def test_pickle_inline_reservation_boundary(n, stream_size):

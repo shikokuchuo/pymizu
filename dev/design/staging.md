@@ -40,7 +40,9 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    storing the producer-loan refcount). The channel keeps the arena
    copy below `MIZU_ZC_FLOOR_RAW` and under churn; the pool frames
    RAWSPILL as a named region. A NULL reservation falls through to
-   pickle. Ahead of the reservation, a read-only buffer is checked
+   pickle. Exact `bytearray` declines this tier on same-language handles,
+   preserving its type and writability through pickle; foreign raw
+   conversion is unchanged. Ahead of the reservation, a read-only buffer is checked
    for a received view re-sent whole (`stage_ref`: a `_ShmView`, or a
    numpy array whose `.base` chain ends in one over the view's exact
    bytes at its wire type — an LGL view read as int32 included): it
@@ -74,12 +76,16 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    built only through the `_task_frame` factory) -> the structured
    frame codec (`PYMIZU_TAG_TASK`): fn by module+qualname reference
    (exact function/builtin, no `<` in the qualname, module not
-   `__main__`) or its own protocol-4 pickle; args/kwargs as codec
+   `__main__`, fresh resolution identical to the submitted object, and no
+   cloudpickle by-value registration on its module or a parent) or its own
+   protocol-4 pickle. The registry is queried only when cloudpickle is
+   already loaded. Args/kwargs are codec
    scalars, None, one flat container level, or buffer leaves — inline
    bytes, or past the zc floor a SHM_VEC region named by a BUFREF leaf
    (at most one region leaf per frame, the stream then inline-only:
-   the core's staging seam holds a single spill checkout). A BUFREF
-   argument arrives as a read-only view. An exact `Frame` leaf (the
+   the core's staging seam holds a single spill checkout). An exact
+   `bytearray` leaf declines the frame so the whole task tuple pickles. A
+   BUFREF argument arrives as a read-only view. An exact `Frame` leaf (the
    same nesting rule) past the zc floor stages as a FRAMEREF leaf
    (`PYMIZU_TAG_FRAMEREF` 'F': the region's SHM_VEC aux verbatim, then
    the name) — `pymizu_frame_stage_mizl` writes one MIZL region into

@@ -23,6 +23,9 @@ informative errors, never silent drops. A per-handle view cache
 (`MizuViewCache`, LRU,
 `MIZU_OPEN_CACHE_MAX` entries, hung off `binding.ctx`, mirrored on the
 handle for teardown after destroy) maps region name to owner: a hit
-does the counted add (`mizu_zc_ref`) without a fresh open/mmap. Only
-the mapping is cached — layout validation runs per read. An
-evicted owner's mapping closes when its last view is gone.
+does the counted add (`mizu_zc_ref`) without a fresh open/mmap. Before
+any lookup, the reader bounds the name, rejects embedded NUL, and applies
+the core's exact `mizu_name_valid()` grammar. A malformed name is a corrupt
+payload; only a validated name whose open fails marks the region vanished.
+Only the mapping is cached — layout validation runs per read. An evicted
+owner's mapping closes when its last view is gone.

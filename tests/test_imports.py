@@ -109,6 +109,21 @@ def test_dump_resolution_is_shared_and_loads_stay_stock():
     )
 
 
+def test_by_reference_task_does_not_import_cloudpickle():
+    _run(
+        """
+        import sys
+        import pymizu
+        from tests.helpers import identity
+
+        assert "cloudpickle" not in sys.modules
+        with pymizu.Pool.create(1) as pool:
+            assert pool.submit(identity, 41).collect(timeout=10) == 41
+        assert "cloudpickle" not in sys.modules
+        """
+    )
+
+
 def test_default_pool_and_channel_startup():
     _run(
         """

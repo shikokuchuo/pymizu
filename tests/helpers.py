@@ -213,6 +213,10 @@ def identity(x):
     return x
 
 
+def registry_value():
+    return "reference"
+
+
 def batch_result(values):
     from pymizu import _pymizu
 

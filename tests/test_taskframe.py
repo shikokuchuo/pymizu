@@ -10,7 +10,6 @@ import pickle
 import subprocess
 import sys
 import threading
-import types
 from functools import partial
 
 import numpy as np
@@ -20,9 +19,11 @@ import tests.helpers_late as helpers_late
 from tests.helpers import (
     BufferFailAfterFirst,
     array_sum,
+    chan_pair,
     echo,
     frame_and_buffer,
     frames_report,
+    identity,
     is_readonly,
     make_frame,
     past_floor,
@@ -41,6 +42,7 @@ import pymizu
 from pymizu import _pymizu
 from pymizu._pymizu import (
     _codec_stream,
+    _frame_input,
     _frame_rebuild,
     _read_stream,
     _task_frame,
@@ -73,17 +75,33 @@ def test_fn_main_module_falls_back(pool):
     assert pool.submit(local_fn, 5).collect(timeout=5) == 15
 
 
-def test_fn_unresolvable_on_worker(pool):
-    # referenceable shape, but the module does not exist on the worker:
-    # the resolution failure is the task's error
+def test_fn_missing_module_pickles(pool):
+    pytest.importorskip("cloudpickle")
+
     def phantom():
         return None
 
     phantom.__module__ = "no_such_module_xyz"
     phantom.__qualname__ = "phantom"
-    with pytest.raises(pymizu.TaskError) as exc_info:
-        pool.submit(phantom).collect(timeout=5)
-    assert exc_info.value.remote_type == "ModuleNotFoundError"
+    assert pool.submit(phantom).collect(timeout=5) is None
+
+
+def test_fn_module_and_qualname_collisions_pickle(pool):
+    pytest.importorskip("cloudpickle")
+
+    def triple(x):
+        return x * 3
+
+    triple.__module__ = helpers.__name__
+    triple.__qualname__ = "square"
+    assert pool.submit(triple, 5).collect(timeout=5) == 15
+
+    def local_len(x):
+        return 42
+
+    local_len.__module__ = "builtins"
+    local_len.__qualname__ = "len"
+    assert pool.submit(local_len, []).collect(timeout=5) == 42
 
 
 def test_fn_without_module_or_qualname_pickles(pool):
@@ -106,9 +124,8 @@ def test_fn_without_module_or_qualname_pickles(pool):
     assert pool.submit(noqual, 1).collect(timeout=5) == 3
 
 
-def test_fn_resolve_picks_up_rebind(monkeypatch):
-    # resolution is fresh per task off the worker's imported modules: a
-    # mid-process rebind is picked up on the next submission
+def test_fn_rebind_does_not_replace_submitted_function(monkeypatch):
+    pytest.importorskip("cloudpickle")
     fn = helpers.identity
     h = raw_pool()
     try:
@@ -120,7 +137,7 @@ def test_fn_resolve_picks_up_rebind(monkeypatch):
         p = pymizu.Pool._wrap(h)
         assert p.submit(fn, 1).collect(timeout=10) == 1
         monkeypatch.setattr(helpers, "identity", lambda x: "rebound")
-        assert p.submit(fn, 2).collect(timeout=10) == "rebound"
+        assert p.submit(fn, 2).collect(timeout=10) == 2
         p.stop()
         loop.join(timeout=10)
         wk.destroy()
@@ -135,34 +152,23 @@ def test_fn_resolve_first_import():
         assert p.submit(helpers_late.forty_two).collect(timeout=10) == 42
 
 
-def test_fn_resolve_miss_then_success(monkeypatch):
-    # a task whose module is not yet importable errors off the miss
-    # tier's ImportError, then resolves via sys.modules once it is
-    mod = types.ModuleType("dynmod_phase3")
-
-    def late():
-        return 42
-
-    late.__module__ = "dynmod_phase3"
-    late.__qualname__ = "late"
-    mod.late = late
-    h = raw_pool()
+def test_fn_cloudpickle_by_value_registration(pool):
+    cloudpickle = pytest.importorskip("cloudpickle")
+    fn = helpers.registry_value
+    original_code = fn.__code__
+    registered = False
     try:
-        wk = _pymizu._pool_worker_join(h.token, 0)
-        loop = threading.Thread(
-            target=lambda: (wk.run(), wk.leave()), daemon=True
-        )
-        loop.start()
-        p = pymizu.Pool._wrap(h)
-        with pytest.raises(pymizu.TaskError):
-            p.submit(late).collect(timeout=10)
-        monkeypatch.setitem(sys.modules, "dynmod_phase3", mod)
-        assert p.submit(late).collect(timeout=10) == 42
-        p.stop()
-        loop.join(timeout=10)
-        wk.destroy()
+        fn.__code__ = (lambda: "by value").__code__
+        cloudpickle.register_pickle_by_value(helpers)
+        registered = True
+        assert pool.submit(fn).collect(timeout=10) == "by value"
+        cloudpickle.unregister_pickle_by_value(helpers)
+        registered = False
+        assert pool.submit(fn).collect(timeout=10) == "reference"
     finally:
-        h.destroy()
+        if registered:
+            cloudpickle.unregister_pickle_by_value(helpers)
+        fn.__code__ = original_code
 
 
 def test_scalar_none_kwargs_args(pool):
@@ -179,6 +185,19 @@ def test_bytes_and_memoryview_args(pool):
     # a memoryview is a buffer leaf: it arrives as a uint8 array
     out = pool.submit(echo, memoryview(b"abc")).collect(timeout=5)
     assert out[0][0].tolist() == [97, 98, 99]
+
+
+@pytest.mark.parametrize(
+    "n", [3, _pymizu.MIZU_ZC_FLOOR_RAW + 1], ids=["small", "large"]
+)
+def test_bytearray_arg_and_result_stay_exact(pool, n):
+    value = bytearray(i % 251 for i in range(n))
+    out = pool.submit(identity, value).collect(timeout=10)
+    assert type(out) is bytearray
+    assert out == value
+    assert not memoryview(out).readonly
+    out[0] ^= 0xFF
+    assert out != value
 
 
 def test_numpy_arg_zero_copy_view(pool):
@@ -546,6 +565,21 @@ def _task_stream(fn_kind, fn_bytes, args_bytes, kwargs_bytes):
     return b"Pk" + bytes([fn_kind]) + fn_bytes + args_bytes + kwargs_bytes
 
 
+def _bufref_task_stream(name, n=8, type_=_pymizu.MIZU_TYPE_RAW):
+    return _task_stream(
+        0,
+        _s("builtins") + _s("len"),
+        b"t"
+        + (1).to_bytes(4, "little")
+        + b"r"
+        + bytes([type_])
+        + n.to_bytes(8, "little")
+        + bytes([len(name)])
+        + name,
+        b"d" + (0).to_bytes(4, "little"),
+    )
+
+
 def test_read_stream_old_pickled_frame():
     # a pickled (fn, args, kwargs) frame from before the frame codec
     out = _read_stream(pickle.dumps((pow, (2, 10), {}), protocol=4))
@@ -611,7 +645,7 @@ def test_read_stream_corrupt_frames():
     )
     with pytest.raises(pymizu.MizuError, match="corrupt"):
         _read_stream(stream)
-    # a BUFREF leaf naming a region that does not exist
+    # a grammatically valid BUFREF name whose region does not exist
     stream = (
         b"Pk\x00"
         + _s("builtins")
@@ -621,8 +655,8 @@ def test_read_stream_corrupt_frames():
         + b"r"
         + bytes([1])
         + (8).to_bytes(8, "little")
-        + bytes([13])
-        + b"/mizu_nonexist"
+        + bytes([12])
+        + b"/mizu_dead_1"
     )
     with pytest.raises(pymizu.MizuError, match="gone"):
         _read_stream(stream)
@@ -640,7 +674,7 @@ def test_read_stream_corrupt_frames():
     )
     with pytest.raises(pymizu.MizuError, match="corrupt"):
         _read_stream(stream)
-    # a FRAMEREF leaf naming a region that does not exist
+    # a grammatically valid FRAMEREF name whose region does not exist
     stream = (
         b"Pk\x00"
         + _s("builtins")
@@ -649,11 +683,61 @@ def test_read_stream_corrupt_frames():
         + (1).to_bytes(4, "little")
         + b"F"
         + (19 | (100 << 8)).to_bytes(8, "little")
-        + bytes([13])
-        + b"/mizu_nonexist"
+        + bytes([12])
+        + b"/mizu_dead_1"
     )
     with pytest.raises(pymizu.MizuError, match="gone"):
         _read_stream(stream)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        b"/mizu_nothex_1",
+        b"/mizu_dead_1\x00alias",
+        b"/mizu_" + b"a" * _pymizu.MIZU_NAME_MAX,
+    ],
+    ids=["grammar", "embedded-nul", "overlong"],
+)
+def test_bufref_malformed_name_is_not_vanished(name):
+    with pytest.raises(pymizu.MizuError, match="corrupt"):
+        _read_stream(_bufref_task_stream(name))
+
+
+def test_bufref_name_validation_precedes_view_cache():
+    frame = _frame_input(big_frame(), 512)
+    assert frame is not None
+    name = _pymizu._frame_debug(frame)["region"][0].encode()
+    h, p = chan_pair()
+    try:
+        stream = _bufref_task_stream(name, n=0, type_=_pymizu.MIZU_TYPE_VEC)
+        assert _pymizu._channel_send_raw(h._h, stream) is None
+        out = p.recv(timeout=10)
+        assert out[0] is len
+        assert len(out[1][0]) == len(frame)
+
+        aliased = name + b"\x00suffix"
+        stream = _bufref_task_stream(aliased, n=0, type_=_pymizu.MIZU_TYPE_VEC)
+        assert _pymizu._channel_send_raw(h._h, stream) is None
+        with pytest.raises(pymizu.MizuError, match="corrupt payload slot"):
+            p.recv(timeout=10)
+
+        stream = _bufref_task_stream(
+            b"/mizu_nothex_1", n=0, type_=_pymizu.MIZU_TYPE_VEC
+        )
+        assert _pymizu._channel_send_raw(h._h, stream) is None
+        with pytest.raises(pymizu.MizuError, match="corrupt payload slot"):
+            p.recv(timeout=10)
+
+        stream = _bufref_task_stream(
+            b"/mizu_dead_1", n=0, type_=_pymizu.MIZU_TYPE_VEC
+        )
+        assert _pymizu._channel_send_raw(h._h, stream) is None
+        with pytest.raises(pymizu.MizuError, match="payload region vanished"):
+            p.recv(timeout=10)
+    finally:
+        p.destroy()
+        h.destroy()
 
 
 def test_task_frame_factory_validation():
