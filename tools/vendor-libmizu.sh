@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-PIN="94f7ef9849599a86c8d944a5d10ec7e868230219"  # libmizu: Promote mizu_arrow_write to the binding-author tier (#38)
+PIN="cb2a457cdb10229fce06bad1ea55b9d9b6735223"  # libmizu: Release cancelled task keepers at the next submit (#41)
 REF="${1:-$PIN}"
 REPO="${LIBMIZU_REPO:-https://github.com/shikokuchuo/libmizu}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

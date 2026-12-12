@@ -1544,8 +1544,8 @@ def _submit_runners(
     name, ordinal, generation and the (seed, offset) pair — framed off a
     `_RunnerFrame`. A native frame map's runner is an ordinary task frame
     whose first argument is the input Frame: it crosses by its region's
-    name, and the task pins it until its result slot releases, past any
-    worker's counted open."""
+    name, and the task pins it past any worker's counted open, until a
+    submit after the task is collected or cancelled."""
     frame_seed = _frame_seed_arg(seed_spec) if xframe is not None else None
     for k in range(r):
         if expired():

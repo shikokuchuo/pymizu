@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cancelled task now releases the shared memory of its arguments at the
+  pool's next submit. Repeated cancels no longer accumulate it.
 - Fixed incorrect `Pool.map(stream=True)` results for typed buffer inputs such
   as `array.array`, including prepared streaming maps.
 - `Pool.map()` template results collected with `collect="copy"` were read-only

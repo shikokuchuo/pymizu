@@ -116,12 +116,14 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
 - The input Frame's holders: the run's `Map.xframe` (from submit until the
   run settles, aborts or is cancelled), a `PreparedMap._x` (until
   replacement or `close()`), and the runner tasks' pins. A pin releases
-  with its task's result slot: at the submitter's next submit once the
-  task is collected, or, for a runner the trim cancelled unclaimed, when
-  that slot is next reused after a worker consumed the cancel; pool
+  at the submitter's next submit once its task is collected or the trim
+  cancelled it unclaimed; a runner cancelled just after a worker claimed
+  it releases at the first submit after that worker frees the slot; pool
   teardown releases every pin. A fresh input region unlinks when the last
-  of these lets go of its root Frame, so its name can outlive the collect
-  by up to a pass over the submitter's result slots.
+  of these lets go of its root Frame, so its name outlives the collect
+  until the pool's next submit, and a loop of maps holds a few input
+  regions at most (one per worker still holding a cancelled claim, plus
+  the current run's), not one per trimmed run.
 - Prepared frame replacement (`_swap_x`'s exact-Frame arm, ahead of the
   raw fast path; it probes once and retargets through `_retarget`, since
   a second probe would write a second input region): native frame to
