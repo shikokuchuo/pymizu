@@ -49,7 +49,7 @@ Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
 
 Sections 1 to 5, the trivial-f and skew rows of section 6 and sections 10
-to 12 are also the managed row registry of the shared benchmark driver
+to 13 are also the managed row registry of the shared benchmark driver
 (../libmizu/tools/bench.py): GROUPS below, the same workload closures the
 report times. The driver reaches them through tools/bench-arm.sh, never by
 this path:

@@ -18,16 +18,8 @@ import pymizu
 from pymizu import _pymizu
 
 
-def _channel_pair(slot_size):
-    h = _pymizu._channel_new(64, slot_size, 1 << 16, False, b"")
-    p, _ = _pymizu._channel_attach(h.token)
-    p.ready_set()
-    assert h.ready_wait(5)
-    return pymizu.Channel._wrap(h), pymizu.Channel._wrap(p)
-
-
 def _roundtrip(value, slot_size=256):
-    host, peer = _channel_pair(slot_size)
+    host, peer = chan_pair(slot_size)
     try:
         host.send(value)
         return peer.recv(timeout=10)
@@ -55,79 +47,43 @@ def _bundle(value):
 
 
 def test_channel_no_export_protocol5():
-    host, peer = chan_pair()
     value = datetime.datetime(2026, 12, 12, 8, 30)
-    try:
-        host.send(value)
-        assert peer.recv(timeout=5) == value
-    finally:
-        host.destroy()
-        peer.destroy()
+    assert _roundtrip(value) == value
 
 
 def test_channel_inline_bundle():
-    host, peer = _channel_pair(4096)
     value = np.arange(256, dtype=np.float64).reshape(16, 16)
-    try:
-        host.send(value)
-        out = peer.recv(timeout=5)
-        np.testing.assert_array_equal(out, value)
-        assert out.flags.writeable
-    finally:
-        host.destroy()
-        peer.destroy()
+    out = _roundtrip(value, slot_size=4096)
+    np.testing.assert_array_equal(out, value)
+    assert out.flags.writeable
 
 
 def test_channel_spilled_bundle():
-    host, peer = chan_pair()
     value = np.arange(120000, dtype=np.float64).reshape(300, 400)
-    try:
-        host.send(value)
-        out = peer.recv(timeout=5)
-        np.testing.assert_array_equal(out, value)
-        assert out.flags.writeable
-    finally:
-        host.destroy()
-        peer.destroy()
+    out = _roundtrip(value)
+    np.testing.assert_array_equal(out, value)
+    assert out.flags.writeable
 
 
 def test_small_buffer_stays_in_band():
-    host, peer = chan_pair()
     value = [pickle.PickleBuffer(bytearray(b"small"))]
-    try:
-        host.send(value)
-        out = peer.recv(timeout=5)
-        assert bytes(out[0]) == b"small"
-    finally:
-        host.destroy()
-        peer.destroy()
+    out = _roundtrip(value)
+    assert bytes(out[0]) == b"small"
 
 
 def test_raw_buffer_error_stays_in_band():
-    host, peer = chan_pair()
     value = np.arange(256, dtype=np.float64).reshape(16, 16).copy(order="F")
-    try:
-        host.send(value)
-        out = peer.recv(timeout=5)
-        np.testing.assert_array_equal(out, value)
-        assert out.flags.writeable
-    finally:
-        host.destroy()
-        peer.destroy()
+    out = _roundtrip(value)
+    np.testing.assert_array_equal(out, value)
+    assert out.flags.writeable
 
 
 def test_stateful_reducer_runs_once():
-    host, peer = chan_pair()
     ReduceOnce.reduce_calls = 0
     value = ReduceOnce(bytes(range(256)) * 8)
-    try:
-        host.send(value)
-        out = peer.recv(timeout=5)
-        assert out.data == value.data
-        assert ReduceOnce.reduce_calls == 1
-    finally:
-        host.destroy()
-        peer.destroy()
+    out = _roundtrip(value)
+    assert out.data == value.data
+    assert ReduceOnce.reduce_calls == 1
 
 
 def test_worker_result_bundle():

@@ -65,7 +65,8 @@ creator to test `prune()`; `tests/test_trace.py` covers the trace hook;
 inline and spilled channel sends, worker results, rejected task frames,
 single-dump reducers, writable buffers and malformed envelope/buffer
 consumption. `tests/test_no_numpy.py` also proves built-in-only bundle receipt
-without importing numpy.
+without importing numpy, and `tests/test_no_cloudpickle.py` covers the same
+generic fallback through stock pickle.
 
 `tests/test_aio.py` covers the asyncio surface: `asyncio.run` unit
 legs, the edge-trigger accounting (`notify_sends` on `Channel.info()`

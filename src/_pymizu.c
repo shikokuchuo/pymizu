@@ -2461,11 +2461,8 @@ static PyObject *bundle_export(PyObject *exports, PyObject *buf) {
     Py_DECREF(raw);
     Py_RETURN_TRUE;
   }
-  PyObject *pair = PyTuple_Pack(2, buf, raw);
+  int rc = PyList_Append(exports, raw);
   Py_DECREF(raw);
-  if (pair == NULL) return NULL;
-  int rc = PyList_Append(exports, pair);
-  Py_DECREF(pair);
   if (rc < 0) return NULL;
   Py_RETURN_FALSE;
 }
@@ -2506,8 +2503,7 @@ static mizu_py_stage_rc stage_pickle_bundle(PyObject *obj, mizu_slot_hdr *hdr,
   if (stream_n > SIZE_MAX - total) goto overflow;
   total += stream_n;
   for (size_t i = 0; i < nbuf; i++) {
-    PyObject *pair = PyList_GET_ITEM(exports, (Py_ssize_t) i);
-    PyObject *raw = PyTuple_GET_ITEM(pair, 1);
+    PyObject *raw = PyList_GET_ITEM(exports, (Py_ssize_t) i);
     size_t n = (size_t) PyMemoryView_GET_BUFFER(raw)->len;
     if (n > SIZE_MAX - total) goto overflow;
     total += n;
@@ -2526,8 +2522,7 @@ static mizu_py_stage_rc stage_pickle_bundle(PyObject *obj, mizu_slot_hdr *hdr,
   uint8_t *lengths = p;
   p += nbuf * 8;
   for (size_t i = 0; i < nbuf; i++) {
-    PyObject *pair = PyList_GET_ITEM(exports, (Py_ssize_t) i);
-    PyObject *raw = PyTuple_GET_ITEM(pair, 1);
+    PyObject *raw = PyList_GET_ITEM(exports, (Py_ssize_t) i);
     const Py_buffer *v = PyMemoryView_GET_BUFFER(raw);
     size_t n = (size_t) v->len;
     codec_put64(&lengths, (uint64_t) n);
@@ -5724,7 +5719,6 @@ static PyObject *bundle_read(const uint8_t *src, size_t n) {
     Py_DECREF(buffers);
     return NULL;
   }
-  Py_INCREF(buffers);
   it->buffers = buffers;
   it->pos = 0;
   PyObject *a[2] = {mv, (PyObject *) it};
@@ -5732,7 +5726,6 @@ static PyObject *bundle_read(const uint8_t *src, size_t n) {
   Py_ssize_t consumed = it->pos;
   Py_DECREF(it);
   Py_DECREF(mv);
-  Py_DECREF(buffers);
   if (out != NULL && consumed != (Py_ssize_t) nbuf) {
     Py_DECREF(out);
     goto corrupt;

@@ -1200,11 +1200,11 @@ def frame_and_buffer(f, a):
     return frames_report(f)[0], not a.flags.writeable, float(a.sum())
 
 
-def chan_pair():
+def chan_pair(slot_size=256):
     """An in-process channel pair (host, peer) as facade Channels."""
     from pymizu import _pymizu
 
-    h = _pymizu._channel_new(64, 256, 1 << 16, False, b"")
+    h = _pymizu._channel_new(64, slot_size, 1 << 16, False, b"")
     p, _ = _pymizu._channel_attach(h.token)
     p.ready_set()
     assert h.ready_wait(5)

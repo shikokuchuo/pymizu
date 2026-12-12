@@ -331,7 +331,7 @@ class Channel:
         x
             The value to send. ``None`` is a valid value; bytes and
             numpy arrays cross without serialization, everything else
-            is pickled (protocol 4).
+            is pickled (protocol 5).
 
         Returns
         -------

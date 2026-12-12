@@ -172,7 +172,7 @@ def test_bytearray_roundtrip_stays_exact(echo, n):
 def test_pickle_inline_reservation_boundary(n, stream_size):
     h, p = chan_pair()
     value = {b"x" * n}
-    assert len(pickle.dumps(value, protocol=4)) == stream_size
+    assert len(pickle.dumps(value, protocol=5)) == stream_size
     try:
         assert h.send(value) is None
         assert p.recv(timeout=5) == value
