@@ -1,6 +1,5 @@
 # Names the agent notes mention that live outside this repository.
 # untracked local or generated paths
-.venv-ft/
 docs/_quarto/
 docs/_site/
 docs/_site

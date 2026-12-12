@@ -2,8 +2,8 @@
 
 Python binding for libmizu: lock-free shared-memory IPC (SPSC channels and
 work-stealing task pools) via the raw CPython C API. Pre-1.0 (beta; the
-API can still change). The version is tag-derived (see Build and test).
-License: MIT.
+API can still change). The version is tag-derived
+(`dev/design/tooling.md`). License: MIT.
 
 Sibling repos, normally checked out alongside this one: `../libmizu` (the C
 core, the upstream design authority: `../libmizu/DESIGN.md`) and `../mizu`
@@ -38,16 +38,15 @@ its size budget; run it after editing them.
 
 ## Requirements
 
-- Python >= 3.11, 64-bit platform. Linux: kernel >= 5.3. macOS: 10.15
+- Python >= 3.11, 64-bit platform. Linux: kernel >= 5.3. macOS: >= 10.15
   (the parker's `UL_COMPARE_AND_WAIT_SHARED` ulock opcode). Windows: the
-  build requires clang-cl (see Build).
+  build requires clang-cl (`dev/design/tooling.md`).
 - Raw CPython C API only — no pybind11/Cython/cffi. No numpy at build
   time (buffer protocol only; numpy is imported at runtime when present,
   the `pymizu[numpy]` extra). cloudpickle is the `pymizu[cloudpickle]`
   extra.
-- Free-threaded CPython (3.13t) is out of scope for v1 — the GIL policy
-  assumes a GIL. (A local `.venv-ft/` 3.14 freethreaded venv exists for
-  exploratory checks only.)
+- Free-threaded CPython is out of scope for v1: the GIL policy assumes a
+  GIL.
 
 ## Layout
 
@@ -58,46 +57,46 @@ its size budget; run it after editing them.
   `TaskLostError` for the no-death-verdict lost task), the
   `_Caught` outcome box the collect veneer unwraps and raises, and the
   `MizuNotify` notify records bridging the core's notify endpoints to
-  asyncio (see Conventions). The
-  create/attach/join verbs share `token_valid`, `parse_ident` (the
-  test-only `_ident` override), and `handle_ctx_alloc`.
-- `src/map.c` / `src/pymap.h` — the `Pool.map` region layer (see
-  Conventions); `pymap.h` is its interface to `_pymizu.c` (capsule names,
-  the wire-type gate, registration).
+  asyncio (`dev/design/async.md`). The create/attach/join verbs share
+  `token_valid`, `parse_ident` (the test-only `_ident` override), and
+  `handle_ctx_alloc`.
+- `src/map.c` / `src/pymap.h` — the `Pool.map` region layer
+  (`dev/design/map.md`); `pymap.h` is its interface to `_pymizu.c` (capsule
+  names, the wire-type gate, registration).
 - `src/interop.c` / `src/interop_frame.c` / `src/shmframe.c` — the 'I'
   interchange codec: the value walk and builder over the core's cursor,
   the pymizu.Frame object (the type, methods, the Arrow export, the
   pickle form — `pyframe.h` carries the structs shared with the wire
   side), and the export-provenance registry (`shmframe.c`). The Arrow →
-  MIZL frame writer is the vendored core's (`arrow.c`; see
-  Conventions). `pyinterop.h` is their interface to `_pymizu.c`;
+  MIZL frame writer is the vendored core's `arrow.c`
+  (`dev/design/arrow.md`). `pyinterop.h` is their interface to `_pymizu.c`;
   `pyshmframe.h` carries the pulled-batch stream state shared by the
   frame paths.
 - `src/vendor/libmizu/` — vendored libmizu core (generated; see Vendoring).
 - `python/pymizu/` — the Python package. `child.py` / `worker.py` are the
   spawned-process entries (`python -m pymizu.child <token>`,
   `python -m pymizu.worker <suffix> <slot>`). `_r.py` holds the R-peer
-  launcher (`pymizu.r_launcher()`; see Conventions). `_aio.py` is the
-  asyncio drain half (see Conventions), `_map.py` the map orchestration,
-  `_executor.py` the `concurrent.futures` adapter. Ships `py.typed` and
-  the `_pymizu.pyi` stub as package data.
+  launcher (`pymizu.r_launcher()`; `dev/design/interop.md`). `_aio.py` is
+  the asyncio drain half (`dev/design/async.md`), `_map.py` the map
+  orchestration, `_executor.py` the `concurrent.futures` adapter. Ships
+  `py.typed` and the `_pymizu.pyi` stub as package data.
 - `tests/` — pytest; see Testing.
-- `benchmarks/` — `mizu-bench.py` (the report, asserting nothing, and the
-  row registry and runner of the managed benchmark driver; `notes.md` holds
-  the driver's per-release tables), `crosslang-map-bench.py` (the
-  cross-language map comparison), `crosslang-channel-bench.py` (the
-  cross-language channel comparison), and `mizu-stdlib-bench.py` (stdlib
-  comparison).
-  Task callables live in `benchmarks/tasks.py` (same by-reference pickle
-  reason as `tests/helpers.py`).
+- `benchmarks/` — `mizu-bench.py` is the report (it asserts nothing) and
+  also the row registry and runner for the managed benchmark driver, whose
+  per-release tables are in `notes.md`. `crosslang-map-bench.py` and
+  `crosslang-channel-bench.py` are the cross-language comparisons,
+  `mizu-stdlib-bench.py` the stdlib comparison. Task callables live in
+  `benchmarks/tasks.py` (same by-reference pickle reason as
+  `tests/helpers.py`).
 - `docs/` — the documentation site, built with
   [Great Docs](https://posit-dev.github.io/great-docs/):
   `docs/index.qmd` is the landing page, `docs/user_guide/` the
   hand-written guides (numeric prefixes order the sidebar, `guide-section`
   frontmatter groups it), `docs/great-docs.yml` the config (site/canonical
-  URLs, GitHub link, the `reference:` section list, `parser: numpy`, and the `authors:` block;
-  `CITATION.cff` sits at the repo root). The README is the short pitch;
-  the long-form details live here (as mizu keeps them in its vignettes). Builds live in `docs/_quarto/` and output in
+  URLs, GitHub link, the `reference:` section list, `parser: numpy`, and
+  the `authors:` block; `CITATION.cff` sits at the repo root). The README
+  is the short pitch; the long-form details live here (as mizu keeps them
+  in its vignettes). Builds live in `docs/_quarto/` and output in
   `docs/_site/` (both gitignored); `docs/_freeze/` is committed, so CI
   does not re-execute the guide's process-spawning examples.
 
@@ -123,7 +122,8 @@ make help    # the self-documenting developer interface: install, test,
 
 # The only regression check: a paired comparison of the working tree with a
 # ref, from two fresh builds (dev/design/tooling.md). Quote its table in the
-# pull request; never rerun it until it passes.
+# pull request; never rerun it to turn an inconclusive or regressed result
+# into a pass.
 python3 ../libmizu/tools/bench.py ab --base <ref> [--row <id> ...]
 
 great-docs build       # build the docs site (config docs/great-docs.yml)
@@ -131,53 +131,55 @@ great-docs preview     # local preview server
 great-docs check-links # validate links in the built site
 ```
 
-The `.venv` install is non-editable: after editing `python/`, reinstall
-(`pip install .`) or tests import the stale copy. After editing `src/`
-(C), use `pip install . --no-cache-dir`: the version string is unchanged
-by source edits, so pip's wheel cache silently serves the previous build
-(the install "succeeds" with the old `.so` — the tell is a test that
-fails against code you just wrote; `--no-cache-dir` is cheap insurance).
+The `.venv` install is non-editable, so reinstall after every source edit or
+the tests import the stale copy: `pip install .` after editing `python/`,
+`pip install . --no-cache-dir` after editing `src/`. A C edit does not
+change the version string, so without `--no-cache-dir` pip's wheel cache
+silently serves the previous build: the install "succeeds" with the old
+`.so`, and the tell is a test that fails against code you just wrote.
 `make install` and `python setup.py build_ext --inplace` do not have the
 problem.
 
 `.pre-commit-config.yaml` runs the standard hygiene hooks plus
 `ruff-check --fix` and `ruff-format`. The ruff version is pinned
-identically in the pre-commit rev and `dev` extra (currently 0.14.0);
-CI installs the `dev` extra, and `test_package.py` checks the two pins. A
-formatter version skew fails the `ruff format --check` gate, and the
-tree is format-clean under the pinned version (keep it that way: run
-`ruff format` before committing).
+identically in the pre-commit rev and the `dev` extra that CI installs
+(`test_package.py` checks that the two pins agree), because a formatter
+version skew fails the `ruff format --check` gate. The tree is format-clean
+under the pinned version: run `ruff format` before committing.
 
 ## Vendoring
 
-`tools/vendor-libmizu.sh` (pin in the script) flattens libmizu's `mizu.h`,
-`mizu_ext.h`, `internal.h`, `mizu_attr.h`, and all core TUs except `bytes.c`
-(upstream's C reference binding, which this binding replaces) and `ext.c` (the exported
-FFI half of `mizu_ext.h` — TUs inline their own copies from the header) —
-nothing references either's symbols — into `src/vendor/libmizu/`,
-with a VENDOR shasum record and a self-grep gate for stray sora/mori
-remnants. The manifest covers every copied source, header, and interop
-fixture: `cases.txt`, `corpus.txt`, `layout.txt`, `policy-parity.txt`, and
-`attribute-shapes.txt`. `tools/verify_vendor.py` verifies it without
-regenerating, resolves
-paths from its recorded repository base regardless of CWD, and rejects
-modified, missing, and unrecorded generated files. A dirty local re-vendor
-requires explicit opt-in and records a content-sensitive `-dirty-<digest>`
-commit pin. The pin tracks the R package's pin. The package's own TUs
-(`_pymizu.c`, `map.c`) compile against `mizu_ext.h` (the binding-author
-tier: version-pinned per libmizu minor release, may change without
-deprecation), never `internal.h` — only vendored core TUs include it.
-Vendored files are never edited by hand: changes go upstream to libmizu
-and are pulled by re-running the script (`LIBMIZU_SRC=~/r/libmizu
-tools/vendor-libmizu.sh` for a local checkout at the requested ref; a
-dirty checkout additionally needs `LIBMIZU_ALLOW_DIRTY=1`).
+`src/vendor/libmizu/` is generated: never edit it by hand. Changes go
+upstream to libmizu and land here by re-running `tools/vendor-libmizu.sh`.
+The pin is in the script and tracks the R package's pin.
+
+- The script flattens libmizu's `mizu.h`, `mizu_ext.h`, `internal.h`,
+  `mizu_attr.h` and every core TU except `bytes.c` (upstream's C reference
+  binding, which this binding replaces) and `ext.c` (the exported FFI half
+  of `mizu_ext.h`; TUs inline their own copies from the header). Nothing
+  references either's symbols. It writes a VENDOR shasum record and fails
+  on stray sora/mori remnants.
+- The manifest covers every copied source, header and interop fixture
+  (`cases.txt`, `corpus.txt`, `layout.txt`, `policy-parity.txt`,
+  `attribute-shapes.txt`). `tools/verify_vendor.py` verifies it without
+  regenerating, from any CWD, and rejects modified, missing and unrecorded
+  generated files.
+- `LIBMIZU_SRC=~/r/libmizu tools/vendor-libmizu.sh` vendors from a local
+  checkout, which must be at the requested ref. A dirty checkout also needs
+  `LIBMIZU_ALLOW_DIRTY=1`, and records a content-sensitive
+  `-dirty-<digest>` commit pin.
+- The package's own TUs compile against `mizu_ext.h` (the binding-author
+  tier: version-pinned per libmizu minor release, may change without
+  deprecation), never `internal.h`; only the vendored core TUs include it.
 
 ## Rules and conventions
 
 - For every new wire-format, ordering, lifetime, or memory-safety invariant,
   add a test, assertion, or other executable check.
 - Use `PYMIZU_ASSERT` (`src/pymizu_assert.h`) instead of ordinary C `assert`
-  in binding sources. Rebuild release before any benchmark report; never
+  in binding sources.
+- Benchmarks: rebuild release before any benchmark report. The only
+  regression verdict is the `ab` comparison (Build and test); never
   hand-edit a benchmark record file or the generated tables in
   `benchmarks/notes.md`.
 - Sentinels map to Python singletons; `MIZU_ERR` maps to an exception
@@ -218,6 +220,7 @@ dirty checkout additionally needs `LIBMIZU_ALLOW_DIRTY=1`).
 - Commit messages: a short single-line summary, no body — describe the
   change, don't enumerate every file or edit.
 - PR descriptions: brief, tidyverse-style plain English.
+- Only push when the user explicitly requests it.
 
 ## Testing
 
