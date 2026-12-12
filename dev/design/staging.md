@@ -134,7 +134,34 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    list/tuple/dict level of those, capped at 64 elements. Exact-type
    checks throughout, so subclasses keep their pickle semantics;
    anything else falls back.
-9. Pickle protocol 4 over INLINE/ARENA/SHM_RAW.
+9. The generic same-language fallback uses one protocol-5 dump, one memo and
+   one buffer callback. A buffer whose `PickleBuffer.raw()` view is below
+   1 KiB stays in band; a `BufferError` from `raw()` also keeps that buffer
+   in band, with no reducer retry. With no exports, the plain pickle stream
+   (`MIZU_PYMIZU_PICKLE_MAGIC` 0x80) rides INLINE/ARENA/SHM_RAW. Otherwise
+   the exports and stream form a
+   self-contained bundle (`MIZU_PYMIZU_BUNDLE_MAGIC` 0x51 'Q'):
+
+   ```text
+   u8  'Q'
+   u8  form                      # zero
+   u64 pickle_stream_len         # little endian
+   u8  pickle_stream[pickle_stream_len]
+   u64 nbuf                      # at least one
+   u64 length[nbuf]
+   u8  buffer_bytes[]            # packed spans in callback order
+   ```
+
+   The complete envelope uses one ordinary INLINE/ARENA/SHM_RAW reservation,
+   with checked sizes and no offsets, padding, checkout, named region or
+   region owner. The reader validates the table and exact span consumption
+   before allocating, copies each span into a separately owned writable
+   `bytearray`, and calls stock `pickle.loads(..., buffers=...)` with a
+   counting iterator. Buffer underflow and unused entries after a successful
+   load are corrupt; user reconstruction exceptions propagate unchanged.
+   Exported bytes are copied into the carrier after the dump, so a reducer
+   that mutates an earlier export during the same dump has protocol-5
+   out-of-band snapshot semantics.
 
 The core's `mizu_stage_bytes` owns INLINE/ARENA/SHM_RAW reservation;
 `mizu_py_stage_reserve` adds only Python overflow/error translation, and
@@ -157,6 +184,6 @@ channels and mixed-language pool/map paths — and serves only the
 non-identity dtypes (uint64 converts to INT64 exactly through
 `INT64_MAX`, then warns to `MIZU_NA_INT64`; narrow ints widen; bool
 byte-expands). Reads dispatch on
-the first byte across the three magics; R streams get an informative
+the first byte across the registered magics; R streams get an informative
 "R payload" error. `_read_stream` exposes the stream parser for
 tests.

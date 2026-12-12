@@ -61,6 +61,13 @@ driver and its spawned workers. `tests/test_prune.py` hard-kills a
 creator to test `prune()`; `tests/test_trace.py` covers the trace hook;
 `tests/test_arrow.py` covers the Arrow exchange.
 
+`tests/test_bundle.py` covers the self-contained protocol-5 generic fallback:
+inline and spilled channel sends, worker results, rejected task frames,
+single-dump reducers, writable buffers and malformed envelope/buffer
+consumption. `tests/test_no_numpy.py` also proves built-in-only bundle receipt
+without importing numpy, and `tests/test_no_cloudpickle.py` covers the same
+generic fallback through stock pickle.
+
 `tests/test_aio.py` covers the asyncio surface: `asyncio.run` unit
 legs, the edge-trigger accounting (`notify_sends` on `Channel.info()`
 and `Pool.dump()["local"]` — an in-process channel pair publishes from

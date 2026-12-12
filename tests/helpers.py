@@ -10,6 +10,7 @@ import array
 import ctypes
 import gc
 import os
+import pickle
 import random
 import sys
 import threading
@@ -347,6 +348,62 @@ class FailOnUnpickle:
         return (_fail_on_unpickle, ())
 
 
+def _fail_on_unpickle_buffer(_):
+    _fail_on_unpickle()
+
+
+class FailOnUnpickleBuffer:
+    def __reduce__(self):
+        return (
+            _fail_on_unpickle_buffer,
+            (pickle.PickleBuffer(bytearray(b"x" * 2048)),),
+        )
+
+
+class ReduceOnce:
+    reduce_calls = 0
+
+    def __init__(self, data):
+        self.data = bytearray(data)
+
+    def __reduce__(self):
+        type(self).reduce_calls += 1
+        return (ReduceOnce, (pickle.PickleBuffer(self.data),))
+
+
+def _exit_on_unpickle_buffer(_):
+    raise SystemExit(0)
+
+
+class ExitOnUnpickleBuffer:
+    def __reduce__(self):
+        return (
+            _exit_on_unpickle_buffer,
+            (pickle.PickleBuffer(bytearray(b"x" * 2048)),),
+        )
+
+
+class _MutateOnReduce:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def __reduce__(self):
+        self.owner.data[0] = 99
+        return (str, ("late",))
+
+
+class SnapshotBox:
+    def __init__(self, data, label):
+        self.data = bytearray(data)
+        self.label = label
+
+    def __reduce__(self):
+        return (
+            SnapshotBox,
+            (pickle.PickleBuffer(self.data), _MutateOnReduce(self)),
+        )
+
+
 class ExitOnUnpickle:
     """A deterministic control-flow decline: unpickling calls sys.exit(0),
     raising SystemExit on the host — the BaseException tier a channel read
@@ -417,6 +474,14 @@ def big_array(n):
     import numpy as np
 
     return np.arange(n, dtype=np.float64)
+
+
+def make_nd_array():
+    return np.arange(120000, dtype=np.float64).reshape(300, 400)
+
+
+def array_and_data_len(a, box):
+    return float(a.sum() + len(box.data))
 
 
 def ret_int64_array():
@@ -1135,11 +1200,11 @@ def frame_and_buffer(f, a):
     return frames_report(f)[0], not a.flags.writeable, float(a.sum())
 
 
-def chan_pair():
+def chan_pair(slot_size=256):
     """An in-process channel pair (host, peer) as facade Channels."""
     from pymizu import _pymizu
 
-    h = _pymizu._channel_new(64, 256, 1 << 16, False, b"")
+    h = _pymizu._channel_new(64, slot_size, 1 << 16, False, b"")
     p, _ = _pymizu._channel_attach(h.token)
     p.ready_set()
     assert h.ready_wait(5)

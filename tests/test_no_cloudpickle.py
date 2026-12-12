@@ -36,8 +36,21 @@ def test_submit_without_cloudpickle(tmp_path):
     _run_without_cloudpickle(
         tmp_path,
         """
+        import numpy as np
+
         import pymizu
-        from tests.helpers import identity
+        from tests.helpers import chan_pair, identity
+
+        host, peer = chan_pair()
+        try:
+            value = np.arange(4096, dtype=np.float64).reshape(64, 64)
+            assert host.send(value) is None
+            out = peer.recv(timeout=5)
+            np.testing.assert_array_equal(out, value)
+            assert out.flags.writeable
+        finally:
+            host.destroy()
+            peer.destroy()
 
         p = pymizu.Pool.create(1)
         try:

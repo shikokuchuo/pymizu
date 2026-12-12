@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 import pytest
-from tests.helpers import chan_pair, foreign_pair, raw_pool
+from tests.helpers import ReduceOnce, chan_pair, foreign_pair, raw_pool
 
 import pymizu
 from pymizu import _pymizu
@@ -236,6 +236,29 @@ def test_core_spill_failure_is_unpublished_and_next_send_succeeds():
     finally:
         p.destroy()
         h.destroy()
+
+
+def test_bundle_spill_failure_is_unpublished_with_one_dump():
+    host, peer = chan_pair()
+    ReduceOnce.reduce_calls = 0
+    value = ReduceOnce(bytes(range(256)) * 512)
+    try:
+        before = _pymizu._test_fail_hits("stage-bytes-spill")
+        _pymizu._test_fail("stage-bytes-spill")
+        with pytest.raises(
+            pymizu.MizuError, match="injected byte-stream spill"
+        ):
+            host.send(value)
+        assert _pymizu._test_fail_hits("stage-bytes-spill") == before + 1
+        assert ReduceOnce.reduce_calls == 1
+        assert peer.recv(timeout=0) is pymizu.TIMEOUT
+        host.send(value)
+        out = peer.recv(timeout=5)
+        assert out.data == value.data
+        assert ReduceOnce.reduce_calls == 2
+    finally:
+        host.destroy()
+        peer.destroy()
 
 
 def test_reservation_alignment_overflow_is_unpublished_and_recovers():
