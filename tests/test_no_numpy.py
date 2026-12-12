@@ -53,6 +53,34 @@ def _run_with_numpy_stub(tmp_path, stub, script):
     assert res.returncode == 0, res.stderr
 
 
+def test_bytearray_channel_and_task_without_numpy(tmp_path):
+    _run_without_numpy(
+        tmp_path,
+        """
+        import pymizu
+        from pymizu import _map
+        from tests.helpers import ECHO_PEER, identity
+
+        assert _map._np is None
+        ch = pymizu.Channel.create(ECHO_PEER)
+        pool = pymizu.Pool.create(1)
+        try:
+            for n in (3, pymizu._pymizu.MIZU_ZC_FLOOR_RAW + 1):
+                value = bytearray(i % 251 for i in range(n))
+                ch.send(value)
+                out = ch.recv(timeout=10)
+                assert type(out) is bytearray and out == value
+                assert not memoryview(out).readonly
+                out = pool.submit(identity, value).collect(timeout=10)
+                assert type(out) is bytearray and out == value
+                assert not memoryview(out).readonly
+        finally:
+            pool.stop()
+            ch.close()
+        """,
+    )
+
+
 def test_map_int64_without_numpy(tmp_path):
     _run_without_numpy(
         tmp_path,

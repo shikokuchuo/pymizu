@@ -51,6 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Pool.submit()` now runs the intended callable when a function's module or
+  qualified name has been changed. Cloudpickle's by-value registration is
+  also honored when submitting functions.
+- Python channel and task round trips now preserve `bytearray` values as
+  writable `bytearray` objects.
+- Malformed incoming payloads are now rejected cleanly instead of being
+  misreported as missing or returning unrelated data.
 - A cancelled task now releases the shared memory of its arguments at the
   pool's next submit. Repeated cancels no longer accumulate it.
 - Fixed incorrect `Pool.map(stream=True)` results for typed buffer inputs such

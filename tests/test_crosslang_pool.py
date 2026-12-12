@@ -14,7 +14,7 @@ import sys
 import time
 
 import pytest
-from tests.helpers import CAPS_R, raw_pool, wait_until
+from tests.helpers import CAPS_R, raw_pool, region_name, wait_until
 
 import pymizu
 from pymizu import _pymizu
@@ -326,7 +326,7 @@ def test_ref_to_a_vanished_region_fails_the_task(r_pool):
     stream = _pymizu._write_task(
         "base::mean",
         0,
-        (_pymizu._IxRef("/mizu_0_0"),),
+        (_pymizu._IxRef(region_name("0_0")),),
         {},
         _pymizu.MIZU_LANG_R,
         ident,

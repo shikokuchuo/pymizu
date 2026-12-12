@@ -205,9 +205,13 @@ dirty checkout additionally needs `LIBMIZU_ALLOW_DIRTY=1`).
   condition in a comment.
 - `CHANGELOG.md` (Keep a Changelog) entries are user-facing: the observable
   symptom or behavior and its trigger, never the internal mechanism (name
-  the verb that hung, not the lock that raced), and no performance numbers
-  (write "Faster X on Y"; the evidence is the `ab` table in the pull
-  request).
+  the verb that hung, not the lock that raced). Before committing, re-read
+  every new entry without the diff: if it explains how the fix works or
+  requires implementation knowledge, rewrite it around the affected public
+  operation, its trigger and the observable result. Public API names are
+  allowed; implementation-only vocabulary is not. Entries carry no
+  performance numbers (write "Faster X on Y"; the evidence is the `ab` table
+  in the pull request).
 - Docs prose: plain wording in running prose (README, guides, public
   docstrings), but keep the "term — gloss" em-dashes in bullets, definition
   lists and tables.

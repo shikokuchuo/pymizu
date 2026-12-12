@@ -26,6 +26,14 @@ FOREIGN_SLOT = 1024
 FOREIGN_ARENA = 1 << 16
 CHURN_FALLBACK = sys.platform == "linux"
 
+
+def region_name(suffix):
+    prefix = "Local\\mizu_" if os.name == "nt" else "/mizu_"
+    if isinstance(suffix, bytes):
+        return prefix.encode() + suffix
+    return prefix + suffix
+
+
 try:
     import numpy as np
 except ImportError:
@@ -211,6 +219,29 @@ def square(x):
 
 def identity(x):
     return x
+
+
+def registry_value():
+    return "reference"
+
+
+def _pep562_value():
+    return "pep562"
+
+
+_pep562_value.__qualname__ = "pep562_value"
+
+
+class TaskNamespace:
+    @staticmethod
+    def nested_value():
+        return "nested"
+
+
+def __getattr__(name):
+    if name == "pep562_value":
+        return _pep562_value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def batch_result(values):

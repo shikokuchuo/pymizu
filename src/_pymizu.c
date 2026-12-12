@@ -30,6 +30,11 @@ PyAPI_DATA(PyTypeObject) PyFunction_Type;
 #include "pyinterop.h"
 #include "pyframe.h"     /* the Frame type and column block (FRAMEREF) */
 #include "pyshmframe.h"
+
+/* The vendored core's wire-name validator; binding TUs still include only
+   the public and binding-author headers. */
+int mizu_name_valid(const char *name);
+
 #ifdef MIZU_TEST_HOOKS
 #include "test_hooks.h"
 #endif
@@ -118,6 +123,7 @@ PyObject *mizu_py_str_arrow_c_stream;
    Unicode one, the kwnames contract's interned-name fast case). */
 static PyObject *mizu_py_str_module;      /* __module__ */
 static PyObject *mizu_py_str_qualname;    /* __qualname__ */
+static PyObject *mizu_py_str_cloudpickle;
 static PyObject *mizu_py_str_base;
 PyObject *mizu_py_str_dtype;
 PyObject *mizu_py_str_fortran;            /* F */
@@ -547,7 +553,9 @@ int mizu_py_wire_type_of_fmt(const char *f, Py_ssize_t itemsize) {
    units-carrying subclass its units, a bytes subclass its type. The exact
    base types (bytes, bytearray, memoryview, array.array, numpy.ndarray,
    numpy's own scalar types), and any exporter subclassing none of them (a
-   pyarrow.Buffer), stay raw. numpy and array are looked up in sys.modules
+   pyarrow.Buffer), pass this gate. Same-language staging separately keeps
+   exact bytearray on pickle to preserve its type. numpy and array are
+   looked up in sys.modules
    through the module dict: neither can have produced an instance unless
    already imported, and staging must not import numpy for non-numpy
    users. The type objects are cached on first sight; the hot path pays
@@ -1385,12 +1393,60 @@ static mizu_py_stage_rc stage_scalar_fast(PyObject *obj, mizu_slot_hdr *hdr,
 
 // Task frames ------------------------------------------------------------------
 
+static PyObject *fn_resolve(PyObject *mod, PyObject *qual);
+
+/* cloudpickle's public registry query, consulted only when it is already
+   loaded. Parent-module registrations cover their descendants. */
+static int fn_by_value_registered(PyObject *mod) {
+  PyObject *mods = PyImport_GetModuleDict();
+  PyObject *cp = PyDict_GetItemWithError(mods, mizu_py_str_cloudpickle);
+  if (cp == NULL || cp == Py_None) {
+    PyErr_Clear();
+    return 0;
+  }
+  Py_INCREF(cp);   /* the registry call may run a module __getattr__ */
+  PyObject *registry =
+    PyObject_CallMethod(cp, "list_registry_pickle_by_value", NULL);
+  Py_DECREF(cp);
+  if (registry == NULL) {
+    PyErr_Clear();
+    return 0;
+  }
+  PyObject *name = Py_NewRef(mod);
+  int rc = 0;
+  for (;;) {
+    rc = PySet_Contains(registry, name);
+    if (rc != 0) break;
+    Py_ssize_t i = PyUnicode_GetLength(name);
+    if (i < 0) {
+      rc = -1;
+      break;
+    }
+    while (i > 0 && PyUnicode_ReadChar(name, i - 1) != '.') i--;
+    if (i == 0) break;
+    PyObject *parent = PyUnicode_Substring(name, 0, i - 1);
+    Py_DECREF(name);
+    if (parent == NULL) {
+      rc = -1;
+      name = NULL;
+      break;
+    }
+    name = parent;
+  }
+  Py_XDECREF(name);
+  Py_DECREF(registry);
+  if (rc < 0) {
+    PyErr_Clear();
+    return 0;
+  }
+  return rc;
+}
+
 /* The by-reference gate: an exact function or builtin whose qualname is a
    plain attribute path (no '<locals>', no '<lambda>') in a module that is
-   not '__main__' — the worker's __main__ is pymizu.worker, not the
-   submitter's script, so a same-named attribute there would resolve
-   successfully but wrongly. Returns 0 with owned references, -1 not
-   referenceable (no error set). */
+   not '__main__', and whose fresh resolution is the submitted object.
+   cloudpickle-registered modules always use its by-value encoding. Returns
+   0 with owned references, -1 not referenceable (no error set). */
 static int fn_ref_parts(PyObject *fn, PyObject **mod_out, PyObject **qual_out) {
   if (!PyFunction_CheckExact(fn) && !PyCFunction_CheckExact(fn)) return -1;
   PyObject *mod = NULL, *qual = NULL;
@@ -1413,6 +1469,17 @@ static int fn_ref_parts(PyObject *fn, PyObject **mod_out, PyObject **qual_out) {
     ok = m != NULL && q != NULL && strcmp(m, "__main__") != 0 &&
          strchr(q, '<') == NULL;
     if (m == NULL || q == NULL) PyErr_Clear();
+  }
+  if (ok && fn_by_value_registered(mod)) ok = 0;
+  if (ok) {
+    PyObject *resolved = fn_resolve(mod, qual);
+    if (resolved == NULL) {
+      PyErr_Clear();
+      ok = 0;
+    } else {
+      ok = resolved == fn;
+      Py_DECREF(resolved);
+    }
   }
   if (!ok) {
     Py_DECREF(mod);
@@ -1473,14 +1540,15 @@ static void frame_plan_clear(frame_plan *fp) {
 
 /* Buffer leaf, size pass: the same gate as stage_raw (wire_type_of, the
    zc floor, the churn snapshot), and the same subclass rejection — a
-   MaskedArray argument keeps its mask on the plain-tuple pickle fallback.
+   MaskedArray argument keeps its mask, and an exact bytearray its type,
+   on the plain-tuple pickle fallback.
    The open view is carried into the write pass (one buffer negotiation
    per leaf, and the write reads the very bytes this pass counted — the
    buffer protocol permits a different buffer per GetBuffer call); the
    GIL is held across the stage and no user code runs between the passes,
    so holding it is legal. 0 ok, -1 reject. */
 static int frame_buf_size(PyObject *o, frame_plan *fp) {
-  if (buffer_subclass_reject(o)) return -1;
+  if (PyByteArray_CheckExact(o) || buffer_subclass_reject(o)) return -1;
   Py_buffer v;
   if (PyObject_GetBuffer(o, &v, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) < 0) {
     PyErr_Clear();
@@ -2428,7 +2496,8 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     if (stage_raw(&v, MIZU_TYPE_RAW, hdr, payload, inline_max, h) == 0)
       return 0;
   }
-  if (PyObject_CheckBuffer(obj) && !buffer_subclass_reject(obj)) {
+  if (PyObject_CheckBuffer(obj) && !buffer_subclass_reject(obj) &&
+      (foreign || !PyByteArray_CheckExact(obj))) {
     Py_buffer v;
     /* not PyBUF_CONTIG (it implies WRITABLE): a read-only buffer — a
        zero-copy view echoing back — stages fine; contiguity is verified
@@ -4432,9 +4501,18 @@ fail:
    means the producer died; propagate via ctx->gone. */
 static MizuShmOwner *open_region_owner(const uint8_t *name, uint32_t name_len,
                                        mizu_read_ctx *ctx) {
+  if (name_len == 0 || name_len >= MIZU_NAME_MAX ||
+      memchr(name, '\0', name_len) != NULL) {
+    PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
+    return NULL;
+  }
   char buf[MIZU_NAME_MAX];
   memcpy(buf, name, name_len);
   buf[name_len] = '\0';
+  if (!mizu_name_valid(buf)) {
+    PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
+    return NULL;
+  }
   /* ctx is NULL on the map descriptor's resolve: no cache, no gone signal —
      the open is the counted add either way */
   MizuViewCache *vc = ctx != NULL ? (MizuViewCache *) ctx->binding_ctx : NULL;
@@ -5032,23 +5110,32 @@ static PyObject *frame_read_leaf(const uint8_t **p, const uint8_t *end,
    resolution failure (a missing module on the worker) raises normally —
    inside py_exec's read_impl call it becomes the task's ERR envelope via
    the publish_exc discipline. */
-static PyObject *fn_resolve(PyObject *mod, PyObject *qual) {
-  PyObject *obj = PyImport_GetModule(mod);  /* new ref; NULL, no error, on miss */
-  if (obj == Py_None) {                     /* None sentinel: a miss — the */
-    Py_DECREF(obj);                         /* machinery raises its proper */
-    obj = NULL;                             /* "import halted" ImportError */
-  }
-  if (obj == NULL) {
-    if (PyErr_Occurred()) return NULL;
-    const char *name = PyUnicode_AsUTF8(mod);
-    if (name == NULL) return NULL;
-    obj = PyImport_ImportModule(name);      /* first-ever import: full machinery */
-    if (obj == NULL) return NULL;
-  }
+/* Consumes the owned module reference and returns the owned path leaf. */
+static PyObject *fn_qual_walk(PyObject *obj, PyObject *qual) {
   Py_ssize_t qi = 0, qn = PyUnicode_GetLength(qual);
   if (qn < 0) {
     Py_DECREF(obj);
     return NULL;
+  }
+  if (qn > 0 && PyModule_CheckExact(obj) && PyUnicode_CheckExact(qual)) {
+    Py_ssize_t dot = PyUnicode_FindChar(qual, '.', 0, qn, 1);
+    if (dot == -2) {
+      Py_DECREF(obj);
+      return NULL;
+    }
+    if (dot < 0) {
+      PyObject *dict = PyModule_GetDict(obj);   /* borrowed */
+      PyObject *next = PyDict_GetItemWithError(dict, qual);
+      if (next != NULL) {
+        Py_INCREF(next);
+        Py_DECREF(obj);
+        return next;
+      }
+      if (PyErr_Occurred()) {
+        Py_DECREF(obj);
+        return NULL;
+      }
+    }
   }
   while (qi < qn) {
     Py_ssize_t dot = qi;
@@ -5067,6 +5154,29 @@ static PyObject *fn_resolve(PyObject *mod, PyObject *qual) {
     qi = dot + 1;
   }
   return obj;
+}
+
+static PyObject *fn_resolve(PyObject *mod, PyObject *qual) {
+  PyObject *obj;
+  if (PyUnicode_CheckExact(mod)) {
+    PyObject *mods = PyImport_GetModuleDict();
+    obj = PyDict_GetItemWithError(mods, mod);   /* borrowed */
+    Py_XINCREF(obj);
+  } else {
+    obj = PyImport_GetModule(mod);   /* new ref; NULL, no error, on miss */
+  }
+  if (obj == Py_None) {                     /* None sentinel: a miss — the */
+    Py_DECREF(obj);                         /* machinery raises its proper */
+    obj = NULL;                             /* "import halted" ImportError */
+  }
+  if (obj == NULL) {
+    if (PyErr_Occurred()) return NULL;
+    const char *name = PyUnicode_AsUTF8(mod);
+    if (name == NULL) return NULL;
+    obj = PyImport_ImportModule(name);      /* first-ever import: full machinery */
+    if (obj == NULL) return NULL;
+  }
+  return fn_qual_walk(obj, qual);
 }
 
 /* The task frame: fn kind byte (0 by reference, 1 pickled), the args
@@ -11566,6 +11676,7 @@ PyInit__pymizu(void)
     PyUnicode_InternFromString("__arrow_c_stream__");
   mizu_py_str_module = PyUnicode_InternFromString("__module__");
   mizu_py_str_qualname = PyUnicode_InternFromString("__qualname__");
+  mizu_py_str_cloudpickle = PyUnicode_InternFromString("cloudpickle");
   mizu_py_str_base = PyUnicode_InternFromString("base");
   mizu_py_str_dtype = PyUnicode_InternFromString("dtype");
   mizu_py_str_fortran = PyUnicode_InternFromString("F");
@@ -11588,7 +11699,8 @@ PyInit__pymizu(void)
   if (mizu_py_str_arrow_c_array == NULL ||
       mizu_py_str_arrow_c_stream == NULL ||
       mizu_py_str_module == NULL || mizu_py_str_qualname == NULL ||
-      mizu_py_str_base == NULL || mizu_py_str_dtype == NULL ||
+      mizu_py_str_cloudpickle == NULL || mizu_py_str_base == NULL ||
+      mizu_py_str_dtype == NULL ||
       mizu_py_str_fortran == NULL ||
       mizu_py_str_str == NULL || mizu_py_str_view == NULL ||
       mizu_py_str_empty == NULL ||

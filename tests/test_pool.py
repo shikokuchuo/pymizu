@@ -1074,10 +1074,11 @@ def test_task_corrupt_shape_is_the_task_error():
 
 
 def _phantom_fn():
-    return 42  # never runs: its reference must not resolve on the worker
+    return 42
 
 
-def test_task_fn_reference_module_gone():
+def test_task_fn_missing_module_pickles():
+    pytest.importorskip("cloudpickle")
     h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
@@ -1092,8 +1093,7 @@ def test_task_fn_reference_module_gone():
             target=lambda: (wk.run(), wk.leave()), daemon=True
         )
         loop.start()
-        with pytest.raises(pymizu.TaskError, match="mizu_phantom_mod"):
-            t.collect(timeout=10)
+        assert t.collect(timeout=10) == 42
         pool.stop()
         loop.join(timeout=10)
         wk.destroy()
@@ -1101,8 +1101,8 @@ def test_task_fn_reference_module_gone():
         h.destroy()
 
 
-def test_task_fn_reference_attr_gone():
-    # the module imports on the worker but the qualname's attribute is gone
+def test_task_fn_missing_attr_pickles():
+    pytest.importorskip("cloudpickle")
     h = raw_pool()
     try:
         wk = _pymizu._pool_worker_join(h.token, 0)
@@ -1119,8 +1119,7 @@ def test_task_fn_reference_attr_gone():
         )
         loop.start()
         try:
-            with pytest.raises(pymizu.TaskError, match="AttributeError"):
-                t.collect(timeout=10)
+            assert t.collect(timeout=10) == 42
         finally:
             del sys.modules["mizu_phantom_mod"]
         pool.stop()
