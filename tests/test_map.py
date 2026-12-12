@@ -47,6 +47,7 @@ from tests.helpers import (
     rand_shift,
     raw_pool,
     region_n,
+    region_name,
     scalar_cplx,
     scalar_double,
     scale_add,
@@ -1755,9 +1756,8 @@ def test_map_stage_under_fd_starvation():
 def test_map_open_rejects_a_non_map_region():
     h = pymizu._pymizu._channel_new(64, 1024, 1 << 16, False, b"")
     try:
-        prefix = "Local\\mizu_" if os.name == "nt" else "/mizu_"
         with pytest.raises(pymizu.MizuError, match="invalid map region"):
-            pymizu._pymizu._map_open(prefix + h.token)
+            pymizu._pymizu._map_open(region_name(h.token))
     finally:
         h.destroy()
 
@@ -1808,7 +1808,7 @@ def test_map_open_unknown_region():
     with pytest.raises(
         pymizu.ShmError, match="cannot open map region"
     ) as exc_info:
-        pymizu._pymizu._map_open("/mizu_no_such_region_0000")
+        pymizu._pymizu._map_open(region_name("no_such_region_0000"))
     assert exc_info.value.bytes is None  # an open failure carries no size
 
 

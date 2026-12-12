@@ -26,6 +26,14 @@ FOREIGN_SLOT = 1024
 FOREIGN_ARENA = 1 << 16
 CHURN_FALLBACK = sys.platform == "linux"
 
+
+def region_name(suffix):
+    prefix = "Local\\mizu_" if os.name == "nt" else "/mizu_"
+    if isinstance(suffix, bytes):
+        return prefix.encode() + suffix
+    return prefix + suffix
+
+
 try:
     import numpy as np
 except ImportError:

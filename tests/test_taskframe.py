@@ -571,11 +571,6 @@ def _s(x):
     return b"s" + len(b).to_bytes(4, "little") + b
 
 
-def _region_name(suffix):
-    prefix = b"Local\\mizu_" if os.name == "nt" else b"/mizu_"
-    return prefix + suffix
-
-
 def _task_stream(fn_kind, fn_bytes, args_bytes, kwargs_bytes):
     return b"Pk" + bytes([fn_kind]) + fn_bytes + args_bytes + kwargs_bytes
 
@@ -645,8 +640,8 @@ def test_read_stream_corrupt_frames():
     )
     with pytest.raises(pymizu.MizuError, match="corrupt"):
         _read_stream(stream)
-    short_name = _region_name(b"short")
-    dead_name = _region_name(b"dead_1")
+    short_name = helpers.region_name(b"short")
+    dead_name = helpers.region_name(b"dead_1")
     # a BUFREF leaf with a truncated name
     stream = (
         b"Pk\x00"
@@ -710,9 +705,9 @@ def test_read_stream_corrupt_frames():
 @pytest.mark.parametrize(
     "name",
     [
-        _region_name(b"nothex_1"),
-        _region_name(b"dead_1") + b"\x00alias",
-        _region_name(b"a" * _pymizu.MIZU_NAME_MAX),
+        helpers.region_name(b"nothex_1"),
+        helpers.region_name(b"dead_1") + b"\x00alias",
+        helpers.region_name(b"a" * _pymizu.MIZU_NAME_MAX),
     ],
     ids=["grammar", "embedded-nul", "overlong"],
 )
@@ -740,14 +735,14 @@ def test_bufref_name_validation_precedes_view_cache():
             p.recv(timeout=10)
 
         stream = _bufref_task_stream(
-            _region_name(b"nothex_1"), n=0, type_=_pymizu.MIZU_TYPE_VEC
+            helpers.region_name(b"nothex_1"), n=0, type_=_pymizu.MIZU_TYPE_VEC
         )
         assert _pymizu._channel_send_raw(h._h, stream) is None
         with pytest.raises(pymizu.MizuError, match="corrupt payload slot"):
             p.recv(timeout=10)
 
         stream = _bufref_task_stream(
-            _region_name(b"dead_1"), n=0, type_=_pymizu.MIZU_TYPE_VEC
+            helpers.region_name(b"dead_1"), n=0, type_=_pymizu.MIZU_TYPE_VEC
         )
         assert _pymizu._channel_send_raw(h._h, stream) is None
         with pytest.raises(pymizu.MizuError, match="payload region vanished"):
