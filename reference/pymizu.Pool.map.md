@@ -4,7 +4,7 @@ Map `fn` over `x` on the pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1354)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1358)
 
 ``` python
 Pool.map(
@@ -75,7 +75,7 @@ With a spec, a non-portable constant or element at stage time.
 
 ## Details
 
-One call writes `fn`, the constant `args`/`kwargs`, and `x` to shared memory once (or sends them inside chunk tasks when small), then submits one *runner* task per live worker. Runners claim adaptively sized element batches off a shared counter. A C-contiguous buffer of a supported dtype (float64/int32/int64/complex128/uint8) travels as bare bytes, and each worker wraps it once and indexes into it per element.
+One call writes `fn`, the constant `args`/`kwargs`, and `x` to shared memory once (or sends them inside chunk tasks when small), then submits one *runner* task per live worker. Runners claim adaptively sized element batches off a shared counter. A C-contiguous buffer of a supported dtype (float64/int32/int64/complex128/uint8) travels as bare bytes, and each worker wraps it once and indexes into it per element. On a native, non-streaming map, any other exact, C-contiguous, non-object numpy array travels whole with the map's description. Each chunk or worker deserializes a private copy; N-D elements are writable views of that copy, not views of shared memory.
 
 A [`Frame`](../reference/Frame.md#pymizu.Frame) as `x` maps over its columns: the map has one element per column, in column order, and `fn` receives each column in its [`to_dict()`](../reference/Frame.md#pymizu.Frame.to_dict) form. A frame larger than about 32 KiB crosses in shared memory, written at most once and not at all when the frame was itself received that way. Its numeric columns then arrive as read-only views of the shared pages, so `fn` must copy a column before writing to it. Each worker builds only the columns it runs. A smaller frame, or one with a complex column, travels with the map's description instead, and its columns arrive as private copies. The two forms can differ in dtype for a column with nulls, as [to_dict()](../reference/Frame.md#pymizu.Frame.to_dict) does on either side of that size. Only an exact [Frame](../reference/Frame.md#pymizu.Frame) maps this way: a pyarrow or polars table is an ordinary iterable. A frame source needs Python workers and does not stream.
 

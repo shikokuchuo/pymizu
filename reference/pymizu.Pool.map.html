@@ -87,7 +87,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-346bf5bd222a95c0734939e453a2d7e7.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-4662582e0a415e24cad6831e0839e2fd.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -235,7 +235,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1354" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1134-L1358" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Pool</span><span class="op">.</span><span class="fu">map</span>(</span>
@@ -335,7 +335,7 @@ With a spec, a non-portable constant or element at stage time.
 </section>
 <section id="details" class="level2 doc-details">
 <h2 class="doc-details anchored" data-anchor-id="details">Details</h2>
-<p>One call writes <code>fn</code>, the constant <code>args</code>/<code>kwargs</code>, and <code>x</code> to shared memory once (or sends them inside chunk tasks when small), then submits one <em>runner</em> task per live worker. Runners claim adaptively sized element batches off a shared counter. A C-contiguous buffer of a supported dtype (float64/int32/int64/complex128/uint8) travels as bare bytes, and each worker wraps it once and indexes into it per element.</p>
+<p>One call writes <code>fn</code>, the constant <code>args</code>/<code>kwargs</code>, and <code>x</code> to shared memory once (or sends them inside chunk tasks when small), then submits one <em>runner</em> task per live worker. Runners claim adaptively sized element batches off a shared counter. A C-contiguous buffer of a supported dtype (float64/int32/int64/complex128/uint8) travels as bare bytes, and each worker wraps it once and indexes into it per element. On a native, non-streaming map, any other exact, C-contiguous, non-object numpy array travels whole with the map’s description. Each chunk or worker deserializes a private copy; N-D elements are writable views of that copy, not views of shared memory.</p>
 <p>A <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a> as <code>x</code> maps over its columns: the map has one element per column, in column order, and <code>fn</code> receives each column in its <a href="../reference/Frame.html#pymizu.Frame.to_dict" class="gdls-link"><code>to_dict()</code></a> form. A frame larger than about 32 KiB crosses in shared memory, written at most once and not at all when the frame was itself received that way. Its numeric columns then arrive as read-only views of the shared pages, so <code>fn</code> must copy a column before writing to it. Each worker builds only the columns it runs. A smaller frame, or one with a complex column, travels with the map’s description instead, and its columns arrive as private copies. The two forms can differ in dtype for a column with nulls, as <a href="../reference/Frame.html#pymizu.Frame.to_dict" class="gdls-link gdls-code">to_dict()</a> does on either side of that size. Only an exact <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link gdls-code">Frame</a> maps this way: a pyarrow or polars table is an ordinary iterable. A frame source needs Python workers and does not stream.</p>
 <p><code>seed</code> gives every element a deterministic stream of the stdlib <code>random</code> module. Element <code>i</code> runs under <code>random.seed(SHA-256(seed_bytes + key.to_bytes(8, "little")))</code>, where <code>key = i + offset</code>. The default <code>offset</code> is 0. Pass <code>seed=(seed, offset)</code> to shift every stream for maps split across runs or processes. Chunking, worker count, and steal order do not change the streams.</p>
 <p>For deterministic numpy draws, call <a href="../reference/current_rng.html#pymizu.current_rng" class="gdls-link"><code>current_rng()</code></a> inside the task. It returns the element’s <code>numpy.random.Generator</code>, created on first call from the same seed. Its derivation is separate from the stdlib stream. The legacy <code>np.random.*</code> functions draw from the worker’s shared global RandomState and stay order-dependent. The map does not seed other RNG libraries.</p>
@@ -356,7 +356,7 @@ With a spec, a non-portable constant or element at stage time.
 <span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="op">&gt;&gt;&gt;</span> results</span>
 <span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>[<span class="dv">5</span>, <span class="dv">4</span>, <span class="dv">3</span>, <span class="dv">2</span>, <span class="dv">1</span>, <span class="dv">0</span>, <span class="dv">1</span>, <span class="dv">2</span>, <span class="dv">3</span>, <span class="dv">4</span>]</span></code></pre></div>
 <p>Map over the columns of a frame:</p>
-<div id="97e61149" class="cell" data-execution_count="1">
+<div id="3a048412" class="cell" data-execution_count="1">
 <div class="sourceCode cell-code" id="cb3"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> numpy <span class="im">as</span> np</span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
 <span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>

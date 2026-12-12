@@ -4,7 +4,7 @@ Return the current element's numpy Generator inside a seeded map.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1672-L1693)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1676-L1697)
 
 ``` python
 current_rng()

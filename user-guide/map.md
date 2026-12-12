@@ -49,6 +49,8 @@ result
      np.float64(-3.0),
      np.float64(-4.0)]
 
+On Python workers with `stream=False`, [Pool.map()](../reference/pymizu.Pool.map.md) serializes a regular, C-contiguous `numpy.ndarray` that contains no Python objects as one array instead of a list. Each chunk or worker gets a private copy. Rows of a multi-dimensional array are writable views of that copy, and changes do not affect the original array or other workers.
+
 ## Mapping over a frame
 
 A [`Frame`](../reference/Frame.md#pymizu.Frame) as `x` maps over its columns: the map has one element per column, in column order, and `fn` receives each column in the form [`to_dict()`](../reference/Frame.md#pymizu.Frame.to_dict) gives it.
