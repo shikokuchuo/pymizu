@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Faster channel and `Pool.submit()` round trips for NumPy arrays, pandas
+  DataFrames, and similar objects. Received data is writable. Older workers
+  reject the new task format with a standard task error.
 - Faster sends of small Arrow tables and `Frame`s, especially with string or
   dictionary columns, wide schemas, custom row names, or R attributes.
 - Faster receives of a `Frame` with thousands of columns.

@@ -49,7 +49,7 @@ int mizu_name_valid(const char *name);
 #define PYMIZU_REF_PATH_MAX 128
 #define PYMIZU_REF_HOPS 8
 #define PYMIZU_PICKLE_PROTO 4
-#define PYMIZU_PICKLE_MAGIC 0x80
+#define PYMIZU_BUNDLE_PROTO 5
 
 typedef enum {
   PYMIZU_EXEC_FAIL_NONE = 0,
@@ -67,6 +67,7 @@ static PyTypeObject MizuShmViewType;
 static PyTypeObject MizuShmStrViewType;
 static PyTypeObject MizuShmOwnerType;
 static PyTypeObject MizuTaskFrameType;
+static PyTypeObject MizuBufferIterType;
 
 static mizu_py_stage_rc stage_ref(PyObject *obj, const Py_buffer *v,
                                   mizu_slot_hdr *hdr, uint8_t *payload,
@@ -107,9 +108,10 @@ static PyObject *MizuConcurrentUseError;  /* two verbs, one handle role */
 static PyObject *mizu_traceback_fmt;
 
 /* Stock pickle loads; dumps resolve cloudpickle-first on first use (its
-   output is a standard protocol stream). Protocol pinned to 4. */
+   output is a standard protocol stream). */
 static PyObject *mizu_dumps, *mizu_loads;
-static PyObject *mizu_pickle_proto;   /* the pinned protocol arg */
+static PyObject *mizu_pickle_proto, *mizu_pickle_proto5;
+static PyObject *mizu_pickle_buffer_callback_kw, *mizu_pickle_buffers_kw;
 
 /* The Arrow producer dunder names, interned at module init (pyinterop.h
    externs them for interop.c): the foreign send path's probes look the
@@ -136,6 +138,8 @@ static PyObject *mizu_py_str_payloads;
 static PyObject *mizu_py_str_tasks;
 static PyObject *mizu_py_str_slots;
 static PyObject *mizu_py_str_n;
+static PyObject *mizu_py_str_buffer_callback;
+static PyObject *mizu_py_str_buffers;
 
 /* The hot numpy dtype names as long-lived str objects: np.empty /
    np.frombuffer get them by vectorcall, no per-call str construction.
@@ -154,10 +158,10 @@ PyObject *mizu_py_dt_bool;
 static PyObject *mizu_numpy;
 static int mizu_numpy_probed;
 
-/* dumps/loads by vectorcall: no args tuple, the protocol arg the cached
-   PyLong(4). loads off a C buffer passes a memoryview, not a "y#" bytes
+/* dumps/loads by vectorcall: no args tuple and cached protocol/keyword
+   objects. loads off a C buffer passes a memoryview, not a "y#" bytes
    copy — the slot outlives the call (consumer-done ordering). */
-static PyObject *pickle_dumps(PyObject *obj) {
+static PyObject *pickle_dumper(void) {
   if (mizu_dumps == NULL) {
     PyObject *pickler = PyImport_ImportModule("cloudpickle");
     if (pickler == NULL) {
@@ -169,8 +173,21 @@ static PyObject *pickle_dumps(PyObject *obj) {
     Py_DECREF(pickler);
     if (mizu_dumps == NULL) return NULL;
   }
+  return mizu_dumps;
+}
+
+static PyObject *pickle_dumps(PyObject *obj) {
+  PyObject *dumps = pickle_dumper();
+  if (dumps == NULL) return NULL;
   PyObject *a[2] = {obj, mizu_pickle_proto};
-  return PyObject_Vectorcall(mizu_dumps, a, 2, NULL);
+  return PyObject_Vectorcall(dumps, a, 2, NULL);
+}
+
+static PyObject *pickle_dumps5(PyObject *obj, PyObject *callback) {
+  PyObject *dumps = pickle_dumper();
+  if (dumps == NULL) return NULL;
+  PyObject *a[3] = {obj, mizu_pickle_proto5, callback};
+  return PyObject_Vectorcall(dumps, a, 2, mizu_pickle_buffer_callback_kw);
 }
 
 static PyObject *pickle_loads(PyObject *buf) {
@@ -2421,6 +2438,121 @@ static mizu_py_stage_rc stage_np0(PyObject *obj, const Py_buffer *v, int type,
   return stage_bytes(row, 4 + elt, hdr, payload, inline_max, h);
 }
 
+#define PYMIZU_BUNDLE_FORM_SELF_CONTAINED 0
+#define PYMIZU_BUNDLE_IN_BAND_MAX 1024
+#define PYMIZU_BUNDLE_FIXED_SIZE 18
+
+static PyObject *bundle_export(PyObject *exports, PyObject *buf) {
+  PyObject *raw = PyObject_CallMethod(buf, "raw", NULL);
+  if (raw == NULL) {
+    if (PyErr_ExceptionMatches(PyExc_BufferError)) {
+      PyErr_Clear();
+      Py_RETURN_TRUE;
+    }
+    return NULL;
+  }
+  if (!PyMemoryView_Check(raw)) {
+    Py_DECREF(raw);
+    PyErr_SetString(MizuError,
+                    "pymizu: PickleBuffer.raw() returned a non-view");
+    return NULL;
+  }
+  if (PyMemoryView_GET_BUFFER(raw)->len < PYMIZU_BUNDLE_IN_BAND_MAX) {
+    Py_DECREF(raw);
+    Py_RETURN_TRUE;
+  }
+  PyObject *pair = PyTuple_Pack(2, buf, raw);
+  Py_DECREF(raw);
+  if (pair == NULL) return NULL;
+  int rc = PyList_Append(exports, pair);
+  Py_DECREF(pair);
+  if (rc < 0) return NULL;
+  Py_RETURN_FALSE;
+}
+
+static PyMethodDef bundle_export_def = {
+  "pymizu_bundle_export", bundle_export, METH_O, NULL
+};
+
+static mizu_py_stage_rc stage_pickle_bundle(PyObject *obj, mizu_slot_hdr *hdr,
+                                            uint8_t *payload,
+                                            uint32_t inline_max, mizu_handle *h) {
+  PyObject *exports = PyList_New(0);
+  if (exports == NULL) return PY_STAGE_RAISED;
+  PyObject *callback = PyCFunction_New(&bundle_export_def, exports);
+  if (callback == NULL) {
+    Py_DECREF(exports);
+    return PY_STAGE_RAISED;
+  }
+  PyObject *stream = pickle_dumps5(obj, callback);
+  Py_DECREF(callback);
+  if (stream == NULL) {
+    Py_DECREF(exports);
+    return PY_STAGE_RAISED;
+  }
+  const size_t stream_n = (size_t) PyBytes_GET_SIZE(stream);
+  const size_t nbuf = (size_t) PyList_GET_SIZE(exports);
+  if (nbuf == 0) {
+    mizu_py_stage_rc rc = stage_bytes(
+      (const uint8_t *) PyBytes_AS_STRING(stream), stream_n,
+      hdr, payload, inline_max, h);
+    Py_DECREF(stream);
+    Py_DECREF(exports);
+    return rc;
+  }
+  size_t total = PYMIZU_BUNDLE_FIXED_SIZE;
+  if (nbuf > (SIZE_MAX - total) / 8) goto overflow;
+  total += nbuf * 8;
+  if (stream_n > SIZE_MAX - total) goto overflow;
+  total += stream_n;
+  for (size_t i = 0; i < nbuf; i++) {
+    PyObject *pair = PyList_GET_ITEM(exports, (Py_ssize_t) i);
+    PyObject *raw = PyTuple_GET_ITEM(pair, 1);
+    size_t n = (size_t) PyMemoryView_GET_BUFFER(raw)->len;
+    if (n > SIZE_MAX - total) goto overflow;
+    total += n;
+  }
+  const int in_line = total <= (size_t) inline_max;
+  uint8_t *dst = in_line ? payload :
+    mizu_py_stage_reserve(total, hdr, payload, inline_max, h);
+  if (dst == NULL) goto raised;
+  uint8_t *p = dst;
+  *p++ = MIZU_PYMIZU_BUNDLE_MAGIC;
+  *p++ = PYMIZU_BUNDLE_FORM_SELF_CONTAINED;
+  codec_put64(&p, (uint64_t) stream_n);
+  memcpy(p, PyBytes_AS_STRING(stream), stream_n);
+  p += stream_n;
+  codec_put64(&p, (uint64_t) nbuf);
+  uint8_t *lengths = p;
+  p += nbuf * 8;
+  for (size_t i = 0; i < nbuf; i++) {
+    PyObject *pair = PyList_GET_ITEM(exports, (Py_ssize_t) i);
+    PyObject *raw = PyTuple_GET_ITEM(pair, 1);
+    const Py_buffer *v = PyMemoryView_GET_BUFFER(raw);
+    size_t n = (size_t) v->len;
+    codec_put64(&lengths, (uint64_t) n);
+    memcpy(p, v->buf, n);
+    p += n;
+  }
+  PYMIZU_ASSERT(lengths ==
+                dst + PYMIZU_BUNDLE_FIXED_SIZE + stream_n + nbuf * 8);
+  PYMIZU_ASSERT(p == dst + total);
+  if (in_line) {
+    hdr->kind = MIZU_KIND_INLINE;
+    hdr->len = (uint32_t) total;
+    hdr->aux = MIZU_AUX_F_KEEPERLESS;
+  }
+  Py_DECREF(stream);
+  Py_DECREF(exports);
+  return PY_STAGE_OK;
+overflow:
+  PyErr_SetString(PyExc_OverflowError, "pymizu: pickle bundle size overflow");
+raised:
+  Py_DECREF(stream);
+  Py_DECREF(exports);
+  return PY_STAGE_RAISED;
+}
+
 static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
                                    uint8_t *payload, uint32_t inline_max,
                                    mizu_handle *h, uint32_t peer_lang,
@@ -2675,13 +2807,8 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
       PyTuple_GET_ITEM(obj, TASKFRAME_ARGS),
       PyTuple_GET_ITEM(obj, TASKFRAME_KWARGS));
     if (plain == NULL) return 1;
-    PyObject *stream = pickle_dumps(plain);
+    int rc = stage_pickle_bundle(plain, hdr, payload, inline_max, h);
     Py_DECREF(plain);
-    if (stream == NULL) return 1;
-    int rc = stage_bytes((const uint8_t *) PyBytes_AS_STRING(stream),
-                         (size_t) PyBytes_GET_SIZE(stream),
-                         hdr, payload, inline_max, h);
-    Py_DECREF(stream);
     return rc;
   }
   /* a Frame past the zc floor stages MIZL on same-language handles too
@@ -2694,13 +2821,7 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     return 0;
   int crc = stage_codec(obj, hdr, payload, inline_max, h);
   if (crc >= 0) return crc;
-  PyObject *stream = pickle_dumps(obj);
-  if (stream == NULL) return 1;
-  int rc = stage_bytes((const uint8_t *) PyBytes_AS_STRING(stream),
-                       (size_t) PyBytes_GET_SIZE(stream),
-                       hdr, payload, inline_max, h);
-  Py_DECREF(stream);
-  return rc;
+  return stage_pickle_bundle(obj, hdr, payload, inline_max, h);
 }
 
 /* The per-handle name -> owner cache's home (its functions live with the
@@ -5519,13 +5640,113 @@ corrupt:
   return NULL;
 }
 
-/* A serialized-stream frame (INLINE / ARENA / SHM_RAW bytes). Our streams
-   are pickle protocol 4 (first byte 0x80) or the compact codec
-   (MIZU_PYMIZU_CODEC_MAGIC); the interchange stream (MIZU_INTEROP_MAGIC,
-   'I') is every binding's cross-language form. MIZU_CODEC_MAGIC ('R') is
-   mizu's compact codec, 'B' / 'X' / 'A' the R serialize formats —
-   language-private streams a foreign peer should never have sent (the
-   identity exchange tells it so; this is a defense, not a user path). */
+typedef struct {
+  PyObject_HEAD
+  PyObject *buffers;
+  Py_ssize_t pos;
+} MizuBufferIter;
+
+static void buffer_iter_dealloc(MizuBufferIter *self) {
+  Py_DECREF(self->buffers);
+  PyObject_Free(self);
+}
+
+static PyObject *buffer_iter_next(MizuBufferIter *self) {
+  if (self->pos < PyList_GET_SIZE(self->buffers))
+    return Py_NewRef(PyList_GET_ITEM(self->buffers, self->pos++));
+  PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
+  return NULL;
+}
+
+static PyTypeObject MizuBufferIterType = {
+  PyVarObject_HEAD_INIT(NULL, 0)
+  .tp_name = "pymizu.BufferIter",
+  .tp_basicsize = sizeof(MizuBufferIter),
+  .tp_dealloc = (destructor) buffer_iter_dealloc,
+  .tp_flags = Py_TPFLAGS_DEFAULT,
+  .tp_iter = PyObject_SelfIter,
+  .tp_iternext = (iternextfunc) buffer_iter_next,
+};
+
+static PyObject *bundle_read(const uint8_t *src, size_t n) {
+  if (n < PYMIZU_BUNDLE_FIXED_SIZE ||
+      src[1] != PYMIZU_BUNDLE_FORM_SELF_CONTAINED)
+    goto corrupt;
+  const uint8_t *p = src + 2, *end = src + n;
+  uint64_t stream_n64 = codec_get64(&p);
+  if (stream_n64 > (uint64_t) (end - p) ||
+      (size_t) (end - p) - (size_t) stream_n64 < 8 ||
+      stream_n64 > (uint64_t) PY_SSIZE_T_MAX)
+    goto corrupt;
+  const uint8_t *stream = p;
+  const size_t stream_n = (size_t) stream_n64;
+  p += stream_n;
+  uint64_t nbuf64 = codec_get64(&p);
+  if (nbuf64 == 0 || nbuf64 > (uint64_t) PY_SSIZE_T_MAX ||
+      nbuf64 > (uint64_t) (end - p) / 8)
+    goto corrupt;
+  const size_t nbuf = (size_t) nbuf64;
+  const uint8_t *lengths = p;
+  const uint8_t *spans = p + nbuf * 8;
+  size_t remaining = (size_t) (end - spans);
+  const uint8_t *q = lengths;
+  for (size_t i = 0; i < nbuf; i++) {
+    uint64_t len = codec_get64(&q);
+    if (len > (uint64_t) remaining || len > (uint64_t) PY_SSIZE_T_MAX)
+      goto corrupt;
+    remaining -= (size_t) len;
+  }
+  if (remaining != 0) goto corrupt;
+
+  PyObject *buffers = PyList_New((Py_ssize_t) nbuf);
+  if (buffers == NULL) return NULL;
+  q = lengths;
+  for (size_t i = 0; i < nbuf; i++) {
+    size_t len = (size_t) codec_get64(&q);
+    PyObject *buf = PyByteArray_FromStringAndSize(
+      (const char *) spans, (Py_ssize_t) len);
+    if (buf == NULL) {
+      Py_DECREF(buffers);
+      return NULL;
+    }
+    PyList_SET_ITEM(buffers, (Py_ssize_t) i, buf);
+    spans += len;
+  }
+  PyObject *mv = PyMemoryView_FromMemory(
+    (char *) stream, (Py_ssize_t) stream_n, PyBUF_READ);
+  if (mv == NULL) {
+    Py_DECREF(buffers);
+    return NULL;
+  }
+  MizuBufferIter *it = PyObject_New(MizuBufferIter, &MizuBufferIterType);
+  if (it == NULL) {
+    Py_DECREF(mv);
+    Py_DECREF(buffers);
+    return NULL;
+  }
+  Py_INCREF(buffers);
+  it->buffers = buffers;
+  it->pos = 0;
+  PyObject *a[2] = {mv, (PyObject *) it};
+  PyObject *out = PyObject_Vectorcall(mizu_loads, a, 1, mizu_pickle_buffers_kw);
+  Py_ssize_t consumed = it->pos;
+  Py_DECREF(it);
+  Py_DECREF(mv);
+  Py_DECREF(buffers);
+  if (out != NULL && consumed != (Py_ssize_t) nbuf) {
+    Py_DECREF(out);
+    goto corrupt;
+  }
+  return out;
+corrupt:
+  PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
+  return NULL;
+}
+
+/* Serialized streams start with pickle's PROTO opcode, a registered compact
+   codec, or the self-contained bundle magic. The interchange stream is every
+   binding's cross-language form; R's private streams get an informative
+   foreign-payload decline. */
 static PyObject *read_stream(const uint8_t *src, size_t n,
                              mizu_read_ctx *ctx) {
   if (n == 0) {
@@ -5545,10 +5766,12 @@ static PyObject *read_stream(const uint8_t *src, size_t n,
     return NULL;
   }
   switch (src[0]) {
-  case PYMIZU_PICKLE_MAGIC:
+  case MIZU_PYMIZU_PICKLE_MAGIC:
     return pickle_loads_mv((const char *) src, (Py_ssize_t) n);
   case MIZU_PYMIZU_CODEC_MAGIC:
     return codec_read(src, n, ctx);
+  case MIZU_PYMIZU_BUNDLE_MAGIC:
+    return bundle_read(src, n);
   case MIZU_INTEROP_MAGIC:
     return pymizu_ix_read(src, n, ctx);
   default:
@@ -11561,6 +11784,8 @@ static int add_constants(PyObject *m) {
   PYMIZU_ADD_INT_CONSTANT(MIZU_DROP_SOURCE);
   PYMIZU_ADD_INT_CONSTANT(MIZU_CODEC_MAGIC);
   PYMIZU_ADD_INT_CONSTANT(MIZU_PYMIZU_CODEC_MAGIC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_PYMIZU_BUNDLE_MAGIC);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_PYMIZU_PICKLE_MAGIC);
   PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_X_DESC);
   PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_X_RAW);
   PYMIZU_ADD_INT_CONSTANT(MIZU_MORSEL_IDLE);
@@ -11656,6 +11881,7 @@ PyInit__pymizu(void)
   if (PyType_Ready(&MizuShmLoanType) < 0) return NULL;
   MizuTaskFrameType.tp_base = &PyTuple_Type;
   if (PyType_Ready(&MizuTaskFrameType) < 0) return NULL;
+  if (PyType_Ready(&MizuBufferIterType) < 0) return NULL;
   MizuCallFrameType.tp_base = &PyTuple_Type;
   if (PyType_Ready(&MizuCallFrameType) < 0) return NULL;
   MizuRunnerFrameType.tp_base = &PyTuple_Type;
@@ -11669,7 +11895,8 @@ PyInit__pymizu(void)
   Py_DECREF(pickler);
   if (mizu_loads == NULL) return NULL;
   mizu_pickle_proto = PyLong_FromLong(PYMIZU_PICKLE_PROTO);
-  if (mizu_pickle_proto == NULL) return NULL;
+  mizu_pickle_proto5 = PyLong_FromLong(PYMIZU_BUNDLE_PROTO);
+  if (mizu_pickle_proto == NULL || mizu_pickle_proto5 == NULL) return NULL;
 
   mizu_py_str_arrow_c_array = PyUnicode_InternFromString("__arrow_c_array__");
   mizu_py_str_arrow_c_stream =
@@ -11689,6 +11916,13 @@ PyInit__pymizu(void)
   mizu_py_str_tasks = PyUnicode_InternFromString("tasks");
   mizu_py_str_slots = PyUnicode_InternFromString("slots");
   mizu_py_str_n = PyUnicode_InternFromString("n");
+  mizu_py_str_buffer_callback = PyUnicode_InternFromString("buffer_callback");
+  mizu_py_str_buffers = PyUnicode_InternFromString("buffers");
+  if (mizu_py_str_buffer_callback != NULL)
+    mizu_pickle_buffer_callback_kw =
+      PyTuple_Pack(1, mizu_py_str_buffer_callback);
+  if (mizu_py_str_buffers != NULL)
+    mizu_pickle_buffers_kw = PyTuple_Pack(1, mizu_py_str_buffers);
   mizu_py_dt_float64 = PyUnicode_FromString("float64");
   mizu_py_dt_int32 = PyUnicode_FromString("int32");
   mizu_py_dt_int64 = PyUnicode_FromString("int64");
@@ -11707,6 +11941,8 @@ PyInit__pymizu(void)
       mizu_py_str_timeout == NULL || mizu_py_str_payload == NULL ||
       mizu_py_str_payloads == NULL || mizu_py_str_tasks == NULL ||
       mizu_py_str_slots == NULL || mizu_py_str_n == NULL ||
+      mizu_py_str_buffer_callback == NULL || mizu_py_str_buffers == NULL ||
+      mizu_pickle_buffer_callback_kw == NULL || mizu_pickle_buffers_kw == NULL ||
       mizu_py_dt_float64 == NULL || mizu_py_dt_int32 == NULL ||
       mizu_py_dt_int64 == NULL || mizu_py_dt_complex128 == NULL ||
       mizu_py_dt_uint8 == NULL || mizu_py_dt_uint64 == NULL ||

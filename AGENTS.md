@@ -185,7 +185,8 @@ The pin is in the script and tracks the R package's pin.
 - Sentinels map to Python singletons; `MIZU_ERR` maps to an exception
   hierarchy mirroring the R package's classed errors. The mapping is
   per-verb, not global.
-- Pickle protocol pinned to 4 (homogeneous pools can mix Python point
+- Legacy private pickle helpers use protocol 4; the generic fallback uses
+  protocol 5 with out-of-band buffers (homogeneous pools can mix Python point
   versions). Task callables must be importable references under stock
   pickle; cloudpickle lifts that when installed. The channel peer
   program is always a UTF-8 source string (MIZU_DROP_SOURCE drop).

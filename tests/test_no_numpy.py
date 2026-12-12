@@ -81,6 +81,31 @@ def test_bytearray_channel_and_task_without_numpy(tmp_path):
     )
 
 
+def test_builtin_bundle_receipt_does_not_import_numpy(tmp_path):
+    _run_without_numpy(
+        tmp_path,
+        """
+        import pickle
+        import sys
+
+        import pymizu
+        from tests.helpers import chan_pair
+
+        host, peer = chan_pair()
+        try:
+            value = [pickle.PickleBuffer(bytearray(b"x" * 2048))]
+            host.send(value)
+            out = peer.recv(timeout=5)
+            assert out == [bytearray(b"x" * 2048)]
+            assert type(out[0]) is bytearray
+            assert "numpy" not in sys.modules
+        finally:
+            host.destroy()
+            peer.destroy()
+        """,
+    )
+
+
 def test_map_int64_without_numpy(tmp_path):
     _run_without_numpy(
         tmp_path,

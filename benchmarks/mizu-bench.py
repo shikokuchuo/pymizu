@@ -42,6 +42,8 @@ summary table at the end. It asserts nothing about timings.
                             that pickle one (a small frame over a channel and
                             as a task argument, a complex frame and a second
                             region-sized argument past the zero-copy floor)
+  13. generic bundles       identity tasks on an N-D ndarray, DataFrame and
+                            multi-array container through the generic fallback
 
 Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
@@ -1401,6 +1403,78 @@ def pickled_task(build, ops, **args):
     return pool_row(1, body, **args)
 
 
+def bundle_task(build, ops):
+    def body(p):
+        value = build()
+        p.submit(identity, value).collect(timeout=60)
+        warmup(lambda: p.submit(identity, value).collect(timeout=60), n=2)
+
+        def run():
+            for _ in range(ops):
+                p.submit(identity, value).collect(timeout=60)
+
+        return run
+
+    return pool_row(1, body)
+
+
+def bundle_dataframe():
+    import pandas as pd
+
+    return pd.DataFrame({f"c{i}": np.random.random(100000) for i in range(10)})
+
+
+BUNDLE_K = 64
+BUNDLE = Group(
+    "bundle",
+    [
+        Row(
+            "bundle.ndarray",
+            "generic fallback, 8 MB N-D ndarray",
+            "pymizu pool",
+            "us/task",
+            BUNDLE_K,
+            bundle_task(
+                lambda: np.arange(1000000, dtype=np.float64).reshape(
+                    1000, 1000
+                ),
+                BUNDLE_K,
+            ),
+            "one worker, identity task on an 8 MB two-dimensional float64"
+            " array",
+            ["pool", "payload", "pickle"],
+        ),
+        Row(
+            "bundle.dataframe",
+            "generic fallback, 8 MB DataFrame",
+            "pymizu pool",
+            "us/task",
+            BUNDLE_K,
+            bundle_task(bundle_dataframe, BUNDLE_K),
+            "one worker, identity task on a pandas DataFrame of 10 float64"
+            " columns",
+            ["pool", "payload", "pickle"],
+        ),
+        Row(
+            "bundle.arrays",
+            "generic fallback, four arrays",
+            "pymizu pool",
+            "us/task",
+            BUNDLE_K,
+            bundle_task(
+                lambda: [
+                    np.arange(100000, dtype=np.float64) for _ in range(4)
+                ],
+                BUNDLE_K,
+            ),
+            "one worker, identity task on a list of four 800 KB float64"
+            " arrays",
+            ["pool", "payload", "pickle"],
+        ),
+    ],
+)
+
+
 def pickled_frame_map(build, ops):
     def body(p):
         frame = build()
@@ -1513,6 +1587,7 @@ GROUPS = [
     FRAME_MAP,
     FRAME_PICKLE,
     FRAME_SEND,
+    BUNDLE,
 ]
 
 
@@ -1658,6 +1733,9 @@ def report_registered():
         size = len(pickle.dumps(build(), protocol=4))
         note("frame pickle size", framework, size, "bytes")
     report_group(FRAME_SEND)
+
+    print("\n== 13. generic fallback bundles (identity tasks) ==")
+    report_group(BUNDLE)
 
 
 # The report-only sections
