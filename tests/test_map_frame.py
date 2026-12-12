@@ -26,6 +26,7 @@ from tests.helpers import (
     rand_elt,
     sleep_ident,
     square,
+    wait_for_file,
     wait_until,
     wait_workers_idle,
 )
@@ -594,10 +595,11 @@ def test_submit_timeout_releases_the_input(pool, inputs):
     assert _pymizu._frame_inputs_live() == 0
 
 
-def test_cancelled_queued_runner_unpins_at_the_next_submit():
+def test_cancelled_queued_runner_unpins_at_the_next_submit(tmp_path):
+    marker = tmp_path / "go"
     pool = pymizu.Pool.create(1)
     try:
-        busy = pool.submit(sleep_ident, 0.3)
+        busy = pool.submit(wait_for_file, str(marker))
         m = pool.map(col_len, frame(numeric_table(3)))
         name = region_of(m.xframe)[0]
         m.cancel()
@@ -608,7 +610,8 @@ def test_cancelled_queued_runner_unpins_at_the_next_submit():
         nxt = pool.submit(square, 3)  # the runner is still queued behind busy
         assert _pymizu._frame_inputs_live() == 0
         assert os.name == "nt" or _pymizu._region_zc(name) is None
-        assert busy.collect(timeout=10) == 0.3
+        marker.touch()
+        assert busy.collect(timeout=10) == str(marker)
         assert nxt.collect(timeout=10) == 9
     finally:
         pool.stop()
