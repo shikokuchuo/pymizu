@@ -4,7 +4,7 @@ A received payload in a language-private or unrecognized format: the peer sent a
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L176-L181)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L178-L183)
 
 ``` python
 ForeignPayloadError()

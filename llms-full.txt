@@ -327,7 +327,7 @@ Send one value.
 
 :   The value to send. ``None`` is a valid value; bytes and
     numpy arrays cross without serialization, everything else
-    is pickled (protocol 4).
+    is pickled (protocol 5).
 :::
 
 ## Returns {.doc-returns}
@@ -2478,7 +2478,7 @@ pymizu chooses the cheapest transport for each value:
 3. A `str` that fits in a slot crosses as raw UTF-8.
 4. Booleans, numbers, and nested lists, tuples, and dicts of them cross in a compact binary form.
    A payload that references the same list or dict more than once crosses as a pickle instead, which keeps the sharing.
-5. Everything else crosses as a pickle (protocol 4).
+5. Everything else crosses as a pickle (protocol 5).
 
 Each end of a channel knows the peer's language.
 Between two Python processes it changes nothing: arrays of the listed dtypes cross unchanged, and everything else pickles.

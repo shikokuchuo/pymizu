@@ -13,7 +13,7 @@ Channel.send(x)
 ## Parameters
 
 `x: _Any`  
-The value to send. `None` is a valid value; bytes and numpy arrays cross without serialization, everything else is pickled (protocol 4).
+The value to send. `None` is a valid value; bytes and numpy arrays cross without serialization, everything else is pickled (protocol 5).
 
 ## Returns
 

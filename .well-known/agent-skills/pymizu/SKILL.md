@@ -58,7 +58,7 @@ with pymizu.Pool.create(4) as pool:          # spawns 4 worker processes
 A worker is a fresh interpreter (`python -m pymizu.worker`), spawned, not
 forked: nothing from your process is inherited — no globals, no imports, no
 loaded state. What crosses is exactly the callable and its arguments,
-pickled (protocol 4).
+pickled (protocol 5).
 
 ### Rule 1: the callable must be importable by reference
 
