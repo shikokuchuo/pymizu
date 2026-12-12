@@ -45,7 +45,7 @@ Includes the [`cloudpickle`](#cloudpickle) and [`numpy`](#numpy) groups.
 
 ## Summary
 
-- **Requires:** Python `>=3.11`
+- **Requires:** Python `>=3.12`
 - **Runtime Dependencies:** 0
 - **Optional Dependencies:** 5 groups (12 unique packages)
 - **Total unique dependencies:** 12
