@@ -24,7 +24,7 @@ summary table at the end. It asserts nothing about timings.
                             regime (in-process loop as the anchor), a
                             20,000-element scaling row, a template row at
                             that size, and the skew regime (1% heavy
-                            elements, ms wall)
+                            elements, us/elt)
   9. event-driven           asyncio over the notify endpoints: the armed
                             channel row, await-per-message and
                             await-per-task rows, one-future collections,
@@ -46,8 +46,8 @@ summary table at the end. It asserts nothing about timings.
 Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
 
-Sections 1 to 5, the trivial-f rows of section 6 and sections 10 to 12
-are also the managed row registry of the shared benchmark driver
+Sections 1 to 5, the trivial-f and skew rows of section 6 and sections 10
+to 12 are also the managed row registry of the shared benchmark driver
 (../libmizu/tools/bench.py): GROUPS below, the same workload closures the
 report times. The driver reaches them through tools/bench-arm.sh, never by
 this path:
@@ -782,6 +782,43 @@ MAP = Group(
     close=map_close,
 )
 
+MAP_SKEW_N = 4000
+MAP_SKEW_K = 4
+
+
+def map_skew(p):
+    xs = list(range(MAP_SKEW_N))
+
+    def collect():
+        m = p.map(skewed, xs)
+        assert m.kind == "region"
+        m.collect(timeout=30)
+
+    collect()
+
+    def run():
+        for _ in range(MAP_SKEW_K):
+            collect()
+
+    return run
+
+
+MAP_SKEW = Group(
+    "mapskew",
+    [
+        Row(
+            "map.skew",
+            "map skewed f",
+            "pymizu pool",
+            "us/elt",
+            MAP_SKEW_K * MAP_SKEW_N,
+            pool_row(4, map_skew),
+            "four workers, 1% heavy elements clustered at the head",
+            ["map"],
+        )
+    ],
+)
+
 # 6a. native descriptor-carried ndarray maps (probation)
 
 
@@ -1470,6 +1507,7 @@ GROUPS = [
     FANOUT,
     STREAMING,
     MAP,
+    MAP_SKEW,
     NATIVE_MAP,
     FRAME,
     FRAME_MAP,
@@ -1606,6 +1644,7 @@ def report_registered():
         "us/elt",
     )
     report_group(MAP, after={"map.prepared": map_extras})
+    report_group(MAP_SKEW)
 
     print("\n== 10. frames as task arguments ==")
     report_group(FRAME)
@@ -1685,28 +1724,6 @@ def report_map_scaling():
         )
 
     with_pool(4, map_template)
-
-
-def report_map_skew():
-    # 6d. map skew
-
-    # skew regime: 1% of elements cost ~100x the rest, clustered at the head —
-    # fine self-scheduled claims keep the workers level where a coarse static
-    # split concentrates the heavy heads on one worker
-    print("\n== 6d. map skew (1% heavy elements x 4000, 4 workers) ==")
-    n = 4000
-
-    def map_skew(p):
-        xs = list(range(n))
-        p.map(skewed, xs).collect()  # warm-up
-        note(
-            "map skewed f",
-            "pymizu pool",
-            best_ms(lambda: p.map(skewed, xs).collect()),
-            "ms wall",
-        )
-
-    with_pool(4, map_skew)
 
 
 def report_conversion():
@@ -2624,7 +2641,6 @@ def report_frame_map():
 REPORT_ONLY = [
     report_map_compute,
     report_map_scaling,
-    report_map_skew,
     report_conversion,
     report_task_args,
     report_string_list,
