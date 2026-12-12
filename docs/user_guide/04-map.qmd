@@ -43,6 +43,10 @@ with pymizu.Pool.create(4) as pool:
 result
 ```
 
+On Python workers with `stream=False`, `Pool.map()` serializes a regular, C-contiguous `numpy.ndarray` that contains no Python objects as one array instead of a list.
+Each chunk or worker gets a private copy.
+Rows of a multi-dimensional array are writable views of that copy, and changes do not affect the original array or other workers.
+
 ## Mapping over a frame
 
 A [`Frame`](`pymizu.Frame`) as `x` maps over its columns: the map has one element per column, in column order, and `fn` receives each column in the form [`to_dict()`](`pymizu.Frame.to_dict`) gives it.

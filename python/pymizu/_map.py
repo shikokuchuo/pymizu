@@ -838,8 +838,9 @@ def _probe_x(
     slices as the buffer it is when streaming; otherwise a C-contiguous
     buffer of a supported dtype rides the region as bare bytes (complex
     needs numpy's frombuffer) — with `convert` (a spec map on R workers)
-    a 1-D non-identity buffer after one conversion; anything else
-    pickles into the descriptor as a list.
+    a 1-D non-identity buffer after one conversion; a native, non-streaming
+    exact ndarray that is C-contiguous and non-object pickles into the
+    descriptor whole; anything else pickles there as a list.
 
     Returns
     -------
@@ -853,7 +854,16 @@ def _probe_x(
         probe = None
     if probe is None:
         if not view_x:
-            x = list(x)
+            whole_ndarray = (
+                not spec
+                and not stream
+                and _np is not None
+                and type(x) is _np.ndarray
+                and x.flags.c_contiguous
+                and not x.dtype.hasobject
+            )
+            if not whole_ndarray:
+                x = list(x)
         n = len(x)
     else:
         n = probe[1]

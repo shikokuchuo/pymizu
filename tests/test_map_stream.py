@@ -661,6 +661,12 @@ def test_stream_numpy_strided_x_falls_back(pool):
     assert pool.map(identity, a, stream=True).collect() == list(a)
 
 
+def test_stream_numpy_nd_rows(pool):
+    a = np.arange(24, dtype=np.float32).reshape(6, 4)
+    out = pool.map(np.sum, a, stream=True).collect()
+    np.testing.assert_allclose(out, np.sum(a, axis=1))
+
+
 def test_stream_template_copy(pool):
     out = pool.map(
         scalar_double, list(range(100)), template=np.empty(1), stream=True

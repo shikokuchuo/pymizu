@@ -134,6 +134,13 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
 - The region path reuses the blob probe's descriptor pickle when a
   descriptor-carried x missed the inline budget (`pool_map` passes `cand`
   to `_open_region`): the bytes are the region descriptor's own.
+- A native, non-streaming exact `numpy.ndarray` that misses the raw-x gate
+  stays whole in the pickled descriptor when C-contiguous and non-object,
+  rather than becoming `list(x)`. Blob chunks and region worker contexts
+  deserialize their own copies: N-D rows are writable views of one
+  worker-private whole array, not shared-memory views. Spec and streaming
+  maps keep the list fallback; prepared descriptor replacements restage so
+  cached worker contexts cannot retain the old array.
 - The pool-signal capsule is worker-local only (raw addresses — a
   runner calls `_Pool._signals()` on its own handle, never one from
   the submitter). The cancel word is the fail-fast store, set by an

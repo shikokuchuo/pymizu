@@ -516,6 +516,21 @@ def map_ctx_names(_):
     return list(_map._ctx_cache)
 
 
+def map_row_write_report(row, _pad=None):
+    base = row.base
+    report = (
+        row.tolist(),
+        bool(row.flags.writeable),
+        row.dtype.str,
+        type(base).__name__,
+        base.shape,
+        base.__array_interface__["data"][0],
+        row.__array_interface__["data"][0],
+    )
+    row[...] = -7
+    return report
+
+
 def nested_stale_runner(marker):
     """Run a stale runner on the map region named by marker, counting opens."""
     from pymizu import _map
