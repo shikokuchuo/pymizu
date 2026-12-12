@@ -6134,11 +6134,7 @@ static PyObject *utf8_truncate(PyObject *s, size_t n) {
   return out;
 }
 
-/* The 3-arg form with the fetched tb: before 3.12 the fetched tb need not
-   be attached to the instance, and the single-argument form reads only
-   __traceback__. Collapse to the 1-arg form when the floor reaches 3.12. */
-static PyObject *traceback_text(PyObject *type, PyObject *value,
-                                PyObject *tb) {
+static PyObject *traceback_text(PyObject *exc) {
   if (mizu_traceback_fmt == NULL) {
     PyObject *mod = PyImport_ImportModule("traceback");
     if (mod == NULL) {
@@ -6152,11 +6148,7 @@ static PyObject *traceback_text(PyObject *type, PyObject *value,
       return PyUnicode_FromString("");
     }
   }
-  if (tb == NULL) {
-    tb = Py_None;
-  }
-  PyObject *parts =
-      PyObject_CallFunction(mizu_traceback_fmt, "OOO", type, value, tb);
+  PyObject *parts = PyObject_CallFunction(mizu_traceback_fmt, "O", exc);
   if (parts == NULL) {
     PyErr_Clear();
     return PyUnicode_FromString("");
@@ -6222,9 +6214,7 @@ static int frame_err_exc(PyObject *exc, uint8_t *payload,
     PyErr_Clear();
     msg = PyUnicode_FromString("<unprintable exception>");
   }
-  PyObject *tb = PyException_GetTraceback(exc);   /* new ref or NULL */
-  PyObject *tbs = traceback_text((PyObject *) Py_TYPE(exc), exc, tb);
-  Py_XDECREF(tb);
+  PyObject *tbs = traceback_text(exc);
   if (tname == NULL || msg == NULL || tbs == NULL) {
     Py_XDECREF(tname);
     Py_XDECREF(msg);
@@ -6250,34 +6240,26 @@ static int frame_err_exc(PyObject *exc, uint8_t *payload,
    the publish itself cannot fail. Returns 0 on publish (or a cancel beat),
    nonzero on infrastructure failure. */
 static int publish_exc(mizu_result_sink *sink, uint64_t sub_ident) {
-  PyObject *type = NULL, *value = NULL, *tb = NULL;
-  PyErr_Fetch(&type, &value, &tb);
-  PyErr_NormalizeException(&type, &value, &tb);
-  const char *tn = type != NULL ? PyExceptionClass_Name(type) : NULL;
+  PyObject *exc = PyErr_GetRaisedException();
+  const char *tn = PyExceptionClass_Name((PyObject *) Py_TYPE(exc));
   PyObject *tname = PyUnicode_FromString(tn != NULL ? tn : "Exception");
-  PyObject *msg = value != NULL ? PyObject_Str(value) : NULL;
+  PyObject *msg = PyObject_Str(exc);
   if (msg == NULL) {
     PyErr_Clear();
     msg = PyUnicode_FromString("<unprintable exception>");
   }
-  PyObject *tbs =
-      value != NULL ? traceback_text(type, value, tb) : NULL;
+  PyObject *tbs = traceback_text(exc);
   /* a map runner annotates its error with the in-flight element index: it
      travels as the envelope's fourth element (ordinary task errors stay
      3-tuples); the truncation ladder below never touches it */
-  PyObject *eidx = NULL;
-  if (value != NULL) {
-    eidx = PyObject_GetAttrString(value, "_pymizu_map_index");
-    if (eidx == NULL) {
-      PyErr_Clear();
-    } else if (!PyLong_Check(eidx)) {
-      Py_DECREF(eidx);
-      eidx = NULL;
-    }
+  PyObject *eidx = PyObject_GetAttrString(exc, "_pymizu_map_index");
+  if (eidx == NULL) {
+    PyErr_Clear();
+  } else if (!PyLong_Check(eidx)) {
+    Py_DECREF(eidx);
+    eidx = NULL;
   }
-  Py_XDECREF(type);
-  Py_XDECREF(value);
-  Py_XDECREF(tb);
+  Py_DECREF(exc);
   if (tname == NULL || msg == NULL || tbs == NULL) {
     Py_XDECREF(tname);
     Py_XDECREF(msg);
@@ -6653,17 +6635,9 @@ static void notify_core_unwatch(MizuNotify *rec) {
    throughout, the two park on each other. Drop the GIL around the stop
    (dead is stored before the unwatch, so the callback no-ops once it
    runs). notify_fini fires with the interpreter half-down: only release
-   a GIL we actually hold. The held probe is version-split: on < 3.12
-   PyGILState_Check() returns 1 unconditionally once finalization has
-   deleted the GILState TSS key, while GetThisThreadState stays
-   NULL-safe (the AtExit stage has it return NULL, falling to the direct
-   call); on 3.12+ PyGILState_Check() tests the real holder. */
+   a GIL we actually hold. */
 static void notify_unwatch_sync(MizuNotify *rec) {
-#if PY_VERSION_HEX >= 0x030C0000
   if (PyGILState_Check()) {
-#else
-  if (PyGILState_GetThisThreadState() != NULL) {
-#endif
     PyThreadState *save = PyEval_SaveThread();
     notify_core_unwatch(rec);
     PyEval_RestoreThread(save);
@@ -8477,15 +8451,11 @@ static int waiters_settle_one(MizuPool *self, mizu_pool *p, Py_ssize_t i) {
                       "pymizu: internal: terminal task collect timed out");
     else
       pool_raise(p);
-    PyObject *et, *ev, *tb;
-    PyErr_Fetch(&et, &ev, &tb);
-    PyErr_NormalizeException(&et, &ev, &tb);
-    PyObject *cargs[2] = { fut, ev != NULL ? ev : et };
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *cargs[2] = { fut, exc };
     PyObject *r = PyObject_Vectorcall(aio_set_exception_fn, cargs, 2, NULL);
     Py_XDECREF(r);
-    Py_XDECREF(et);
-    Py_XDECREF(ev);
-    Py_XDECREF(tb);
+    Py_DECREF(exc);
     if (r != NULL) {
       rc = 0;
     } else if (PyErr_ExceptionMatches(PyExc_RuntimeError)) {
@@ -8566,16 +8536,7 @@ static PyObject *Pool_pump_singles(MizuPool *self, PyObject *arg) {
                                                 vals + base, &count, &fail);
     if (st == MIZU_OK) break;
     (void) pool_raise(p);
-    PyObject *et, *ev, *tb;
-    PyErr_Fetch(&et, &ev, &tb);
-    PyErr_NormalizeException(&et, &ev, &tb);
-    Py_XDECREF(tb);
-    if (ev != NULL) {
-      errs[base + (Py_ssize_t) fail] = ev;
-      Py_XDECREF(et);
-    } else {
-      errs[base + (Py_ssize_t) fail] = (PyObject *) et;
-    }
+    errs[base + (Py_ssize_t) fail] = PyErr_GetRaisedException();
     base += (Py_ssize_t) fail + 1;
   }
 
@@ -8862,16 +8823,7 @@ static PyObject *Pool_tasks_collect_terminal(MizuPool *self,
     const size_t stop = st == MIZU_OK ? n - base : fail;
     if (st != MIZU_OK) {
       (void) pool_raise(p);
-      PyObject *et, *ev, *tb;
-      PyErr_Fetch(&et, &ev, &tb);
-      PyErr_NormalizeException(&et, &ev, &tb);
-      Py_XDECREF(tb);
-      if (ev != NULL) {
-        err_val = ev;
-        Py_XDECREF(et);
-      } else {
-        err_val = et;   /* the exception class; Fetch guarantees it */
-      }
+      err_val = PyErr_GetRaisedException();
     }
     size_t i = 0;
     for (i = 0; i < stop; i++) {
@@ -9096,24 +9048,20 @@ static PyObject *Pool_submit_batch(MizuPool *self, PyObject *const *args,
     }
     /* a mid-batch failure: the accepted tasks run regardless — wrap their
        handles onto the exception instead of orphaning the result slots */
-    PyObject *et, *ev, *tb;
-    PyErr_Fetch(&et, &ev, &tb);
-    PyErr_NormalizeException(&et, &ev, &tb);
-    if (ev != NULL) {
-      PyObject *acc = PyList_New((Py_ssize_t) done);
-      for (size_t i = 0; acc != NULL && i < done; i++) {
-        MizuTask *t = task_wrap(self, &ts[i]);
-        if (t == NULL)
-          Py_CLEAR(acc);
-        else
-          PyList_SET_ITEM(acc, (Py_ssize_t) i, (PyObject *) t);
-      }
-      /* a secondary failure keeps the original error */
-      if (acc == NULL || PyObject_SetAttrString(ev, "accepted", acc) < 0)
-        PyErr_Clear();
-      Py_XDECREF(acc);
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *acc = PyList_New((Py_ssize_t) done);
+    for (size_t i = 0; acc != NULL && i < done; i++) {
+      MizuTask *t = task_wrap(self, &ts[i]);
+      if (t == NULL)
+        Py_CLEAR(acc);
+      else
+        PyList_SET_ITEM(acc, (Py_ssize_t) i, (PyObject *) t);
     }
-    PyErr_Restore(et, ev, tb);
+    /* a secondary failure keeps the original error */
+    if (acc == NULL || PyObject_SetAttrString(exc, "accepted", acc) < 0)
+      PyErr_Clear();
+    Py_XDECREF(acc);
+    PyErr_SetRaisedException(exc);
     PyMem_Free(ts);
     return NULL;
   }
@@ -9266,22 +9214,18 @@ static PyObject *Pool_collect_all(MizuPool *self, PyObject *const *args,
        freed, so the values live only here — attach them (and the
        failing slot's 0-based index) to the exception rather than
        dropping them */
-    PyObject *et, *ev, *tb;
-    PyErr_Fetch(&et, &ev, &tb);
-    PyErr_NormalizeException(&et, &ev, &tb);
-    if (ev != NULL) {
-      PyObject *prefix = PyList_GetSlice(out, 0, (Py_ssize_t) consumed);
-      PyObject *i = PyLong_FromSize_t(err_idx);
-      if (prefix == NULL || i == NULL ||
-          PyObject_SetAttrString(ev, "index", i) < 0 ||
-          PyObject_SetAttrString(ev, "values", prefix) < 0)
-        PyErr_Clear();
-      Py_XDECREF(prefix);
-      Py_XDECREF(i);
-    }
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *prefix = PyList_GetSlice(out, 0, (Py_ssize_t) consumed);
+    PyObject *i = PyLong_FromSize_t(err_idx);
+    if (prefix == NULL || i == NULL ||
+        PyObject_SetAttrString(exc, "index", i) < 0 ||
+        PyObject_SetAttrString(exc, "values", prefix) < 0)
+      PyErr_Clear();
+    Py_XDECREF(prefix);
+    Py_XDECREF(i);
     tasks_dispose(&tasks);
     Py_DECREF(out);
-    PyErr_Restore(et, ev, tb);
+    PyErr_SetRaisedException(exc);
     return NULL;
   }
   tasks_dispose(&tasks);

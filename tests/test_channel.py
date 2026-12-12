@@ -581,9 +581,6 @@ def test_unhashable_scalar_subclass_declines_the_buffer_gate():
         h.destroy()
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 12), reason="PEP 688 __buffer__ is CPython 3.12+"
-)
 def test_view_behind_hop_cap_re_sends_by_value():
     # a .base chain past PYMIZU_REF_HOPS declines the REF probe; the buffer
     # crosses by value
@@ -1278,9 +1275,11 @@ def _r_channel(expr_src):
     # serialize stream; the launcher runs the R-side peer entry
     import tempfile
 
-    with tempfile.NamedTemporaryFile(suffix=".rds", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        suffix=".rds", delete_on_close=False
+    ) as f:
         path = f.name
-    try:
+        f.close()
         subprocess.run(
             [
                 _RSCRIPT,
@@ -1293,8 +1292,6 @@ def _r_channel(expr_src):
         )
         with open(path, "rb") as f:
             drop = f.read()
-    finally:
-        os.unlink(path)
     h = pymizu._pymizu._channel_new(
         16384, 256, 4 * 1024 * 1024, False, b"R" + drop
     )

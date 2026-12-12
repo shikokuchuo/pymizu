@@ -13,8 +13,9 @@ Keep this file current in the same change that alters the behaviour it describes
 vendored core) and a `build_ext` override forcing clang-cl on Windows
 (setuptools' msvc backend resolves cl.exe itself and ignores CC). Release,
 `PYMIZU_DEBUG=1`, `PYMIZU_TEST_HOOKS=1`, and sanitizer profiles compose and
-use separate object directories; a profile stamp forces relinking when the
-shared final extension changes profile. Controlled Linux profiles all define
+use separate object directories; Unix LTO stays release-only, and a profile
+stamp forces relinking when the shared final extension changes profile.
+Controlled Linux profiles all define
 `_GNU_SOURCE`; clang-cl release defines `NDEBUG`. `PYMIZU_ASSERT` lives in
 `src/pymizu_assert.h`: under `MIZU_DEBUG` it aborts with file and line, and
 otherwise its expression is not evaluated. Use it instead of ordinary C
@@ -263,7 +264,7 @@ capture results inside `with Pool.create(...)` blocks and echo after.
 the optional paths typecheck), a standalone vendor-integrity leg needing no
 sibling checkout, a combined debug + hooks full-suite leg, an sdist leg (the
 sdist must carry the vendored C core and build standalone), and a build matrix
-— ubuntu 3.11/3.14/3.15, macos 3.12/3.15, windows 3.13/3.15 — that installs, runs
+— ubuntu 3.12/3.15, macos 3.14/3.15, windows 3.13/3.15 — that installs, runs
 an import smoke, and measures coverage (codecov upload from ubuntu
 only). A separate `c-coverage` leg builds the binding C sources with clang
 instrumentation and uploads an lcov report; `c-sanitizers` runs the full suite
@@ -289,14 +290,14 @@ write`, no stored token; the publisher must be registered on PyPI for
 this workflow and environment before the first tag). `workflow_dispatch`
 builds the same matrix and skips the upload, for validating before
 tagging. The wheel selection lives in pyproject.toml's
-`[tool.cibuildwheel]`: cp311 through cp315, GIL builds only, on
+`[tool.cibuildwheel]`: cp312 through cp315, GIL builds only, on
 manylinux x86_64/aarch64, macOS arm64/x86_64 and Windows amd64/arm64
 (musllinux, i686, win32, PyPy and free-threaded are out). Every wheel
 runs `tools/smoke_wheel.py` from a temporary directory, so the import
 and a pool round trip come from the installed wheel alone. An x86_64
 override inherits the base macOS environment and pins
 `MACOSX_DEPLOYMENT_TARGET` to 10.15, the parker's ulock
-opcode floor: cibuildwheel's own default is 10.13 for cp311-cp313 on
+opcode floor: cibuildwheel's own default is 10.13 for cp312-cp313 on
 x86_64, which would tag those wheels installable on systems where the
 park loop spins (arm64's floor is 11.0 already, and a lower value there
 only draws a bump warning). The Windows clang-cl PATH entry goes through

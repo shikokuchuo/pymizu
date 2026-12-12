@@ -9,9 +9,10 @@
    through the core writer's mizu_arrow_remote. The failure direction is
    always the copy, never wrong data. */
 
+#include "pyshmframe.h"
+
 #include <string.h>
 
-#include "pyshmframe.h"
 #ifdef MIZU_TEST_HOOKS
 #include "test_hooks.h"
 #endif
