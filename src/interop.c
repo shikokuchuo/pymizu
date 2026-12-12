@@ -5729,11 +5729,16 @@ static int ixs_frame_prov(ixs *x, mizu_arrow *ar, char ***names,
 
 static int ixs_run_frame(ixs *x, mizu_slot_hdr *hdr, uint8_t *payload,
                          uint32_t inline_max, mizu_handle *h) {
-  x->ncols = (int) x->schema.n_children;
-  if (x->ncols < 1 || x->schema.children == NULL) {
+  if (x->schema.n_children < 1 || x->schema.children == NULL) {
     ixs_decline("a zero-column Arrow frame has no portable home");
     return 1;
   }
+  if (x->schema.n_children > INT32_MAX) {
+    ixs_decline("an Arrow frame past the int32 column range has no "
+                "portable home");
+    return 1;
+  }
+  x->ncols = (int) x->schema.n_children;
   if (!x->borrowed_hold && ixs_pull(x) < 0) return 1;
   /* the classification, batch vetting and dictionary validation are the
      core's (arrow.c), the TLS decline re-raised as this front-end's */
@@ -6096,8 +6101,10 @@ typedef struct {
 
 static mizu_arrow *ixs_mizl_open(ixs *x, uint32_t peer_caps, ixs_mizl *m) {
   memset(m, 0, sizeof(*m));
+  if (x->schema.n_children < 1 || x->schema.n_children > INT32_MAX ||
+      x->schema.children == NULL)
+    return NULL;
   x->ncols = (int) x->schema.n_children;
-  if (x->ncols < 1 || x->schema.children == NULL) return NULL;
   x->cols = x->ncols <= IXS_COLS_STASH ? x->cols_stash :
     calloc((size_t) x->ncols, sizeof(mizu_arrow_col));
   if (x->cols == NULL) return NULL;
@@ -6675,6 +6682,11 @@ frame_cols *ixs_frame_cols_build(PyObject *obj) {
     PyErr_SetString(MizuError, "pymizu: Frame.from_arrow: the stream's "
                     "root is not a struct with at least one column (a "
                     "table, not an array)");
+    goto done;
+  }
+  if (x.schema.n_children > INT32_MAX) {
+    PyErr_SetString(MizuError, "pymizu: Frame.from_arrow: an Arrow frame "
+                    "past the int32 column range has no portable home");
     goto done;
   }
   x.ncols = (int) x.schema.n_children;

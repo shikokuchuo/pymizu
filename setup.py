@@ -124,11 +124,11 @@ else:
         "-pthread",
         "-O3",
         "-fvisibility=hidden",
-        "-flto",
     ]
+    link_args = ["-pthread"]
     if not DEBUG:
-        compile_args.append("-DNDEBUG")
-    link_args = ["-pthread", "-flto"]
+        compile_args.extend(["-DNDEBUG", "-flto"])
+        link_args.append("-flto")
 if DEBUG:
     compile_args.append("/DMIZU_DEBUG" if os.name == "nt" else "-DMIZU_DEBUG")
 if TEST_HOOKS:

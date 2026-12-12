@@ -551,7 +551,8 @@ def attr_home(x, attrs):
             r_class="table" if klass == ["table"] else None,
         )
     if klass == ["Date"]:
-        return np.asarray(x).astype("datetime64[D]")
+        with np.errstate(invalid="ignore"):
+            return np.asarray(x).astype("datetime64[D]")
     if klass == ["POSIXct", "POSIXt"]:
         # NA_REAL multiplies through as NaN; the isnat slots are rewritten
         with np.errstate(invalid="ignore"):

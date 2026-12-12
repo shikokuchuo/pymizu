@@ -13,8 +13,9 @@ Keep this file current in the same change that alters the behaviour it describes
 vendored core) and a `build_ext` override forcing clang-cl on Windows
 (setuptools' msvc backend resolves cl.exe itself and ignores CC). Release,
 `PYMIZU_DEBUG=1`, `PYMIZU_TEST_HOOKS=1`, and sanitizer profiles compose and
-use separate object directories; a profile stamp forces relinking when the
-shared final extension changes profile. Controlled Linux profiles all define
+use separate object directories; Unix LTO stays release-only, and a profile
+stamp forces relinking when the shared final extension changes profile.
+Controlled Linux profiles all define
 `_GNU_SOURCE`; clang-cl release defines `NDEBUG`. `PYMIZU_ASSERT` lives in
 `src/pymizu_assert.h`: under `MIZU_DEBUG` it aborts with file and line, and
 otherwise its expression is not evaluated. Use it instead of ordinary C
