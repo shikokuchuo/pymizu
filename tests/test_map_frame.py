@@ -97,16 +97,16 @@ def region_of(f):
 
 
 def flush(pool):
-    """A runner task pins the input Frame until its result slot releases:
-    at the submitter's next submit once the task is collected, or, for a
-    runner the map cancelled unclaimed, when that slot is next reused
-    after a worker has consumed the cancel. Each flush is one submit."""
+    """A runner task pins the input Frame until the submitter's next
+    submit after the task is collected or cancelled; a runner cancelled
+    just after its claim needs one after its worker lets go. Each flush is
+    one submit."""
     assert pool.submit(square, 3).collect(timeout=10) == 9
 
 
 def wait_released(pool, released):
     """Flush until `released()`: the pins of a settled run go within a
-    pass or two over this submitter's result slots."""
+    few submits."""
 
     def flushed():
         flush(pool)
@@ -594,7 +594,7 @@ def test_submit_timeout_releases_the_input(pool, inputs):
     assert _pymizu._frame_inputs_live() == 0
 
 
-def test_cancel_drops_the_run_but_a_queued_runner_pins():
+def test_cancelled_queued_runner_unpins_at_the_next_submit():
     pool = pymizu.Pool.create(1)
     try:
         busy = pool.submit(sleep_ident, 0.3)
@@ -605,12 +605,23 @@ def test_cancel_drops_the_run_but_a_queued_runner_pins():
         assert os.name == "nt" or _pymizu._region_zc(name) is not None
         with pytest.raises(pymizu.CancelledError):
             m.collect(timeout=10)
+        nxt = pool.submit(square, 3)  # the runner is still queued behind busy
+        assert _pymizu._frame_inputs_live() == 0
+        assert os.name == "nt" or _pymizu._region_zc(name) is None
         assert busy.collect(timeout=10) == 0.3
-        wait_workers_idle(pool)
-        wait_gone(pool, name)
-        wait_no_inputs(pool)
+        assert nxt.collect(timeout=10) == 9
     finally:
         pool.stop()
+
+
+def test_trimmed_runners_do_not_accumulate_inputs(pool):
+    f = frame(numeric_table(4))
+    wait_no_inputs(pool)
+    for _ in range(100):
+        assert pool.map(col_len, f).collect(timeout=10) == [N] * 4
+        # the run's own, plus one per worker still holding a cancelled claim
+        assert _pymizu._frame_inputs_live() <= 3
+    wait_no_inputs(pool)
 
 
 def test_collect_timeout_releases_the_input(pool):
