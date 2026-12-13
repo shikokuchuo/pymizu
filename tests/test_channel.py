@@ -99,6 +99,7 @@ def test_codec_roundtrip(echo):
         (),
         {},
         [1, -2, 3],
+        list(INT_BOUNDARY_VALUES),
         (True, 1, 2.5, "x", b"y"),
         ["a"] * codec_cap,  # at the container cap
         {"k": 1, 2: "v", 3.5: (b"z",)[0]},

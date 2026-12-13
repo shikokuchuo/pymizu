@@ -15,6 +15,7 @@ import weakref
 
 import pytest
 from tests.helpers import (
+    INT_BOUNDARY_VALUES,
     DeadlineScript,
     assert_map_region_unlinked,
     bad_template,
@@ -794,6 +795,8 @@ def test_map_result_python_scalar_exact(pool):
     out = pool.map(square, list(range(1000))).collect()
     assert all(type(v) is int for v in out)
     assert out == [i * i for i in range(1000)]
+    out = pool.map(identity, INT_BOUNDARY_VALUES).collect()
+    assert out == list(INT_BOUNDARY_VALUES)
     out = pool.map(scalar_cplx, a).collect()
     assert all(type(v) is complex for v in out)
     assert out == [complex(v, v) for v in a]
