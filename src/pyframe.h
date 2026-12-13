@@ -24,9 +24,12 @@ typedef enum {
   FCOL_TD = 10,   /* i64 counts of unit, MIZU_NA_INT64 null — Arrow duration */
   FCOL_STR64 = 11, /* a region MIZS block (the tree wrap): values = the block,
                      validity/i64 offsets/bytes in place — Arrow large_utf8 */
-  FCOL_U64 = 12   /* u64 lanes, MIZU_NA_INT64 a *value* (the verbatim uint64
+  FCOL_U64 = 12,  /* u64 lanes, MIZU_NA_INT64 a *value* (the verbatim uint64
                      form): nulls bitmap-only, never sentinel-derived */
+  FCOL_DATE64 = 13 /* i64 milliseconds, MIZU_NA_INT64 null — Arrow date64 */
 } fcol_kind;
+
+#define PYMIZU_DATE64_DAY_MS INT64_C(86400000)
 
 typedef enum {
   FCOL_UNIT_SEC = 's',
@@ -401,6 +404,8 @@ PyObject *ixr_masked_u64(const uint8_t *values, const uint8_t *valid,
                          uint64_t n);
 PyObject *ixr_masked_days(const uint8_t *values, const uint8_t *valid,
                           uint64_t n);
+PyObject *ixr_masked_date64(const uint8_t *values, const uint8_t *valid,
+                            uint64_t n);
 PyObject *ixr_masked_us(const char *dt, const uint8_t *values,
                         const uint8_t *valid, uint64_t n);
 

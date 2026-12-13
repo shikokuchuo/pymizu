@@ -845,11 +845,111 @@ def test_from_arrow_uint64_nulls_region_roundtrip():
         h.destroy()
 
 
+def test_from_arrow_date64_adopts_and_exports_exactly():
+    day = 86400000
+    max_day = (2**63 - 1) // day
+    values = [0, day, None, 2000000001 * day, max_day * day, -max_day * day]
+    f = pymizu.Frame.from_arrow(
+        pa.table({"d": pa.array(values, type=pa.date64())})
+    )
+    assert _pymizu._frame_debug(f)["adopted"] == (True,)
+    got = f.to_dict()["d"]
+    assert got.dtype == np.dtype("datetime64[D]")
+    assert got.view(np.int64).tolist() == [
+        0,
+        1,
+        -(2**63),
+        2000000001,
+        max_day,
+        -max_day,
+    ]
+    out = pa.table(f).column("d")
+    assert out.type == pa.date64()
+    assert out.cast(pa.int64()).to_pylist() == values
+
+
+def test_from_arrow_date64_chunk_and_slice_copy():
+    day = 86400000
+    max_day = (2**63 - 1) // day
+    values = [max_day * day, None, 0, -max_day * day, day]
+    sources = [
+        pa.table(
+            {
+                "d": pa.chunked_array(
+                    [
+                        pa.array(values[:2], type=pa.date64()),
+                        pa.array(values[2:], type=pa.date64()),
+                    ]
+                )
+            }
+        ),
+        pa.table(
+            {"d": pa.array([99 * day, *values, 88 * day], type=pa.date64())}
+        ).slice(1, len(values)),
+    ]
+    for source in sources:
+        f = pymizu.Frame.from_arrow(source)
+        assert _pymizu._frame_debug(f)["adopted"] == (False,)
+        assert f.to_dict()["d"].view(np.int64).tolist() == [
+            max_day,
+            -(2**63),
+            0,
+            -max_day,
+            1,
+        ]
+        out = pa.table(f).column("d")
+        assert out.type == pa.date64()
+        assert out.cast(pa.int64()).to_pylist() == values
+
+
+def test_from_arrow_date64_all_null_and_empty():
+    values = np.array([1, -1, 86400001], dtype=np.int64)
+    arr = pa.Array.from_buffers(
+        pa.date64(), 3, [pa.py_buffer(b"\x00"), pa.py_buffer(values.tobytes())]
+    )
+    f = pymizu.Frame.from_arrow(pa.table({"d": arr}))
+    assert _pymizu._frame_debug(f)["adopted"] == (True,)
+    assert np.isnat(f.to_dict()["d"]).all()
+    assert pa.table(f).column("d").null_count == 3
+    empty = pymizu.Frame.from_arrow(
+        pa.table({"d": pa.array([], type=pa.date64())})
+    )
+    assert len(empty) == 0
+    assert empty.to_dict()["d"].dtype == np.dtype("datetime64[D]")
+    assert pa.table(empty).schema.field("d").type == pa.date64()
+
+
+@pytest.mark.parametrize("value", [1, -1, 86400001])
+def test_from_arrow_date64_rejects_non_midnight(value):
+    with pytest.raises(pymizu.MizuError, match="non-midnight date64"):
+        pymizu.Frame.from_arrow(
+            pa.table({"d": pa.array([value], type=pa.date64())})
+        )
+
+
+def test_date64_interop_real_days_and_range_validation():
+    day = 86400000
+    max_day = (2**63 - 1) // day
+    f = pymizu.Frame.from_arrow(
+        pa.table({"d": pa.array([max_day * day], type=pa.date64())})
+    )
+    stream = _pymizu._write_stream(f)
+    needle = struct.pack("<d", float(max_day))
+    assert stream.count(needle) == 1
+    got = _pymizu._read_stream(stream)
+    assert pa.table(got).column("d").cast(pa.int64()).to_pylist() == [
+        max_day * day
+    ]
+    for bad in (max_day + 1, 0.5, float("inf"), float("nan")):
+        damaged = stream.replace(needle, struct.pack("<d", bad), 1)
+        with pytest.raises(pymizu.MizuError, match="Date"):
+            _pymizu._read_stream(damaged)
+
+
 def test_from_arrow_declines_unsupported_types():
     cases = {
         "bin": pa.array([b"a"], type=pa.binary()),
         "dec": pa.array([1], type=pa.decimal128(10, 2)),
-        "d64": pa.array([1], type=pa.date64()),
         "tm": pa.array([1], type=pa.time64("us")),
         "lst": pa.array([[1, 2]], type=pa.list_(pa.int32())),
         "stc": pa.array([{"a": 1}], type=pa.struct({"a": pa.int32()})),
@@ -1048,6 +1148,8 @@ def test_frame_rebuild_rejects_malformed_states():
         (["a"], [("C", [256])], None),  # a uint8 out of range
         (["a"], [("b", [1])], None),  # a non-bool in a bool column
         (["a"], [("i", [2**40])], None),  # an int32 overflow
+        (["a"], [("M", [1])], None),  # a non-midnight date64
+        (["a"], [("M", [86400000, -1])], None),  # a second non-midnight one
         (["a"], [("t", [0], "UTC", "X")], None),  # a bad unit byte
         # duplicate names, adjacent and not
         (["a", "a"], [("i", [1]), ("i", [2])], None),

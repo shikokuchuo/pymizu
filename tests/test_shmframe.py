@@ -258,6 +258,94 @@ def test_mizl_frame_dictionary_and_temporal():
     h.destroy()
 
 
+def test_mizl_frame_date64_multibatch_extremes():
+    day = 86400000
+    max_day = (2**63 - 1) // day
+    values = [max_day * day, None, -max_day * day] + [
+        k * day for k in range(3, 20000)
+    ]
+    chunks = [values[:10000], values[10000:]]
+    table = pa.table(
+        {
+            "d": pa.chunked_array(
+                [pa.array(c, type=pa.date64()) for c in chunks]
+            )
+        }
+    )
+    h, p = foreign_pair(caps=CAPS_R)
+    try:
+        assert h.send(table) is None
+        f = p.recv(10)
+        got = f.to_dict()["d"]
+        assert got.dtype == np.dtype("datetime64[D]")
+        assert got[:3].view(np.int64).tolist() == [
+            max_day,
+            -(2**63),
+            -max_day,
+        ]
+        out = pa.table(f).column("d")
+        assert out.type == pa.date64()
+        assert out.cast(pa.int64()).to_pylist() == values
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+def test_foreign_inline_frame_date64_extremes():
+    day = 86400000
+    max_day = (2**63 - 1) // day
+    values = [max_day * day, None, -max_day * day, day]
+    f = pymizu.Frame.from_arrow(
+        pa.table({"d": pa.array(values, type=pa.date64())})
+    )
+    h, p = foreign_pair(caps=0)
+    try:
+        assert h.send(f) is None
+        got = p.recv(10)
+        assert got.to_dict()["d"].view(np.int64).tolist() == [
+            max_day,
+            -(2**63),
+            -max_day,
+            1,
+        ]
+        out = pa.table(got).column("d")
+        assert out.type == pa.date64()
+        assert out.cast(pa.int64()).to_pylist() == values
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+def test_same_language_frame_date64_region():
+    day = 86400000
+    max_day = (2**63 - 1) // day
+    values = [max_day * day, None, -max_day * day] + [day] * 19997
+    f = pymizu.Frame.from_arrow(
+        pa.table({"d": pa.array(values, type=pa.date64())})
+    )
+    h, p = same_pair()
+    try:
+        assert h.send(f) is None
+        got = p.recv(10)
+        assert _pymizu._frame_debug(got)["region"] is not None
+        assert got.to_dict()["d"][:3].view(np.int64).tolist() == [
+            max_day,
+            -(2**63),
+            -max_day,
+        ]
+        out = pa.table(got).column("d")
+        assert out.type == pa.date64()
+        assert out.cast(pa.int64()).to_pylist() == values
+        assert h.send(f) is None
+        again = p.recv(10)
+        assert (
+            pa.table(again).column("d").cast(pa.int64()).to_pylist() == values
+        )
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_mizl_frame_multibatch_and_sliced():
     h, p = foreign_pair(caps=CAPS_R)
     n = 20000

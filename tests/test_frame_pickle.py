@@ -36,6 +36,7 @@ LANES = {
     "Z": ("2d", NA_REAL_BYTES * 2),
     "b": ("i", struct.pack("<i", NA32)),
     "D": ("i", struct.pack("<i", NA32)),
+    "M": ("q", struct.pack("<q", NA64)),
     "t": ("q", struct.pack("<q", NA64)),
     "T": ("q", struct.pack("<q", NA64)),
 }
@@ -385,6 +386,16 @@ NUMERIC = {
     "Z": ([1 + 2j, None, complex(0.0, -1.5), 0j, 2j], [()]),
     "b": ([True, None, False, True, False], [()]),
     "D": ([19000, None, -1, 0, 7], [()]),
+    "M": (
+        [
+            106751991167 * 86400000,
+            None,
+            -106751991167 * 86400000,
+            0,
+            2000000001 * 86400000,
+        ],
+        [()],
+    ),
     "t": (
         [1700000000000000, None, 0, -1, 9],
         [("UTC", "s"), ("", "m"), ("Europe/London", "u"), ("", "n")],
@@ -515,6 +526,9 @@ def adopted_table(n=40):
             "C": pa.array([k % 256 for k in range(n)], type=pa.uint8()),
             "b": pa.array([maybe(k % 3 == 0, k) for k in range(n)]),
             "D": pa.array([maybe(k, k) for k in range(n)], type=pa.date32()),
+            "M": pa.array(
+                [maybe(k * 86400000, k) for k in range(n)], type=pa.date64()
+            ),
             "ts": pa.array(
                 [maybe(k, k) for k in range(n)], type=pa.timestamp("s")
             ),
@@ -546,6 +560,7 @@ def list_twin(t):
         "uint8": "C",
         "bool": "b",
         "date32[day]": "D",
+        "date64[ms]": "M",
     }
     columns = []
     for name in t.column_names:
@@ -558,6 +573,8 @@ def list_twin(t):
             columns.append(("T", col.cast(pa.int64()).to_pylist(), ty.unit[0]))
         elif pa.types.is_date32(ty):
             columns.append(("D", col.cast(pa.int32()).to_pylist()))
+        elif pa.types.is_date64(ty):
+            columns.append(("M", col.cast(pa.int64()).to_pylist()))
         else:
             columns.append((kinds[str(ty)], col.to_pylist()))
     return R(list(t.column_names), columns, None)
@@ -569,7 +586,9 @@ def test_adopted_numeric_columns_round_trip():
     adopted = dict(
         zip(f.names, _pymizu._frame_debug(f)["adopted"], strict=True)
     )
-    assert all(adopted[k] for k in ("g", "i", "l", "L", "C", "D", "tn", "T"))
+    assert all(
+        adopted[k] for k in ("g", "i", "l", "L", "C", "D", "M", "tn", "T")
+    )
     assert_same(roundtrip(f), list_twin(t))
 
 
@@ -583,10 +602,12 @@ def test_adopted_null_lanes_take_the_sentinel():
         (pa.int32(), "i", "i"),
         (pa.int64(), "l", "q"),
         (pa.date32(), "D", "i"),
+        (pa.date64(), "M", "q"),
         (pa.timestamp("us"), "t", "q"),
         (pa.duration("ns"), "T", "q"),
     ):
-        vals = [k + 1 for k in range(n)]
+        step = 86400000 if kind == "M" else 1
+        vals = [(k + 1) * step for k in range(n)]
         lanes = struct.pack(f"<{n}{fmt}", *vals)
         arr = pa.Array.from_buffers(
             ty, n, [pa.py_buffer(valid), pa.py_buffer(lanes)]
@@ -781,6 +802,9 @@ def packed_malformed_states():
         (["a"], [("Z", b"\0" * 8)], None),
         (["a"], [("b", b"\0" * 2)], None),
         (["a"], [("D", b"\0" * 3)], None),
+        (["a"], [("M", b"\0" * 4)], None),
+        (["a"], [("M", struct.pack("<q", 1))], None),
+        (["a"], [("M", struct.pack("<2q", 86400000, -1))], None),
         (["a"], [("t", b"\0" * 4, "UTC", "u")], None),
         (["a"], [("T", b"\0" * 12, "s")], None),
         # row counts that disagree, in either order and across forms
@@ -917,6 +941,7 @@ def test_zero_row_and_one_row_frames():
         ("Z", ()),
         ("b", ()),
         ("D", ()),
+        ("M", ()),
         ("t", ("UTC", "n")),
         ("T", ("s",)),
     ]
@@ -928,7 +953,7 @@ def test_zero_row_and_one_row_frames():
         assert len(g) == 0 and g.names == tuple(names)
         assert state(g) == state(f)
         assert all(len(v) == 0 for v in g.to_dict().values())
-    one = [1.5, 1, 1, 1, 1, 1j, True, 1, 1, 1]
+    one = [1.5, 1, 1, 1, 1, 1j, True, 1, 86400000, 1, 1]
     for rn in (None, ["r"], struct.pack("<i", 5)):
         f = R(
             names,

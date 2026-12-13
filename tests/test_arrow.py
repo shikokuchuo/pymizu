@@ -449,6 +449,52 @@ def test_arrow_empty(rcheck):
     r_case(rcheck, "empty_dbl", pa.array([], type=pa.float64()))
 
 
+def test_arrow_date64_direct_extremes():
+    day = 86400000
+    max_day = (2**63 - 1) // day
+    values = [0, None, day, 2000000001 * day, max_day * day, -max_day * day]
+    want_days = [0, -(2**63), 1, 2000000001, max_day, -max_day]
+    h, p = foreign_pair()
+    try:
+        assert h.send(pa.array(values, type=pa.date64())) is None
+        got = p.recv(timeout=5)
+        assert got.dtype == np.dtype("datetime64[D]")
+        assert got.view(np.int64).tolist() == want_days
+        assert (
+            h.send(pa.table({"d": pa.array(values, type=pa.date64())})) is None
+        )
+        frame = p.recv(timeout=5)
+        assert frame.to_dict()["d"].view(np.int64).tolist() == want_days
+        out = pa.table(frame).column("d")
+        assert out.type == pa.date64()
+        assert out.cast(pa.int64()).to_pylist() == values
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+def test_arrow_date64_validates_only_valid_lanes():
+    day = 86400000
+    values = np.array([0, 1, -day, -1], dtype=np.int64)
+    arr = pa.Array.from_buffers(
+        pa.date64(),
+        4,
+        [pa.py_buffer(bytes([0b0101])), pa.py_buffer(values.tobytes())],
+    )
+    h, p = foreign_pair()
+    try:
+        assert h.send(arr) is None
+        got = p.recv(timeout=5)
+        assert got.view(np.int64).tolist() == [0, -(2**63), -1, -(2**63)]
+        with pytest.raises(pymizu.DeclinedError, match="non-midnight date64"):
+            h.send(pa.array([day + 1], type=pa.date64()))
+        with pytest.raises(pymizu.DeclinedError, match="non-midnight date64"):
+            h.send(pa.table({"d": pa.array([-1], type=pa.date64())}))
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_arrow_null_count_unknown(rcheck):
     # null_count == -1 ("not yet computed") with a non-NULL bitmap takes
     # the masked path (pyarrow computes the count eagerly, so patch the

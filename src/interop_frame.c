@@ -149,7 +149,7 @@ int frame_names_dup(const frame_cols *fc) {
 int fcol_fixed_size(fcol_kind kind) {
   switch (kind) {
   case FCOL_F64: case FCOL_I64: case FCOL_TS: case FCOL_TD:
-  case FCOL_U64: return 8;
+  case FCOL_U64: case FCOL_DATE64: return 8;
   case FCOL_I32: case FCOL_LGL: case FCOL_DATE: case FCOL_DICT: return 4;
   case FCOL_C128: return 16;
   case FCOL_U8: return 1;
@@ -179,7 +179,7 @@ uint64_t frame_data_size(const frame_cols *fc) {
       break;
     case FCOL_F64: case FCOL_I32: case FCOL_I64: case FCOL_U8:
     case FCOL_C128: case FCOL_LGL: case FCOL_DATE: case FCOL_TS:
-    case FCOL_TD: case FCOL_U64:
+    case FCOL_TD: case FCOL_U64: case FCOL_DATE64:
       total += (uint64_t) c->n * (uint64_t) fcol_fixed_size(c->kind);
       break;
     }
@@ -427,6 +427,15 @@ static PyObject *fcol_to_obj(const fcol *c, PyObject *owner,
     }
     return ixr_masked_days(c->values, c->valid, n);
   }
+  case FCOL_DATE64: {
+    PyObject *np = mizu_py_numpy_module();
+    if (np == NULL) {
+      PyErr_SetString(MizuError, "pymizu: a Date column needs numpy for "
+                      "to_dict() (install it)");
+      return NULL;
+    }
+    return ixr_masked_date64(c->values, c->valid, n);
+  }
   case FCOL_TS: {
     PyObject *np = mizu_py_numpy_module();
     if (np == NULL) {
@@ -585,7 +594,7 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
         na = mizu_ext_na_real_bits(b);
         break;
       }
-      case FCOL_I64: case FCOL_TS: case FCOL_TD: {
+      case FCOL_I64: case FCOL_TS: case FCOL_TD: case FCOL_DATE64: {
         int64_t v;
         memcpy(&v, c->values + 8 * i, 8);
         na = v == MIZU_NA_INT64;
@@ -749,6 +758,7 @@ static void frame_arrow_fill(const frame_cols *fc, const int64_t *nulls,
     case FCOL_STR64: fmt = "U"; break;
     case FCOL_DICT: fmt = "i"; break;
     case FCOL_DATE: fmt = "tdD"; break;
+    case FCOL_DATE64: fmt = "tdm"; break;
     case FCOL_TD:
       fmt = cv->fmts[i];
       snprintf(cv->fmts[i], FRAME_FMT_MAX, "tD%c", c->unit);
@@ -1307,7 +1317,7 @@ static void pk_null_fill(fcol_kind kind, uint8_t fill[16]) {
   case FCOL_I32: case FCOL_LGL: case FCOL_DATE: case FCOL_DICT:
     memcpy(fill, &na32, 4);
     return;
-  case FCOL_I64: case FCOL_TS: case FCOL_TD:
+  case FCOL_I64: case FCOL_TS: case FCOL_TD: case FCOL_DATE64:
     memcpy(fill, &na64, 8);
     return;
   case FCOL_U64:   /* no sentinel: nulls are bitmap-only */
@@ -1535,6 +1545,7 @@ static PyObject *Frame_reduce(MizuFrame *self, PyObject *Py_UNUSED(a)) {
       c->kind == FCOL_STR || c->kind == FCOL_STR64 ? "s" :
       c->kind == FCOL_DICT ? "d" :
       c->kind == FCOL_DATE ? "D" :
+      c->kind == FCOL_DATE64 ? "M" :
       c->kind == FCOL_TD ? "T" : "t";
     PyObject *payload = c->kind == FCOL_STR || c->kind == FCOL_STR64 ?
       pk_string(c) : c->kind == FCOL_DICT ? pk_factor(c) : pk_numeric(c);
@@ -1776,6 +1787,12 @@ static int rb_packed(fcol *c, PyObject *payload, int64_t nrow) {
       const int32_t v = mizu_py_i32_at(src, (uint64_t) i);
       if (v != 0 && v != 1 && v != MIZU_NA_INT32) return RB_MALFORMED;
     }
+  } else if (c->kind == FCOL_DATE64) {
+    for (int64_t i = 0; i < n; i++) {
+      const int64_t v = mizu_py_i64_at(src, (uint64_t) i);
+      if (v != MIZU_NA_INT64 && v % PYMIZU_DATE64_DAY_MS != 0)
+        return RB_MALFORMED;
+    }
   }
   const uint8_t *bm = NULL;
   int64_t nulls = 0;
@@ -1855,7 +1872,7 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
     fcol *c = &cols[i];
     switch (kind[0]) {
     case 'g': case 'Z': case 'C': case 'i': case 'l': case 'L': case 'b':
-    case 'D': case 't': case 'T': case 's': case 'd':
+    case 'D': case 'M': case 't': case 'T': case 's': case 'd':
       break;
     default:
       goto malformed;
@@ -1868,6 +1885,7 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
       kind[0] == 'Z' ? FCOL_C128 :
       kind[0] == 'b' ? FCOL_LGL :
       kind[0] == 'D' ? FCOL_DATE :
+      kind[0] == 'M' ? FCOL_DATE64 :
       kind[0] == 'T' ? FCOL_TD :
       kind[0] == 't' ? FCOL_TS :
       kind[0] == 's' ? FCOL_STR : FCOL_DICT;
@@ -2086,7 +2104,7 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
         memcpy(c->values + 4 * j, &x, 4);
         break;
       }
-      case FCOL_I64: case FCOL_TS: case FCOL_TD: {
+      case FCOL_I64: case FCOL_TS: case FCOL_TD: case FCOL_DATE64: {
         int64_t x;
         if (v == Py_None) {
           x = MIZU_NA_INT64;
@@ -2094,6 +2112,9 @@ static PyObject *frame_rebuild(PyObject *Py_UNUSED(m), PyObject *args) {
           long long xl = PyLong_AsLongLong(v);
           if (xl == -1 && PyErr_Occurred()) goto nomem_malformed;
           x = (int64_t) xl;
+          if (c->kind == FCOL_DATE64 && x != MIZU_NA_INT64 &&
+              x % PYMIZU_DATE64_DAY_MS != 0)
+            goto nomem_malformed;
         }
         memcpy(c->values + 8 * j, &x, 8);
         break;

@@ -44,6 +44,9 @@ def test_frame_column_fill_capacity_canaries():
             "str": pa.array(["a", None, "c"]),
             "dict": pa.array(["u", None, "w"]).dictionary_encode(),
             "date": pa.array([19000, None, 19002], type=pa.date32()),
+            "date64": pa.array(
+                [106751991167 * 86400000, None, -86400000], type=pa.date64()
+            ),
             "ts": pa.array(
                 [1700000000000000, None, 1700000000000002],
                 type=pa.timestamp("us"),

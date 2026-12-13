@@ -1014,7 +1014,8 @@ static uint8_t *masked_buf(const uint8_t *values, const uint8_t *valid,
     if (bitmap_at(valid, i)) continue;
     switch (kind) {
     case FCOL_F64: store_na_r(buf + 8 * i); break;
-    case FCOL_I64: case FCOL_TS: case FCOL_TD: case FCOL_U64: {
+    case FCOL_I64: case FCOL_TS: case FCOL_TD: case FCOL_U64:
+    case FCOL_DATE64: {
       const int64_t na = MIZU_NA_INT64;
       memcpy(buf + 8 * i, &na, 8);
       break;
@@ -1163,6 +1164,30 @@ PyObject *ixr_masked_days(const uint8_t *values, const uint8_t *valid,
   PyObject *out = ixr_vec_conv_temporal("datetime64[D]", buf, n, 8,
                                         conv_days_i64, &s);
   free(buf);
+  return out;
+}
+
+PyObject *ixr_masked_date64(const uint8_t *values, const uint8_t *valid,
+                            uint64_t n) {
+  int64_t *days = mizu_py_ix_alloc(n, 8);
+  if (days == NULL) return NULL;
+  for (uint64_t i = 0; i < n; i++) {
+    if (valid != NULL && !bitmap_at(valid, i)) {
+      days[i] = MIZU_NA_INT64;
+      continue;
+    }
+    const int64_t ms = mizu_py_i64_at(values, i);
+    if (ms == MIZU_NA_INT64) {
+      days[i] = MIZU_NA_INT64;
+    } else {
+      PYMIZU_ASSERT(ms % PYMIZU_DATE64_DAY_MS == 0);
+      days[i] = ms / PYMIZU_DATE64_DAY_MS;
+    }
+  }
+  PyObject *out = ixr_vec_conv_temporal("datetime64[D]",
+                                        (const uint8_t *) days, n, 8,
+                                        NULL, NULL);
+  free(days);
   return out;
 }
 
@@ -3141,29 +3166,52 @@ attr_fail:
 
 // The frame reader ------------------------------------------------------------------
 
-/* A Date column's doubles to owned i32 days (MIZU_NA_INT32 null); a
-   fractional or non-finite value is the informative decline. */
+/* A Date column's doubles to owned i32 days where the existing safe range
+   allows, otherwise i64 milliseconds. A fractional, non-finite or
+   millisecond-overflowing value is the informative decline. */
 static int fcol_date_fill(const uint8_t *src, uint64_t vn, fcol *c) {
-  int32_t *days = mizu_py_ix_alloc(vn, 4);
-  if (days == NULL) return -1;
+  const int64_t max_day = INT64_MAX / PYMIZU_DATE64_DAY_MS;
+  int wide = 0;
   for (uint64_t i = 0; i < vn; i++) {
     const double x = mizu_py_f64_at(src, i);
     uint64_t bits;
     memcpy(&bits, &x, 8);
-    if (mizu_ext_na_real_bits(bits)) {
-      days[i] = MIZU_NA_INT32;
-    } else if (!isfinite(x) || trunc(x) != x || fabs(x) > 2.0e9) {
-      free(days);
+    if (mizu_ext_na_real_bits(bits)) continue;
+    if (!isfinite(x) || trunc(x) != x) {
       PyErr_SetString(MizuError, "pymizu: no portable home for a "
                       "fractional Date");
       return -1;
+    }
+    if (fabs(x) > (double) max_day) {
+      PyErr_SetString(MizuError, "pymizu: no portable home for a Date "
+                      "outside the date64 range");
+      return -1;
+    }
+    wide |= fabs(x) > 2.0e9;
+  }
+  uint8_t *values = mizu_py_ix_alloc(vn, wide ? 8 : 4);
+  if (values == NULL) return -1;
+  for (uint64_t i = 0; i < vn; i++) {
+    const double x = mizu_py_f64_at(src, i);
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    if (wide) {
+      int64_t ms = MIZU_NA_INT64;
+      if (!mizu_ext_na_real_bits(bits)) {
+        const int64_t days = (int64_t) x;
+        PYMIZU_ASSERT(days >= -max_day && days <= max_day);
+        ms = days * PYMIZU_DATE64_DAY_MS;
+      }
+      memcpy(values + 8 * i, &ms, 8);
     } else {
-      days[i] = (int32_t) x;
+      const int32_t days = mizu_ext_na_real_bits(bits) ? MIZU_NA_INT32 :
+        (int32_t) x;
+      memcpy(values + 4 * i, &days, 4);
     }
   }
-  c->kind = FCOL_DATE;
+  c->kind = wide ? FCOL_DATE64 : FCOL_DATE;
   c->n = (int64_t) vn;
-  c->values = (uint8_t *) days;
+  c->values = values;
   return 0;
 }
 
@@ -4888,9 +4936,8 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     ixe_class(w, c->ordered ? ocls : cls, c->ordered ? 2 : 1);
     break;
   }
-  case FCOL_DATE: {
+  case FCOL_DATE: case FCOL_DATE64: {
     static const char *cls[1] = { MIZU_IX_CLASS_DATE };
-    const int32_t *days = (const int32_t *) c->values;
     IXW_PUT(w, mizu_ix_put_attr(IXW_DST(w)));
     IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_REALV, (uint64_t) c->n));
     size_t bytes;
@@ -4898,12 +4945,24 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     uint8_t *dst = ixe_body_reserve(w, bytes);
     if (dst != NULL) {
       for (int64_t i = 0; i < c->n; i++) {
-        if ((c->valid != NULL && !bitmap_at(c->valid, i)) ||
-            days[i] == MIZU_NA_INT32) {
-          store_na_r(dst + 8 * i);
+        const int masked = c->valid != NULL && !bitmap_at(c->valid, i);
+        if (c->kind == FCOL_DATE64) {
+          const int64_t ms = mizu_py_i64_at(c->values, (uint64_t) i);
+          if (masked || ms == MIZU_NA_INT64) {
+            store_na_r(dst + 8 * i);
+          } else {
+            PYMIZU_ASSERT(ms % PYMIZU_DATE64_DAY_MS == 0);
+            const double v = (double) (ms / PYMIZU_DATE64_DAY_MS);
+            memcpy(dst + 8 * i, &v, 8);
+          }
         } else {
-          double v = (double) days[i];
-          memcpy(dst + 8 * i, &v, 8);
+          const int32_t days = mizu_py_i32_at(c->values, (uint64_t) i);
+          if (masked || days == MIZU_NA_INT32) {
+            store_na_r(dst + 8 * i);
+          } else {
+            const double v = (double) days;
+            memcpy(dst + 8 * i, &v, 8);
+          }
         }
       }
     }
@@ -6901,6 +6960,11 @@ static int u64_arrow_format(const char *f) {
   return f != NULL && f[0] == 'L' && f[1] == '\0';
 }
 
+static int date64_arrow_format(const char *f) {
+  return f != NULL && f[0] == 't' && f[1] == 'd' && f[2] == 'm' &&
+    f[3] == '\0';
+}
+
 /* The adoption verdict for one column of a single offset-0 batch: the fcol
    layout IS the Arrow layout for these types, nulls included (the validity
    bitmap adopts with the values — every fcol reader consults it before the
@@ -7192,7 +7256,9 @@ fail:
 }
 
 static int fcol_build_date(ixs *x, int col, fcol *c) {
-  return fcol_build_cvt(x, col, c, &FCOL_ROW_I32, FCOL_DATE, NULL);
+  const int date64 = date64_arrow_format(x->schema.children[col]->format);
+  return fcol_build_cvt(x, col, c, date64 ? &FCOL_ROW_I64 : &FCOL_ROW_I32,
+                        date64 ? FCOL_DATE64 : FCOL_DATE, NULL);
 }
 
 /* The temporal copy: i64 counts verbatim at the column's unit, masked
@@ -7243,7 +7309,8 @@ static void fcol_adopt(ixs *x, int col, fcol *c, mizu_py_arrow_hold *hold) {
     break;
   }
   case MIZU_ARROW_DATE:
-    c->kind = FCOL_DATE;
+    c->kind = date64_arrow_format(x->schema.children[col]->format) ?
+      FCOL_DATE64 : FCOL_DATE;
     c->values = (uint8_t *) a->buffers[1];
     break;
   case MIZU_ARROW_TS: case MIZU_ARROW_TD:

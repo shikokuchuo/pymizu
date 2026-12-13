@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Arrow `date64` arrays and columns cross to R as `Date`, rejecting
+  non-midnight values. `Frame.from_arrow()` preserves whole-day `date64`
+  columns through Arrow export and pickle.
 - The new numpy-free `StringVector` list type preserves labels on character
   vectors and matrices exchanged between Python and R.
 - `Pool.map()` and `Pool.map_prepare()` accept a `Frame` and map over its
