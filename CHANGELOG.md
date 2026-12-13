@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The new numpy-free `StringVector` list type preserves labels on character
+  vectors and matrices exchanged between Python and R.
 - `Pool.map()` and `Pool.map_prepare()` accept a `Frame` and map over its
   columns.
 - `Channel.recv_batch_async()` receives a burst of channel messages as one

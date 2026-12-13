@@ -73,6 +73,7 @@ def test_public_api():
         "r_launcher",
         "Frame",
         "DimArray",
+        "StringVector",
         # outcomes and errors
         "CLOSED",
         "FULL",

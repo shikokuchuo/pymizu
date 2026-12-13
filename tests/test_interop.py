@@ -1800,14 +1800,22 @@ def test_attr_dict_truncated_forms():
         _read(attr_val(b"\x0d" + (1).to_bytes(8, "little") + _ix_key("k")))
 
 
-def test_attr_strv_dim_no_home():
-    # an attributed character vector declines (a character matrix's shape)
+def test_attr_strv_dim_home_and_exact_set():
     s = bytearray(b"I\x01\x0f")
     s += _ix_vec(0x0B, _ix_strelt("a") + _ix_strelt("b"), 2)
     s += b"\x0d" + (1).to_bytes(8, "little")
     s += _ix_key("dim") + _ix_vec(0x07, struct.pack("<i", 2), 1)
+    got = _read(bytes(s))
+    assert type(got) is pymizu.StringVector
+    assert got == ["a", "b"]
+    assert got.dim == (2,)
+    bad = bytearray(b"I\x01\x0f")
+    bad += _ix_vec(0x0B, _ix_strelt("a") + _ix_strelt("b"), 2)
+    bad += b"\x0d" + (2).to_bytes(8, "little")
+    bad += _ix_key("dim") + _ix_vec(0x07, struct.pack("<i", 2), 1)
+    bad += _ix_key("class") + _ix_sval("character")
     with pytest.raises(pymizu.MizuError, match="attributed character vector"):
-        _read(bytes(s))
+        _read(bytes(bad))
 
 
 def test_difftime_out_of_range_no_home():

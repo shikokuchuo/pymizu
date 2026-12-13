@@ -439,7 +439,8 @@ static void ixe_strv(ixw *w, Py_ssize_t n, const char **strs,
    leaf) gate on it, so tier choice by size never changes the type the
    value crosses as. */
 int mizu_py_strlist_probe(PyObject *obj, int64_t *str_bytes) {
-  if (!PyList_CheckExact(obj)) return 0;
+  const int string_vector = mizu_py_string_vector_check(obj);
+  if (!PyList_CheckExact(obj) && !string_vector) return 0;
   const Py_ssize_t n = PyList_GET_SIZE(obj);
   int64_t bytes = 0;
   int any_str = 0;
@@ -458,7 +459,7 @@ int mizu_py_strlist_probe(PyObject *obj, int64_t *str_bytes) {
     if (len > INT32_MAX) return 0;
     bytes += (int64_t) len;
   }
-  if (!any_str) return 0;
+  if (!any_str && !string_vector) return 0;
   *str_bytes = bytes;
   return 1;
 }
@@ -467,21 +468,8 @@ int mizu_py_strlist_probe(PyObject *obj, int64_t *str_bytes) {
    0x04 scalar at length 1, None the NA element). The probe cached the
    UTF-8 forms, so the re-encode cannot fail — check anyway: a decline is
    transactional, a write past NULL is not. */
-static void ixe_strlist(ixw *w, PyObject *obj) {
+static void ixe_strlist_force(ixw *w, PyObject *obj) {
   const Py_ssize_t n = PyList_GET_SIZE(obj);
-  if (n == 1) {
-    PyObject *elt = PyList_GET_ITEM(obj, 0);
-    PYMIZU_ASSERT(PyUnicode_CheckExact(elt));
-    Py_ssize_t len;
-    const char *s = PyUnicode_AsUTF8AndSize(elt, &len);
-    if (s == NULL) {
-      PyErr_Clear();
-      ixw_decline(w, "a string is not writable as UTF-8 (a lone surrogate)");
-      return;
-    }
-    IXW_PUT(w, mizu_ix_put_str(IXW_DST(w), s, (int32_t) len));
-    return;
-  }
   IXW_PUT(w, mizu_ix_put_strv_begin(IXW_DST(w), (uint64_t) n));
   for (Py_ssize_t i = 0; i < n && !w->decline; i++) {
     PyObject *elt = PyList_GET_ITEM(obj, i);
@@ -489,6 +477,10 @@ static void ixe_strlist(ixw *w, PyObject *obj) {
       IXW_PUT(w, mizu_ix_put_strelt(IXW_DST(w), NULL, -1));
       continue;
     }
+    if (!PyUnicode_CheckExact(elt)) {
+      ixw_decline(w, "a string vector element is not str or None");
+      return;
+    }
     Py_ssize_t len;
     const char *s = PyUnicode_AsUTF8AndSize(elt, &len);
     if (s == NULL) {
@@ -496,8 +488,37 @@ static void ixe_strlist(ixw *w, PyObject *obj) {
       ixw_decline(w, "a string is not writable as UTF-8 (a lone surrogate)");
       return;
     }
+    if (len > INT32_MAX) {
+      ixw_decline(w, "a string past 2^31 bytes has no portable home");
+      return;
+    }
     IXW_PUT(w, mizu_ix_put_strelt(IXW_DST(w), s, (int32_t) len));
   }
+}
+
+static void ixe_strlist(ixw *w, PyObject *obj) {
+  const Py_ssize_t n = PyList_GET_SIZE(obj);
+  if (n == 1 && PyList_GET_ITEM(obj, 0) != Py_None) {
+    PyObject *elt = PyList_GET_ITEM(obj, 0);
+    if (!PyUnicode_CheckExact(elt)) {
+      ixw_decline(w, "a string vector element is not str or None");
+      return;
+    }
+    Py_ssize_t len;
+    const char *s = PyUnicode_AsUTF8AndSize(elt, &len);
+    if (s == NULL) {
+      PyErr_Clear();
+      ixw_decline(w, "a string is not writable as UTF-8 (a lone surrogate)");
+      return;
+    }
+    if (len > INT32_MAX) {
+      ixw_decline(w, "a string past 2^31 bytes has no portable home");
+      return;
+    }
+    IXW_PUT(w, mizu_ix_put_str(IXW_DST(w), s, (int32_t) len));
+    return;
+  }
+  ixe_strlist_force(w, obj);
 }
 
 /* An intv value (the callers pass n >= 2). Vector elements must fit int32
@@ -1202,6 +1223,47 @@ static PyObject *ixr_list(mizu_ix *cur, uint64_t count, const ixr_mode *mode) {
   return out;
 }
 
+static PyObject *ixr_dimnames_list(mizu_ix *cur, uint64_t count,
+                                   const ixr_mode *mode) {
+  PyObject *out = PyList_New((Py_ssize_t) count);
+  if (out == NULL) return NULL;
+  for (uint64_t i = 0; i < count; i++) {
+    mizu_ix_item it;
+    if (mizu_ix_next(cur, &it) != MIZU_OK) {
+      Py_DECREF(out);
+      ixr_cursor_err();
+      return NULL;
+    }
+    PyObject *v = NULL;
+    if (it.kind == MIZU_IX_NIL) {
+      Py_INCREF(Py_None);
+      v = Py_None;
+    } else if (it.kind == MIZU_IX_STRV) {
+      v = ixr_strv(cur, it.count, mode);
+    } else if (it.kind == MIZU_IX_STR1) {
+      v = PyList_New(1);
+      if (v != NULL) {
+        PyObject *s = ixr_str(&it);
+        if (s == NULL) {
+          Py_DECREF(v);
+          v = NULL;
+        } else {
+          PyList_SET_ITEM(v, 0, s);
+        }
+      }
+    } else {
+      PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                      "a dimnames entry is not a string vector or NULL");
+    }
+    if (v == NULL) {
+      Py_DECREF(out);
+      return NULL;
+    }
+    PyList_SET_ITEM(out, (Py_ssize_t) i, v);
+  }
+  return out;
+}
+
 static PyObject *ixr_dict(mizu_ix *cur, uint64_t count, const ixr_mode *mode) {
   PyObject *out = PyDict_New();
   if (out == NULL) return NULL;
@@ -1248,7 +1310,7 @@ static PyObject *ixr_dict(mizu_ix *cur, uint64_t count, const ixr_mode *mode) {
    pristine echo splices it verbatim). The shape readers consume the
    spans without an intermediate conversion (a compact row.names intv
    carries an NA the float64 home would hide). */
-enum { AV_OBJ, AV_STR, AV_STRLIST, AV_INTSPAN, AV_INT, AV_SPAN };
+enum { AV_OBJ, AV_STR, AV_STRLIST, AV_INTSPAN, AV_INT, AV_LGL, AV_SPAN };
 
 typedef struct {
   PyObject *obj;             /* AV_OBJ / AV_STRLIST */
@@ -1366,16 +1428,19 @@ static attr_ent *ixr_attr_dict(mizu_ix *cur, int *n_out,
       memcpy(&ents[i].val.v, &vit.u64[0], 8);
       break;
     case MIZU_IX_LGL:
-      /* a logical attr rides AV_INT (0/1, NA 2 — the u64 marker's form) */
-      ents[i].kind = AV_INT;
+      ents[i].kind = AV_LGL;
       ents[i].val.v = (int64_t) vit.u64[0];
       break;
-    case MIZU_IX_LIST:
-      /* the dimnames list form (nil / strv entries) */
+    case MIZU_IX_LIST: {
+      const int dimnames = ents[i].key_len == IX_KEYLEN(MIZU_IX_ATTR_DIMNAMES) &&
+        memcmp(ents[i].key, MIZU_IX_ATTR_DIMNAMES,
+               IX_KEYLEN(MIZU_IX_ATTR_DIMNAMES)) == 0;
       ents[i].kind = AV_OBJ;
-      ents[i].val.obj = ixr_list(cur, vit.count, mode);
+      ents[i].val.obj = dimnames ? ixr_dimnames_list(cur, vit.count, mode) :
+        ixr_list(cur, vit.count, mode);
       if (ents[i].val.obj == NULL) goto fail;
       break;
+    }
     case MIZU_IX_ATTR: {
       /* the dimnames carrier attr(list, {names}) — the one nested attr,
          admitted under the dimnames key alone: an (entries, axis_names)
@@ -1397,7 +1462,7 @@ static attr_ent *ixr_attr_dict(mizu_ix *cur, int *n_out,
                         "a nested attr's value is not a list");
         goto fail;
       }
-      PyObject *entries = ixr_list(cur, v2.count, mode);
+      PyObject *entries = ixr_dimnames_list(cur, v2.count, mode);
       if (entries == NULL) goto fail;
       int nn = 0;
       attr_ent *nents = ixr_attr_dict(cur, &nn, mode);
@@ -1651,6 +1716,77 @@ fail:
   return NULL;
 }
 
+static PyTypeObject *stringvector_type_soft(void) {
+  static PyTypeObject *t;
+  static PyObject *key;
+  static int probed;
+  if (probed) return t;
+  if (key == NULL) {
+    key = PyUnicode_InternFromString("pymizu._stringvector");
+    if (key == NULL) {
+      PyErr_Clear();
+      return NULL;
+    }
+  }
+  PyObject *mods = PyImport_GetModuleDict();
+  PyObject *mod = PyDict_GetItemWithError(mods, key);
+  if (mod == NULL) {
+    if (PyErr_Occurred()) PyErr_Clear();
+    return NULL;
+  }
+  probed = 1;
+  Py_INCREF(mod);
+  PyObject *o = PyObject_GetAttrString(mod, "StringVector");
+  Py_DECREF(mod);
+  if (o == NULL || !PyType_Check(o)) {
+    Py_XDECREF(o);
+    PyErr_Clear();
+    return NULL;
+  }
+  t = (PyTypeObject *) o;
+  return t;
+}
+
+static PyTypeObject *stringvector_type(void) {
+  PyTypeObject *t = stringvector_type_soft();
+  if (t != NULL) return (PyTypeObject *) Py_NewRef(t);
+  PyObject *mod = PyImport_ImportModule("pymizu._stringvector");
+  if (mod == NULL) return NULL;
+  PyObject *o = PyObject_GetAttrString(mod, "StringVector");
+  Py_DECREF(mod);
+  if (o == NULL || !PyType_Check(o)) {
+    Py_XDECREF(o);
+    if (!PyErr_Occurred())
+      PyErr_SetString(MizuError, "pymizu: invalid StringVector type");
+    return NULL;
+  }
+  return (PyTypeObject *) o;
+}
+
+int mizu_py_string_vector_check(PyObject *obj) {
+  PyTypeObject *t = stringvector_type_soft();
+  return t != NULL && PyObject_TypeCheck(obj, t);
+}
+
+PyObject *mizu_py_stringvector_attach(PyObject *values, PyObject *labels) {
+  PyTypeObject *t = stringvector_type();
+  if (t == NULL) return NULL;
+  PyObject *out = PyObject_CallFunctionObjArgs((PyObject *) t, values, NULL);
+  Py_DECREF(t);
+  if (out == NULL) return NULL;
+  static const char *const slots[4] = {
+    "names", "dim", "dimnames", "axis_names"
+  };
+  for (int i = 0; i < 4; i++) {
+    PyObject *v = PyTuple_GET_ITEM(labels, i);
+    if (v != Py_None && PyObject_SetAttrString(out, slots[i], v) < 0) {
+      Py_DECREF(out);
+      return NULL;
+    }
+  }
+  return out;
+}
+
 static PyObject *str_tuple_of(const attr_ent *e) {
   if (e->kind == AV_STR) {
     PyObject *s = PyUnicode_DecodeUTF8((const char *) e->val.ptr,
@@ -1694,11 +1830,25 @@ static int dimnames_tuples(PyObject *obj, PyObject **out_entries,
       Py_DECREF(et);
       return -1;
     }
+    for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(t); j++) {
+      PyObject *label = PyTuple_GET_ITEM(t, j);
+      if (label == Py_None || PyUnicode_CheckExact(label)) continue;
+      Py_DECREF(t);
+      Py_DECREF(et);
+      return -1;
+    }
     PyTuple_SET_ITEM(et, i, t);
   }
   if (axis != NULL) {
     axis = PyList_AsTuple(axis);
     if (axis == NULL) {
+      Py_DECREF(et);
+      return -1;
+    }
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(axis); i++) {
+      PyObject *label = PyTuple_GET_ITEM(axis, i);
+      if (label == Py_None || PyUnicode_CheckExact(label)) continue;
+      Py_DECREF(axis);
       Py_DECREF(et);
       return -1;
     }
@@ -1716,8 +1866,10 @@ void mizu_py_labels_clear(ix_labels *lb) {
 }
 
 static int labels_str_ok(PyObject *o) {
+  Py_ssize_t len;
   return o == Py_None ||
-    (PyUnicode_CheckExact(o) && PyUnicode_AsUTF8AndSize(o, NULL) != NULL);
+    (PyUnicode_CheckExact(o) && PyUnicode_AsUTF8AndSize(o, &len) != NULL &&
+     len <= INT32_MAX);
 }
 
 static int labels_seq_ok(PyObject *s, Py_ssize_t n, const char *what) {
@@ -1740,6 +1892,138 @@ static int labels_seq_ok(PyObject *s, Py_ssize_t n, const char *what) {
     }
   }
   return 1;
+}
+
+void mizu_py_string_labels_clear(ix_string_labels *lb) {
+  Py_CLEAR(lb->names);
+  Py_CLEAR(lb->dim);
+  Py_CLEAR(lb->dimnames);
+  Py_CLEAR(lb->axis_names);
+  lb->nd = 0;
+}
+
+static int string_labels_fail(const char *reason) {
+  declined_raise_plain("x", reason);
+  return -1;
+}
+
+int mizu_py_string_labels_of(PyObject *obj, uint64_t count,
+                             ix_string_labels *out) {
+  memset(out, 0, sizeof(*out));
+  if (!mizu_py_string_vector_check(obj)) return 0;
+  PyObject *names = PyObject_GetAttrString(obj, "names");
+  PyObject *dim = PyObject_GetAttrString(obj, "dim");
+  PyObject *dimnames = PyObject_GetAttrString(obj, "dimnames");
+  PyObject *axis_names = PyObject_GetAttrString(obj, "axis_names");
+  if (names == NULL || dim == NULL || dimnames == NULL || axis_names == NULL)
+    goto fail;
+  if (names != Py_None && dim != Py_None) {
+    string_labels_fail("names and dim are mutually exclusive");
+    goto fail;
+  }
+  if (dim == Py_None && dimnames != Py_None) {
+    string_labels_fail("dimnames requires dim");
+    goto fail;
+  }
+  if (dimnames == Py_None && axis_names != Py_None) {
+    string_labels_fail("axis_names requires dimnames");
+    goto fail;
+  }
+  int labeled = 0;
+  if (names != Py_None) {
+    if (!labels_seq_ok(names, (Py_ssize_t) count, "names")) goto fail;
+    out->names = Py_NewRef(names);
+    labeled = 1;
+  }
+  if (dim != Py_None) {
+    if (!PyList_Check(dim) && !PyTuple_Check(dim)) {
+      string_labels_fail("dim must be a sequence of non-negative ints");
+      goto fail;
+    }
+    const Py_ssize_t nd = PySequence_Size(dim);
+    if (nd < 1 || nd > IX_NDIM_MAX) {
+      string_labels_fail("dim must have 1.." IXW_STRINGIFY(IX_NDIM_MAX)
+                         " entries");
+      goto fail;
+    }
+    int zero = 0;
+    for (Py_ssize_t i = 0; i < nd; i++) {
+      PyObject *d = PySequence_GetItem(dim, i);
+      if (d == NULL) goto fail;
+      if (!PyLong_CheckExact(d)) {
+        Py_DECREF(d);
+        string_labels_fail("dim must contain only non-negative ints");
+        goto fail;
+      }
+      const long long v = PyLong_AsLongLong(d);
+      Py_DECREF(d);
+      if ((v == -1 && PyErr_Occurred()) || v < 0 || v > INT32_MAX) {
+        PyErr_Clear();
+        string_labels_fail("dim entries must be non-negative int32 values");
+        goto fail;
+      }
+      zero |= v == 0;
+      out->shape[i] = v;
+    }
+    uint64_t product = 1;
+    if (zero) {
+      product = 0;
+    } else {
+      for (Py_ssize_t i = 0; i < nd; i++) {
+        const uint64_t d = (uint64_t) out->shape[i];
+        if (product > UINT64_MAX / d) {
+          string_labels_fail("the dim product overflows uint64");
+          goto fail;
+        }
+        product *= d;
+      }
+    }
+    if (product != count) {
+      string_labels_fail("the dim product must equal the string count");
+      goto fail;
+    }
+    out->nd = (int) nd;
+    out->dim = Py_NewRef(dim);
+    labeled = 1;
+  }
+  if (dimnames != Py_None) {
+    if ((!PyList_Check(dimnames) && !PyTuple_Check(dimnames)) ||
+        PySequence_Size(dimnames) != out->nd) {
+      string_labels_fail("dimnames must have one entry per dim axis");
+      goto fail;
+    }
+    for (int i = 0; i < out->nd; i++) {
+      PyObject *e = PySequence_GetItem(dimnames, i);
+      if (e == NULL) goto fail;
+      const int ok = e == Py_None ||
+        labels_seq_ok(e, (Py_ssize_t) out->shape[i], "a dimnames entry");
+      const int had = PyErr_Occurred() != NULL;
+      Py_DECREF(e);
+      if (!ok) {
+        if (!had) string_labels_fail("a dimnames entry must be None or str | None");
+        goto fail;
+      }
+    }
+    out->dimnames = Py_NewRef(dimnames);
+    labeled = 1;
+  }
+  if (axis_names != Py_None) {
+    if (!labels_seq_ok(axis_names, out->nd, "axis_names")) goto fail;
+    out->axis_names = Py_NewRef(axis_names);
+    labeled = 1;
+  }
+  Py_DECREF(names);
+  Py_DECREF(dim);
+  Py_DECREF(dimnames);
+  Py_DECREF(axis_names);
+  return labeled;
+fail:
+  Py_XDECREF(names);
+  Py_XDECREF(dim);
+  Py_XDECREF(dimnames);
+  Py_XDECREF(axis_names);
+  mizu_py_string_labels_clear(out);
+  return -1;
 }
 
 int mizu_py_labels_of(PyObject *obj, int nd, const int64_t *shape,
@@ -1970,7 +2254,7 @@ out:
    {u64 = TRUE} — consumed, never applied as an attribute. */
 static int u64_marked(const attr_ent *ents, int nent) {
   const attr_ent *u = attr_find(ents, nent, MIZU_IX_ATTR_U64);
-  return u != NULL && u->kind == AV_INT && u->val.v == 1;
+  return u != NULL && (u->kind == AV_LGL || u->kind == AV_INT) && u->val.v == 1;
 }
 
 static void ixr_no_home(const attr_ent *ents, int n, const char *what) {
@@ -2343,15 +2627,247 @@ typedef enum {
 static dim_verdict dim_validate(const uint8_t *dims, uint64_t nd,
                                 uint64_t count, Py_ssize_t *shape) {
   if (nd == 0 || nd > IX_NDIM_MAX) return DIM_AXES;
-  uint64_t prod = 1;
+  int zero = 0;
   for (uint64_t i = 0; i < nd; i++) {
     const int32_t d = mizu_py_i32_at(dims, i);
     if (d < 0) return DIM_NEGATIVE;
-    if (d != 0 && prod > UINT64_MAX / (uint64_t) d) return DIM_OVERFLOW;
-    prod *= (uint64_t) d;
+    zero |= d == 0;
     if (shape != NULL) shape[i] = (Py_ssize_t) d;
   }
+  if (zero) return count == 0 ? DIM_OK : DIM_PRODUCT;
+  uint64_t prod = 1;
+  for (uint64_t i = 0; i < nd; i++) {
+    const uint64_t d = (uint64_t) mizu_py_i32_at(dims, i);
+    if (prod > UINT64_MAX / d) return DIM_OVERFLOW;
+    prod *= d;
+  }
   return prod == count ? DIM_OK : DIM_PRODUCT;
+}
+
+static int string_labels_key(const mizu_ix_item *key, const char *name) {
+  const size_t n = strlen(name);
+  return key->len == n && memcmp(key->ptr, name, n) == 0;
+}
+
+static int string_labels_strings(mizu_ix *cur, const mizu_ix_item *it,
+                                 uint64_t *count, int scalar_na) {
+  if (it->kind == MIZU_IX_STR1) {
+    if (it->na && !scalar_na) return 0;
+    *count = 1;
+    return 1;
+  }
+  if (it->kind != MIZU_IX_STRV) return 0;
+  *count = it->count;
+  for (uint64_t i = 0; i < it->count; i++) {
+    mizu_ix_item elt;
+    if (mizu_ix_next(cur, &elt) != MIZU_OK || elt.kind != MIZU_IX_STR)
+      return 0;
+  }
+  return 1;
+}
+
+typedef struct {
+  uint64_t count;
+  uint64_t length[IX_NDIM_MAX];
+  uint64_t axis_names;
+  unsigned char strings[IX_NDIM_MAX];
+  int named;
+} string_labels_dimnames;
+
+static int string_labels_dimnames_list(mizu_ix *cur, uint64_t count,
+                                       string_labels_dimnames *dn) {
+  if (count > IX_NDIM_MAX) return 0;
+  dn->count = count;
+  for (uint64_t i = 0; i < count; i++) {
+    mizu_ix_item elt;
+    if (mizu_ix_next(cur, &elt) != MIZU_OK) return 0;
+    if (elt.kind == MIZU_IX_NIL) continue;
+    if (!string_labels_strings(cur, &elt, &dn->length[i], 1)) return 0;
+    dn->strings[i] = 1;
+  }
+  return 1;
+}
+
+int mizu_py_string_labels_validate(const uint8_t *blob, size_t blob_size,
+                                   uint64_t count) {
+  if (blob == NULL || blob_size == 0) return 0;
+  mizu_ix cur;
+  mizu_ix_item it;
+  if (mizu_ix_open(&cur, blob, blob_size) != MIZU_OK ||
+      mizu_ix_next(&cur, &it) != MIZU_OK || it.kind != MIZU_IX_DICT ||
+      (it.count != 1 && it.count != 2))
+    return 0;
+  enum { LABEL_NAMES = 1, LABEL_DIM = 2, LABEL_DIMNAMES = 4 };
+  unsigned seen = 0;
+  int32_t one = 0;
+  const uint8_t *dims = NULL;
+  uint64_t nd = 0;
+  string_labels_dimnames dn;
+  memset(&dn, 0, sizeof(dn));
+  for (uint64_t i = 0; i < it.count; i++) {
+    mizu_ix_item key, value;
+    if (mizu_ix_next(&cur, &key) != MIZU_OK || key.kind != MIZU_IX_STR)
+      return 0;
+    const unsigned label = string_labels_key(&key, MIZU_IX_ATTR_NAMES) ?
+      LABEL_NAMES : string_labels_key(&key, MIZU_IX_ATTR_DIM) ? LABEL_DIM :
+      string_labels_key(&key, MIZU_IX_ATTR_DIMNAMES) ? LABEL_DIMNAMES : 0;
+    if (label == 0 || (seen & label) != 0 ||
+        mizu_ix_next(&cur, &value) != MIZU_OK)
+      return 0;
+    seen |= label;
+    if (label == LABEL_NAMES) {
+      uint64_t n;
+      if (!string_labels_strings(&cur, &value, &n, 0) || n != count)
+        return 0;
+      continue;
+    }
+    if (label == LABEL_DIM) {
+      if (value.kind == MIZU_IX_INT) {
+        int64_t extent;
+        memcpy(&extent, &value.u64[0], 8);
+        if (extent < INT32_MIN || extent > INT32_MAX) return 0;
+        one = (int32_t) extent;
+        dims = (const uint8_t *) &one;
+        nd = 1;
+      } else if (value.kind == MIZU_IX_VEC && value.type == MIZU_TYPE_INT) {
+        dims = value.ptr;
+        nd = value.count;
+      } else {
+        return 0;
+      }
+      if (dim_validate(dims, nd, count, NULL) != DIM_OK) return 0;
+      continue;
+    }
+    if (value.kind == MIZU_IX_LIST) {
+      if (!string_labels_dimnames_list(&cur, value.count, &dn)) return 0;
+      continue;
+    }
+    if (value.kind != MIZU_IX_ATTR ||
+        mizu_ix_next(&cur, &value) != MIZU_OK ||
+        value.kind != MIZU_IX_LIST ||
+        !string_labels_dimnames_list(&cur, value.count, &dn) ||
+        mizu_ix_next(&cur, &value) != MIZU_OK ||
+        value.kind != MIZU_IX_DICT || value.count != 1 ||
+        mizu_ix_next(&cur, &key) != MIZU_OK || key.kind != MIZU_IX_STR ||
+        !string_labels_key(&key, MIZU_IX_ATTR_NAMES) ||
+        mizu_ix_next(&cur, &value) != MIZU_OK ||
+        !string_labels_strings(&cur, &value, &dn.axis_names, 0))
+      return 0;
+    dn.named = 1;
+  }
+  if (seen != LABEL_NAMES && seen != LABEL_DIM &&
+      seen != (LABEL_DIM | LABEL_DIMNAMES))
+    return 0;
+  if ((seen & LABEL_DIMNAMES) != 0) {
+    if (dn.count != nd || (dn.named && dn.axis_names != nd)) return 0;
+    for (uint64_t i = 0; i < nd; i++)
+      if (dn.strings[i] && dn.length[i] != (uint64_t) mizu_py_i32_at(dims, i))
+        return 0;
+  }
+  return mizu_ix_end(&cur) == MIZU_OK;
+}
+
+static PyObject *string_labels_malformed(const char *reason) {
+  PyErr_Format(MizuError, "pymizu: malformed labeled string attributes (%s)",
+               reason);
+  return NULL;
+}
+
+static PyObject *string_labels_build(const attr_ent *ents, int nent,
+                                     uint64_t count) {
+  const attr_ent *nm = attr_find(ents, nent, MIZU_IX_ATTR_NAMES);
+  const attr_ent *dm = attr_find(ents, nent, MIZU_IX_ATTR_DIM);
+  const attr_ent *dn = attr_find(ents, nent, MIZU_IX_ATTR_DIMNAMES);
+  PyObject *names = NULL, *dim = NULL, *entries = NULL, *axis = NULL;
+  PyObject *out = NULL;
+  if (nent == 1 && nm != NULL && dm == NULL) {
+    if (nm->kind != AV_STR && nm->kind != AV_STRLIST)
+      return string_labels_malformed("names must be a string vector");
+    names = str_tuple_of(nm);
+    if (names == NULL) return NULL;
+    if ((uint64_t) PyTuple_GET_SIZE(names) != count) {
+      Py_DECREF(names);
+      return string_labels_malformed(
+        "the names length is not the string count");
+    }
+    goto build;
+  }
+  if (dm == NULL || nm != NULL || (nent != 1 && (nent != 2 || dn == NULL))) {
+    ixr_no_home(ents, nent, "an attributed character vector");
+    return NULL;
+  }
+  if (dm->kind == AV_INT &&
+      (dm->val.v < INT32_MIN || dm->val.v > INT32_MAX))
+    return string_labels_malformed("a dim extent is outside int32");
+  int32_t one;
+  const uint8_t *dims;
+  uint64_t nd;
+  if (!attr_dim(dm, &one, &dims, &nd))
+    return string_labels_malformed("dim must be int or intv");
+  switch (dim_validate(dims, nd, count, NULL)) {
+  case DIM_AXES:
+    return string_labels_malformed("dim must have 1..32 axes");
+  case DIM_NEGATIVE:
+    return string_labels_malformed("dim contains NA or a negative extent");
+  case DIM_OVERFLOW:
+    return string_labels_malformed("the dim product overflows");
+  case DIM_PRODUCT:
+    return string_labels_malformed(
+      "the dim product is not the string count");
+  case DIM_OK:
+    break;
+  }
+  dim = PyTuple_New((Py_ssize_t) nd);
+  if (dim == NULL) return NULL;
+  for (uint64_t i = 0; i < nd; i++) {
+    PyObject *d = PyLong_FromLong(mizu_py_i32_at(dims, i));
+    if (d == NULL) goto fail;
+    PyTuple_SET_ITEM(dim, (Py_ssize_t) i, d);
+  }
+  if (dn != NULL) {
+    if (dn->kind != AV_OBJ ||
+        dimnames_tuples(dn->val.obj, &entries, &axis) < 0) {
+      PyErr_Clear();
+      string_labels_malformed("dimnames has an unexpected form");
+      goto fail;
+    }
+    int ok = PyTuple_GET_SIZE(entries) == (Py_ssize_t) nd;
+    if (ok && axis != NULL) ok = PyTuple_GET_SIZE(axis) == (Py_ssize_t) nd;
+    for (uint64_t i = 0; ok && i < nd; i++) {
+      PyObject *e = PyTuple_GET_ITEM(entries, (Py_ssize_t) i);
+      if (e != Py_None &&
+          PyTuple_GET_SIZE(e) != (Py_ssize_t) mizu_py_i32_at(dims, i))
+        ok = 0;
+    }
+    if (!ok) {
+      string_labels_malformed(
+        "a dimnames or axis-names length does not match dim");
+      goto fail;
+    }
+  }
+build:
+  out = PyTuple_Pack(4, names != NULL ? names : Py_None,
+                     dim != NULL ? dim : Py_None,
+                     entries != NULL ? entries : Py_None,
+                     axis != NULL ? axis : Py_None);
+fail:
+  Py_XDECREF(names);
+  Py_XDECREF(dim);
+  Py_XDECREF(entries);
+  Py_XDECREF(axis);
+  return out;
+}
+
+PyObject *mizu_py_string_labels_read(const uint8_t *blob, size_t blob_size,
+                                     uint64_t count) {
+  if (blob_size == 0)
+    return PyTuple_Pack(4, Py_None, Py_None, Py_None, Py_None);
+  int nent = 0;
+  attr_ent *ents = blob_attrs(blob, blob_size, &nent);
+  if (ents == NULL) return NULL;
+  PyObject *out = string_labels_build(ents, nent, count);
+  attr_vals_free(ents, nent);
+  return out;
 }
 
 /* The dim shape: the vector read per its tag's rule, reshaped F-order. */
@@ -2448,16 +2964,24 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
     return ixr_frame(cur, vit.count, mode);
   PyObject *out = NULL;
   if (vit.kind == MIZU_IX_STRV) {
-    /* consume the strings (a character matrix has no home) */
-    PyObject *skip = ixr_strv(cur, vit.count, mode);
-    if (skip == NULL) return NULL;
-    Py_DECREF(skip);
+    PyObject *values = ixr_strv(cur, vit.count, mode);
+    if (values == NULL) return NULL;
     int nent = 0;
     attr_ent *ents = ixr_attr_dict(cur, &nent, mode);
-    if (ents == NULL) return NULL;
-    ixr_no_home(ents, nent, "an attributed character vector");
+    if (ents == NULL) {
+      Py_DECREF(values);
+      return NULL;
+    }
+    PyObject *labels = string_labels_build(ents, nent, vit.count);
     attr_vals_free(ents, nent);
-    return NULL;
+    if (labels == NULL) {
+      Py_DECREF(values);
+      return NULL;
+    }
+    PyObject *out = mizu_py_stringvector_attach(values, labels);
+    Py_DECREF(labels);
+    Py_DECREF(values);
+    return out;
   }
   if (vit.kind != MIZU_IX_VEC && vit.kind != MIZU_IX_REAL &&
       vit.kind != MIZU_IX_INT) {
@@ -3835,10 +4359,9 @@ static PyObject *tree_element(PyObject *owner, PyObject *loan,
     return tree_walk(owner, loan, data, (size_t) e.data_size, depth + 1);
   }
   if (tag == MIZU_TYPE_STR) {
-    if (e.attrs_size != 0) goto newer;
     mizu_mizs_geom g = mizu_mizs_geometry(e.length);
-    return mizu_py_strview_borrow(owner, loan, data, e.length,
-                                  body - g.data);
+    return mizu_py_strview_borrow(owner, loan, data, e.length, body - g.data,
+                                  data + body, (size_t) e.attrs_size);
   }
   if (tag == MIZU_MIZL_TAG_REMOTE) {
     /* a remote leaf: resolve + the claim validation, the wrap a
@@ -4853,6 +5376,85 @@ static void ixe_dimnames(ixw *w, PyObject *dimnames, PyObject *axis_names,
 static void ixe_cvt_body(ixw *w, const uint8_t *src, uint64_t n,
                          const cvt_row *row, int64_t stride);
 
+static void ixe_string_dict(ixw *w, const ix_string_labels *lb) {
+  if (lb->names != NULL) {
+    IXW_PUT(w, mizu_ix_put_dict_begin(IXW_DST(w), 1));
+    ixe_key(w, MIZU_IX_ATTR_NAMES);
+    ixe_labels_strv(w, lb->names, PySequence_Size(lb->names));
+    return;
+  }
+  IXW_PUT(w, mizu_ix_put_dict_begin(IXW_DST(w),
+                                    (uint64_t) (lb->dimnames != NULL ? 2 : 1)));
+  ixe_key(w, MIZU_IX_ATTR_DIM);
+  if (lb->nd == 1) {
+    IXW_PUT(w, mizu_ix_put_int(IXW_DST(w), lb->shape[0]));
+  } else {
+    IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_INTV,
+                             (uint64_t) lb->nd));
+    size_t bytes;
+    if (ixe_body_size(w, (uint64_t) lb->nd, 4, &bytes)) {
+      uint8_t *dst = ixe_body_reserve(w, bytes);
+      if (dst != NULL)
+        for (int i = 0; i < lb->nd; i++) {
+          const int32_t d = (int32_t) lb->shape[i];
+          memcpy(dst + 4 * i, &d, 4);
+        }
+      ixe_body_done(w, bytes);
+    }
+  }
+  if (lb->dimnames != NULL) {
+    ixe_key(w, MIZU_IX_ATTR_DIMNAMES);
+    ixe_dimnames(w, lb->dimnames, lb->axis_names, lb->nd);
+  }
+}
+
+size_t mizu_py_ix_string_blob(uint8_t *dst, size_t cap,
+                              const ix_string_labels *lb) {
+  ixw w;
+  memset(&w, 0, sizeof(w));
+  w.dst = dst;
+  w.limit = cap;
+  IXW_PUT(&w, mizu_ix_put_header(IXW_DST(&w)));
+  ixe_string_dict(&w, lb);
+  if (w.decline || w.overflow || w.total == 0) return 0;
+  return w.total;
+}
+
+static int ixw_labeled_string_gate(ixw *w) {
+  if (w->caps & MIZU_CAP_LABELED_STR) return 1;
+  ixw_decline(w, "the peer predates the labeled string attribute capability");
+  return 0;
+}
+
+static void ixw_string_vector(ixw *w, PyObject *obj) {
+  ix_string_labels lb;
+  const int rc = mizu_py_string_labels_of(obj, (uint64_t) PyList_GET_SIZE(obj),
+                                          &lb);
+  if (rc < 0) {
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *es = PyObject_Str(exc);
+    const char *rs = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
+    if (rs != NULL && strncmp(rs, "pymizu: ", 8) == 0) rs += 8;
+    ixw_decline(w, rs != NULL ? rs : "invalid string labels");
+    Py_XDECREF(es);
+    Py_DECREF(exc);
+    return;
+  }
+  if (rc == 0) {
+    ixe_strlist(w, obj);
+    return;
+  }
+  const int extra = lb.axis_names != NULL ? 5 : lb.dimnames != NULL ? 3 : 2;
+  if (!ixw_labeled_string_gate(w) || !ixw_attr_depth(w, extra)) {
+    mizu_py_string_labels_clear(&lb);
+    return;
+  }
+  IXW_PUT(w, mizu_ix_put_attr(IXW_DST(w)));
+  ixe_strlist_force(w, obj);
+  ixe_string_dict(w, &lb);
+  mizu_py_string_labels_clear(&lb);
+}
+
 /* The named vector shape (MIZU_CAP_LABELED): attr(vec, {names: strv}). */
 static void ixe_named_vec(ixw *w, const uint8_t *src, uint64_t n,
                           const cvt_row *row, int64_t stride,
@@ -5325,17 +5927,35 @@ static void ixw_node(ixw *w, PyObject *obj) {
     PyObject *save = NULL;
     mizu_shm *shm = NULL;
     uint32_t need = 0;
-    if (mizu_py_view_ref_probe(obj, &shm, &save, &need) &&
-        (w->h == NULL || (w->caps & need) == need)) {
-      if (w->dst != NULL)
-        atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(shm)),
-                                 MIZU_ZC_FLAG_REFHELD,
-                                 memory_order_acq_rel);
-      IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), shm->name,
-                                 (uint32_t) shm->name_len));
-      w->ref_emitted = 1;
-      Py_DECREF(save);         /* the spec's pin covers the loan */
-      return;
+    if (mizu_py_view_ref_probe(obj, &shm, &save, &need)) {
+      if (w->h == NULL || (w->caps & need) == need) {
+        if (w->dst != NULL)
+          atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(shm)),
+                                   MIZU_ZC_FLAG_REFHELD,
+                                   memory_order_acq_rel);
+        IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), shm->name,
+                                   (uint32_t) shm->name_len));
+        w->ref_emitted = 1;
+        Py_DECREF(save);       /* the spec's pin covers the loan */
+        return;
+      }
+      if ((need & MIZU_CAP_MIZS) != 0) {
+        PyObject *plain = mizu_py_strview_materialize(save);
+        Py_DECREF(save);
+        if (plain == NULL) {
+          PyObject *exc = PyErr_GetRaisedException();
+          PyObject *es = PyObject_Str(exc);
+          const char *rs = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
+          if (rs != NULL && strncmp(rs, "pymizu: ", 8) == 0) rs += 8;
+          ixw_decline(w, rs != NULL ? rs : "invalid string view attributes");
+          Py_XDECREF(es);
+          Py_DECREF(exc);
+          return;
+        }
+        ixw_value(w, plain);
+        Py_DECREF(plain);
+        return;
+      }
     }
     Py_XDECREF(save);
     /* the plan's candidate record lives in the walk itself
@@ -5429,6 +6049,10 @@ static void ixw_value(ixw *w, PyObject *obj) {
                              (uint64_t) PyBytes_GET_SIZE(obj)));
     return;
   }
+  if (mizu_py_string_vector_check(obj)) {
+    ixw_string_vector(w, obj);
+    return;
+  }
   if (PyList_CheckExact(obj) || PyTuple_CheckExact(obj)) {
     int is_list = PyList_CheckExact(obj) != 0;
     Py_ssize_t n = is_list ? PyList_GET_SIZE(obj) : PyTuple_GET_SIZE(obj);
@@ -5483,6 +6107,24 @@ static void ixw_value(ixw *w, PyObject *obj) {
     }
     w->depth--;
     return;
+  }
+  {
+    PyObject *strings = mizu_py_strview_materialize(obj);
+    if (strings != NULL) {
+      ixw_value(w, strings);
+      Py_DECREF(strings);
+      return;
+    }
+    if (PyErr_Occurred()) {
+      PyObject *exc = PyErr_GetRaisedException();
+      PyObject *es = PyObject_Str(exc);
+      const char *rs = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
+      if (rs != NULL && strncmp(rs, "pymizu: ", 8) == 0) rs += 8;
+      ixw_decline(w, rs != NULL ? rs : "invalid string view attributes");
+      Py_XDECREF(es);
+      Py_DECREF(exc);
+      return;
+    }
   }
   if (Py_TYPE(obj) == &MizuFrameType) {
     MizuFrame *f = (MizuFrame *) obj;

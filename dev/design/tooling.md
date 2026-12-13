@@ -61,11 +61,14 @@ python3 ../libmizu/tools/bench.py lint
   of a fixed operation count with its own setup and teardown; a group is the
   rows that share a process, run in registry order (the `map` rows share one
   pool). Ids, units and directions mirror mizu's registry where the scenario
-  does. The `mapskew`, `mapnative`, `frame`, `framemap`, `framepickle`,
-  `framesend` and `bundle` groups are probation-only. `frame` and `framemap` are separate
-  groups because the `framemap` rows are `na` against a release that cannot
-  map a `Frame`, which would otherwise take `frame.byname.wide` out of an `ab`
-  against that release. The report also prints the serialized size of each
+  does. The `mapskew`, `mapnative`, `stringlist`, `stringnamed`, `frame`,
+  `framemap`, `framepickle`, `framesend` and `bundle` groups are
+  probation-only. `frame` and `framemap` are separate groups because the
+  `framemap` rows are `na`
+  against a release that cannot map a `Frame`, which would otherwise take
+  `frame.byname.wide` out of an `ab` against that release. `stringnamed` is
+  separate from `stringlist` for the same reason: an older base declines the
+  named `StringVector`. The report also prints the serialized size of each
   `framepickle` frame, a count that needs no timing comparison.
 - Each row takes one discarded warm-up sample and five measured ones on
   `time.perf_counter_ns()`. The count is never sized at run time: a faster arm
@@ -112,8 +115,8 @@ python3 ../libmizu/tools/bench.py lint
   `ab`. A one-off row is registered without the `core` tag and selected with
   `--row`. There is no arbitrary-command comparison mode.
 - The report sections outside the registry (the map compute, scaling and skew
-  rows, conversion and codec staging, task arguments, the foreign string and
-  matrix rows, the frame rows, the frame-map shape comparison, the
+  rows, conversion and codec staging, task arguments, the foreign matrix
+  rows, the frame rows, the frame-map shape comparison, the
   event-driven and executor rows),
   `mizu-stdlib-bench.py`, the `crosslang-*` scripts and every other
   unregistered workload are report-only. Their figures may illustrate a
@@ -274,7 +277,8 @@ All checkouts use
 so setuptools_scm sees the tags. Windows legs add
 the preinstalled LLVM to PATH for clang-cl. Linux legs run the
 cross-language R tests only when the `CROSSLANG_PAT` secret is set (mizu
-is a private repo; without it the steps skip and the tests probe-skip).
+is a private repo; without it the steps skip and the tests probe-skip). They
+install mizu's same-named branch when it exists, falling back to `main`.
 
 `.github/workflows/docs.yml`: on pushes to main, installs the toolchain from
 `docs/requirements.txt` and the package editable with the `docs` extra,

@@ -14,6 +14,7 @@ CAPS_R = (
     | _pymizu.MIZU_CAP_MIZL
     | _pymizu.MIZU_CAP_TASKREF
     | _pymizu.MIZU_CAP_MIZL_REF
+    | _pymizu.MIZU_CAP_LABELED_STR
 )
 
 
@@ -116,6 +117,24 @@ def test_mizh_labeled_attr_callbacks_use_capacity():
     assert blob == want_blob
 
 
+def test_mizs_labeled_attr_callbacks_use_capacity():
+    named = pymizu.StringVector(["a", None, "c"])
+    named.names = ("first", None, "third")
+    body, blob = _pymizu._layout_leaf(named)
+    stream = _pymizu._write_stream(named)
+    assert body.endswith(b"ac")
+    assert blob[IX_HDR:] == stream[-(len(blob) - IX_HDR) :]
+
+    value = pymizu.StringVector(list("abcdef"))
+    value.dim = (2, 3)
+    value.dimnames = (("r1", None), ("c1", "c2", "c3"))
+    value.axis_names = ("row", "column")
+    body, blob = _pymizu._layout_leaf(value)
+    stream = _pymizu._write_stream(value)
+    assert body.endswith(b"abcdef")
+    assert blob[IX_HDR:] == stream[-(len(blob) - IX_HDR) :]
+
+
 def test_mizl_recursive_exact_extent_and_failure_rollback():
     h, p = foreign_pair()
     try:
@@ -155,10 +174,13 @@ def test_mizl_recursive_exact_extent_and_failure_rollback():
         [f"item-{i}-{'x' * 20}" for i in range(3000)],
         np.arange(40000, dtype=np.float64).reshape(200, 200),
         {"tail": list(range(40000))},
+        pymizu.StringVector(f"item-{i}-{'x' * 20}" for i in range(3000)),
     ],
-    ids=["mizs", "mizh", "mizl"],
+    ids=["mizs", "mizh", "mizl", "mizs-labeled"],
 )
 def test_layout_underwrite_is_unpublished_and_next_send_succeeds(value):
+    if type(value) is pymizu.StringVector:
+        value.names = tuple(f"n{i}" for i in range(len(value)))
     h, p = foreign_pair()
     try:
         before = _pymizu._test_fail_hits("short-rewrite")
@@ -198,6 +220,67 @@ def test_layout_label_change_between_size_and_write_rolls_back():
         ):
             h.send(value)
         assert p.recv(timeout=0) is pymizu.TIMEOUT
+        assert h.send({"after": 1}) is None
+        assert p.recv(timeout=5) == {"after": 1}
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+def test_layout_string_label_change_between_size_and_write_rolls_back():
+    h, p = foreign_pair()
+    value = pymizu.StringVector(f"s{i}" for i in range(40000))
+    value.names = ChangingLabels(len(value))
+    try:
+        with pytest.raises(
+            pymizu.MizuError, match="layout writer size/capacity mismatch"
+        ):
+            h.send(value)
+        assert p.recv(timeout=0) is pymizu.TIMEOUT
+        assert h.send({"after": 1}) is None
+        assert p.recv(timeout=5) == {"after": 1}
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+class OwnerClearingLabels(list):
+    def __init__(self, owner, clear_at=None):
+        super().__init__(f"n{i}" for i in range(len(owner)))
+        self.owner = owner
+        self.clear_at = clear_at
+        self.calls = 0
+
+    def __getitem__(self, index):
+        self.calls += 1
+        if self.calls == self.clear_at:
+            self.owner.clear()
+        return super().__getitem__(index)
+
+
+def test_layout_nested_string_owner_change_during_labels_stays_consistent():
+    h, p = foreign_pair()
+    value = pymizu.StringVector(f"s{i}" for i in range(40000))
+    labels = OwnerClearingLabels(value)
+    value.names = labels
+    try:
+        assert (
+            h.send({"payload": [1, value], "pad": list(range(20000))}) is None
+        )
+        assert p.recv(10)["payload"][1].to_list() == value
+
+        value = pymizu.StringVector(f"s{i}" for i in range(40000))
+        expected = list(value)
+        labels = OwnerClearingLabels(value, labels.calls - len(value) + 1)
+        value.names = labels
+        expected_names = tuple(labels)
+        assert (
+            h.send({"payload": [1, value], "pad": list(range(20000))}) is None
+        )
+        assert len(value) == 0
+        got = p.recv(10)["payload"][1]
+        assert got.to_list() == expected
+        assert got.names == expected_names
         assert h.send({"after": 1}) is None
         assert p.recv(timeout=5) == {"after": 1}
     finally:

@@ -106,6 +106,51 @@ def test_builtin_bundle_receipt_does_not_import_numpy(tmp_path):
     )
 
 
+def test_labeled_strings_without_numpy(tmp_path):
+    _run_without_numpy(
+        tmp_path,
+        """
+        import sys
+
+        import pymizu
+        from pymizu import _pymizu
+        from tests.helpers import foreign_pair
+
+        value = pymizu.StringVector(list("abcdef"))
+        value.dim = (2, 3)
+        value.dimnames = (("r1", None), ("c1", "c2", "c3"))
+        value.axis_names = ("row", "column")
+        stream = _pymizu._write_stream(value)
+        got = _pymizu._read_stream(stream)
+        assert type(got) is pymizu.StringVector
+        assert got == value and got.dim == (2, 3)
+        assert got.dimnames == value.dimnames
+        assert got.axis_names == value.axis_names
+
+        caps = (
+            _pymizu.MIZU_CAP_MIZS
+            | _pymizu.MIZU_CAP_ATTRS
+            | _pymizu.MIZU_CAP_LABELED_STR
+        )
+        large = pymizu.StringVector(f"s{i}" for i in range(12000))
+        large.names = tuple(f"n{i}" for i in range(12000))
+        h, p = foreign_pair(caps)
+        try:
+            h.send(large)
+            view = p.recv(10)
+            assert type(view).__name__ == "_ShmStrView"
+            assert view.names == large.names
+            got = view.to_list()
+            assert type(got) is pymizu.StringVector
+            assert got == large and got.names == large.names
+        finally:
+            p.destroy()
+            h.destroy()
+        assert "numpy" not in sys.modules
+        """,
+    )
+
+
 def test_map_int64_without_numpy(tmp_path):
     _run_without_numpy(
         tmp_path,

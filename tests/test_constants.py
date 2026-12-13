@@ -21,6 +21,7 @@ EXPECTED = {
     "MIZU_CAP_MIZL_U64V": 64,
     "MIZU_CAP_LABELED": 128,
     "MIZU_CAP_ORDERED": 256,
+    "MIZU_CAP_LABELED_STR": 512,
     "MIZU_LANG_NONE": 0,
     "MIZU_LANG_BYTES": 1,
     "MIZU_LANG_R": 2,
@@ -53,8 +54,8 @@ EXPECTED = {
     "MIZU_MORSEL_BATCH_CAP": 64,
     "MIZU_ZC_FLAG_REFHELD": 1,
     "MIZU_ENTRY_RUNNER": 1,
-    "MIZU_PY_CAPS": 511,
-    "MIZU_PY_IDENT": 2194728288259,
+    "MIZU_PY_CAPS": 1023,
+    "MIZU_PY_IDENT": 4393751543811,
     "MIZU_INTEROP_MAGIC": 73,
     "MIZU_IX_DEPTH_MAX": 64,
     "MIZU_IX_TAG_NIL": 0,
@@ -123,7 +124,7 @@ def test_private_constants_known_values_and_no_aliases():
         if isinstance(value, int)
     )
     assert type(actual["MIZU_MORSEL_T_TARGET"]) is float
-    assert _pymizu.MIZU_PY_IDENT == (511 << 32) | 3
+    assert _pymizu.MIZU_PY_IDENT == (1023 << 32) | 3
     assert _pymizu.MIZU_PY_IDENT > 2**32
     assert not any(hasattr(pymizu, name) for name in EXPECTED)
 

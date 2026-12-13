@@ -25,6 +25,9 @@ summary table at the end. It asserts nothing about timings.
                             20,000-element scaling row, a template row at
                             that size, and the skew regime (1% heavy
                             elements, us/elt)
+  7b. string list staging   1M strings to an in-process foreign peer: plain
+                            lists with inline and MIZS staging, and a named
+                            StringVector under MIZS
   9. event-driven           asyncio over the notify endpoints: the armed
                             channel row, await-per-message and
                             await-per-task rows, one-future collections,
@@ -48,8 +51,8 @@ summary table at the end. It asserts nothing about timings.
 Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
 
-Sections 1 to 5, the trivial-f and skew rows of section 6 and sections 10
-to 13 are also the managed row registry of the shared benchmark driver
+Sections 1 to 5, 7b, the trivial-f and skew rows of section 6 and sections
+10 to 13 are also the managed row registry of the shared benchmark driver
 (../libmizu/tools/bench.py): GROUPS below, the same workload closures the
 report times. The driver reaches them through tools/bench-arm.sh, never by
 this path:
@@ -253,6 +256,39 @@ def channel_row(source, body, **args):
 
         try:
             return body(ch), teardown
+        except BaseException:
+            teardown()
+            raise
+
+    return setup
+
+
+def foreign_channel_row(cap_names, body):
+    """A row over an in-process foreign pair: body(state, h, p) returns run."""
+
+    def setup(state):
+        from pymizu import _pymizu
+
+        h = _pymizu._channel_new(1024, 1 << 16, 1 << 24, False, b"")
+        try:
+            caps = 0
+            for name in cap_names:
+                caps |= getattr(_pymizu, name)
+            p, _ = _pymizu._channel_attach(
+                h.token, _ident=(_pymizu.MIZU_LANG_R, caps)
+            )
+        except BaseException:
+            h.destroy()
+            raise
+
+        def teardown():
+            p.destroy()
+            h.destroy()
+
+        try:
+            p.ready_set()
+            assert h.ready_wait(10)
+            return body(state, h, p), teardown
         except BaseException:
             teardown()
             raise
@@ -652,6 +688,83 @@ STREAMING = Group(
             rate=True,
         ),
     ],
+)
+
+# 7b. string list staging
+
+STRING_LIST_N = 1000000
+STRING_LIST_K = 10
+
+
+def string_list_case(cap_names):
+    def body(xs, h, p):
+        def run():
+            for _ in range(STRING_LIST_K):
+                h.send(xs)
+                p.recv(timeout=60)
+
+        warmup(run, n=1)
+        return run
+
+    return foreign_channel_row(cap_names, body)
+
+
+def plain_strings():
+    return [f"str-{i:08d}" for i in range(STRING_LIST_N)]
+
+
+def named_strings():
+    xs = pymizu.StringVector(f"str-{i:08d}" for i in range(STRING_LIST_N))
+    xs.names = tuple(f"name-{i:08d}" for i in range(STRING_LIST_N))
+    return xs
+
+
+STRING_LIST = Group(
+    "stringlist",
+    [
+        Row(
+            "stringlist.channel.inline",
+            "stage str list 0x0b",
+            "pymizu channel (foreign)",
+            "us/send",
+            STRING_LIST_K,
+            string_list_case(()),
+            "send a plain 1M-element list[str] inline to a foreign peer",
+            ["channel", "payload"],
+        ),
+        Row(
+            "stringlist.channel.mizs",
+            "stage str list MIZS",
+            "pymizu channel (foreign)",
+            "us/send",
+            STRING_LIST_K,
+            string_list_case(("MIZU_CAP_MIZS",)),
+            "send a plain 1M-element list[str] through MIZS to a foreign peer",
+            ["channel", "payload"],
+        ),
+    ],
+    open=plain_strings,
+)
+
+# Separate probation: an older base declines the StringVector at group setup.
+NAMED_STRING = Group(
+    "stringnamed",
+    [
+        Row(
+            "stringnamed.channel.mizs",
+            "stage named str MIZS",
+            "pymizu channel (foreign)",
+            "us/send",
+            STRING_LIST_K,
+            string_list_case(
+                ("MIZU_CAP_MIZS", "MIZU_CAP_ATTRS", "MIZU_CAP_LABELED_STR")
+            ),
+            "send a named 1M-element StringVector through MIZS to a foreign"
+            " peer",
+            ["channel", "payload", "labeled"],
+        ),
+    ],
+    open=named_strings,
 )
 
 # 6. parallel map
@@ -1580,6 +1693,8 @@ GROUPS = [
     PAYLOAD,
     FANOUT,
     STREAMING,
+    STRING_LIST,
+    NAMED_STRING,
     MAP,
     MAP_SKEW,
     NATIVE_MAP,
@@ -1720,6 +1835,8 @@ def report_registered():
     )
     report_group(MAP, after={"map.prepared": map_extras})
     report_group(MAP_SKEW)
+
+    report_string_list()
 
     print("\n== 10. frames as task arguments ==")
     report_group(FRAME)
@@ -2033,44 +2150,9 @@ def report_task_args():
 
 
 def report_string_list():
-    # 7b. string list staging
-
-    print("\n== 7b. string list staging: 1M list[str] to a foreign peer ==")
-
-    # one builder, two rows: the in-process foreign pair (convert_foreign's
-    # pattern), the acking read keeping the measured cost on the send-side
-    # stage
-    def strlist_foreign():
-        from pymizu import _pymizu
-
-        size = 1000000  # ~20 MB string block
-        n = 10
-        xs = [f"str-{i:08d}" for i in range(size)]
-        for label, ident in [
-            ("stage str list 0x0b", (_pymizu.MIZU_LANG_R, 0)),
-            (
-                "stage str list MIZS",
-                (_pymizu.MIZU_LANG_R, _pymizu.MIZU_CAP_MIZS),
-            ),
-        ]:
-            h = _pymizu._channel_new(1024, 1 << 16, 1 << 24, False, b"")
-            p, _ = _pymizu._channel_attach(h.token, _ident=ident)
-            p.ready_set()
-            assert h.ready_wait(10)
-            try:
-
-                def rep(h=h, p=p):
-                    for _ in range(n):
-                        h.send(xs)
-                        p.recv(timeout=60)
-
-                warmup(rep, n=1)
-                note_us(label, "pymizu channel (foreign)", n, rep, "us/send")
-            finally:
-                p.destroy()
-                h.destroy()
-
-    strlist_foreign()
+    print("\n== 7b. string list staging: 1M strings to a foreign peer ==")
+    report_group(STRING_LIST)
+    report_group(NAMED_STRING)
 
 
 def report_matrix():
@@ -2721,7 +2803,6 @@ REPORT_ONLY = [
     report_map_scaling,
     report_conversion,
     report_task_args,
-    report_string_list,
     report_matrix,
     report_frame_relay,
     report_frame_resend,
