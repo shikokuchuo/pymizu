@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from pymizu import StringVector
+from pymizu import Factor, StringVector
 
 NA_REAL = 0x7FF00000000007A2  # R's verbatim NA_real_ bits
 IX_HDR = 2
@@ -472,16 +472,16 @@ def _str_list(v):
     return list(v)
 
 
-def _factor_home(codes, levels):
-    out = []
+def _factor_home(codes, levels, ordered, names):
+    zero = []
     na_bits = struct.pack("<Q", NA_REAL)
     for c in np.atleast_1d(codes):
         if isinstance(c, float) and struct.pack("<d", c) == na_bits:
-            out.append(None)
+            zero.append(None)
         else:
             v = int(c)
-            out.append(None if v == -2147483648 else levels[v - 1])
-    return out
+            zero.append(None if v == -2147483648 else v - 1)
+    return Factor.from_codes(zero, levels, ordered=ordered, names=names)
 
 
 def _frame_home(cols, attrs, klass=None):
@@ -501,6 +501,7 @@ def _frame_home(cols, attrs, klass=None):
             k for k in attrs if k not in ("names", "class", "row.names")
         )
         r_attrs = (tuple(klass), extras)
+    cols = [list(c) if isinstance(c, Factor) else c for c in cols]
     return ExpectedFrame(
         columns=dict(zip(names, cols, strict=True)),
         names=names,
@@ -513,10 +514,13 @@ def attr_home(x, attrs):
     klass = attrs.get("class")
     klass = _str_list(klass) if klass is not None else None
     if klass == ["factor"] or klass == ["ordered", "factor"]:
-        # a standalone ordered factor surfaces like a plain one
-        levels = _str_list(attrs["levels"])
-        codes = np.atleast_1d(x)
-        return _factor_home(codes, levels)
+        names = attrs.get("names")
+        return _factor_home(
+            np.atleast_1d(x),
+            _str_list(attrs["levels"]),
+            len(klass) == 2,
+            None if names is None else _str_list(names),
+        )
     if (
         klass is not None
         and klass[-1] == "data.frame"

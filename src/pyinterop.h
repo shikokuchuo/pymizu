@@ -401,7 +401,7 @@ typedef enum {
 /* The top-level layout dispatch (stage_impl's foreign order, after the
    Arrow front-ends, before the 'I' writer): a list[str | None] or
    StringVector past the zc floor as one MIZS region (labels included), a
-   buffer (any strides) or temporal array
+   buffer (any strides), temporal array or Factor
    past the zc floor as one MIZH region plus the attrs blob, any other
    list, a tuple or a dict past the zc floor as one MIZL tree region.
    0 staged, -1 decline to the 'I' writer (the copy tier is the
@@ -428,7 +428,8 @@ mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
 #define MIZU_PY_CAPS \
   (MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL | MIZU_CAP_TASKREF | \
    MIZU_CAP_MIZL_REF | MIZU_CAP_MIZL_TSN | MIZU_CAP_MIZL_U64V | \
-   MIZU_CAP_LABELED | MIZU_CAP_ORDERED | MIZU_CAP_LABELED_STR)
+   MIZU_CAP_LABELED | MIZU_CAP_ORDERED | MIZU_CAP_LABELED_STR | \
+   MIZU_CAP_LABELED_FACTOR)
 #define MIZU_PY_IDENT MIZU_IDENT(MIZU_LANG_PYTHON, MIZU_PY_CAPS)
 
 /* The task stream (0x12) writer: the header fields then the
@@ -590,6 +591,39 @@ typedef struct {
 
 int mizu_py_string_vector_check(PyObject *obj);
 PyObject *mizu_py_stringvector_attach(PyObject *values, PyObject *labels);
+
+/* mizu_py_factor_region: 1 with a region-backed Factor's private view and
+   the capability bits its blob needs, 0 an owned Factor, -1 raised. */
+int mizu_py_factor_register(PyObject *type);
+int mizu_py_factor_check(PyObject *obj);
+int mizu_py_factor_region(PyObject *obj, PyObject **view_out,
+                          uint32_t *caps_out);
+PyObject *mizu_py_factor_codes(PyObject *src, Py_ssize_t nlev, int base);
+PyObject *mizu_py_factor_arrow(PyObject *codes, PyObject *levels,
+                               int ordered);
+
+/* A validated Factor's fields, held: buf is the owned zero-based bytes or
+   the region view's 1-based codes. names is None or a tuple. */
+typedef struct {
+  PyObject *levels;
+  PyObject *names;
+  PyObject *view;
+  Py_buffer buf;
+  int one_based;
+  int ordered;
+  Py_ssize_t n;
+  Py_ssize_t nlev;
+} mizu_py_factor_parts;
+
+int mizu_py_factor_parts_get(PyObject *obj, mizu_py_factor_parts *fp);
+void mizu_py_factor_parts_clear(mizu_py_factor_parts *fp);
+int mizu_py_factor_codes_ok(const mizu_py_factor_parts *fp);
+uint32_t mizu_py_factor_caps(const mizu_py_factor_parts *fp);
+/* The 4 * n wire bytes: 1-based codes, NA in-band. Returns the NA count. */
+uint64_t mizu_py_factor_body(uint8_t *dst, const mizu_py_factor_parts *fp);
+/* The attrs blob, sized and written as mizu_py_ix_string_blob is. */
+size_t mizu_py_ix_factor_blob(uint8_t *dst, size_t cap,
+                              const mizu_py_factor_parts *fp);
 int mizu_py_string_labels_of(PyObject *obj, uint64_t count,
                              ix_string_labels *out);
 void mizu_py_string_labels_clear(ix_string_labels *lb);
@@ -703,6 +737,10 @@ PyObject *mizu_py_view_borrow_remote(mizu_shm *hold, uint8_t *values,
 PyObject *mizu_py_view_borrow(PyObject *owner, PyObject *loan,
                               uint8_t *data, Py_ssize_t len, int type,
                               mizu_py_validity validity);
+/* The bare _ShmView, without the numpy wrap. */
+PyObject *mizu_py_view_borrow_raw(PyObject *owner, PyObject *loan,
+                                  uint8_t *data, Py_ssize_t len, int type,
+                                  mizu_py_validity validity);
 PyObject *mizu_py_strview_borrow(PyObject *owner, PyObject *loan,
                                  const uint8_t *block, int64_t n,
                                  int64_t str_bytes, const uint8_t *attrs,

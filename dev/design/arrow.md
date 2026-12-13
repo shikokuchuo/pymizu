@@ -30,6 +30,10 @@ str_form only; the column bodies and dicts are the core's per-column
 writers `mizu_arrow_col_body` / `_col_blob` over the open handle, and
 the dict levels are read off batch 0's borrowed dictionary — the
 from_arrow path packs its own where a build needs them).
+- `Frame.from_arrow` has no peer, so it opens with `MIZU_CAP_ORDERED` alone:
+  an ordered dictionary column builds an ordered `FCOL_DICT`, while the
+  nanosecond-timestamp and uint64 verbatim verdicts, which read the same
+  word, stay off. A later send gates the ordering on the real peer's word.
 - A date64 column (`tdm`) validates every valid lane as whole-day milliseconds
   at the core open, then writes the existing REAL-days Date form. pymizu keeps
   it as `FCOL_DATE64` (owned or adopted i64 milliseconds, `MIZU_NA_INT64`

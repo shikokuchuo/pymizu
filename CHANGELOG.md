@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Arrow `date64` arrays and columns cross to R as `Date`, rejecting
   non-midnight values. `Frame.from_arrow()` preserves whole-day `date64`
   columns through Arrow export and pickle.
+- The new `Factor` type preserves standalone R factors' levels, ordering and
+  names across round trips, and exports to Arrow as a dictionary array.
+- `Frame.from_arrow()` accepts ordered Arrow dictionary columns, including
+  polars `Enum`, preserving ordering through Arrow export, pickle and sends.
 - The new numpy-free `StringVector` list type preserves labels on character
   vectors and matrices exchanged between Python and R.
 - `Pool.map()` and `Pool.map_prepare()` accept a `Frame` and map over its
@@ -25,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Standalone R factors now arrive as `Factor`, not lists of strings; use
+  `list(f)` or `f.to_list()` for labels. `Frame` factor columns are unchanged.
 - Type checkers now infer result types from `PoolExecutor.submit()` and
   `PoolExecutor.map()`.
 - Faster `Channel.send_batch()` for small integers.

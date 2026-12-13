@@ -65,6 +65,7 @@ if TYPE_CHECKING:
 
     from pymizu._dimarray import DimArray
     from pymizu._executor import PoolExecutor
+    from pymizu._factor import Factor
     from pymizu._map import Map, PreparedMap
     from pymizu._r import r_launcher
     from pymizu._stringvector import StringVector
@@ -1777,6 +1778,7 @@ _LAZY = {
     "PoolExecutor": "pymizu._executor",
     "r_launcher": "pymizu._r",
     "DimArray": "pymizu._dimarray",
+    "Factor": "pymizu._factor",
     "StringVector": "pymizu._stringvector",
 }
 
@@ -1815,6 +1817,7 @@ __all__ = [
     "ConcurrentUseError",
     "DeclinedError",
     "DimArray",
+    "Factor",
     "ForeignPayloadError",
     "Frame",
     "Map",

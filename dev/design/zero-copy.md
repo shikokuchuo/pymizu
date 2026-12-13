@@ -29,6 +29,12 @@ one additionally requires the peer's `MIZU_CAP_LABELED_STR` and `ATTRS`
 bits, and a tree-borrowed leaf still goes by value. REF validation scans
 the complete blob with the core cursor without decoding labels into Python
 objects; the materializing reader remains the informative error path.
+An attributed MIZH root or MIZL leaf of the factor shape wraps as a
+`Factor` over a bare borrowed `_ShmView` it keeps private
+(`dev/design/staging.md`). A root `Factor` re-sends by REF when the peer
+has `MIZU_CAP_ATTRS` plus the ordered and named-factor bits its blob
+needs; a leaf goes by value. Its public codes are an owned copy, so no
+user object aliases the factor's region.
 Supported R attribute shapes take their documented Python homes; unsupported
 shapes remain informative errors, never silent drops. A per-handle view cache
 (`MizuViewCache`, LRU,

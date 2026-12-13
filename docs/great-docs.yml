@@ -72,6 +72,7 @@ reference:
         - Frame
         - DimArray
         - StringVector
+        - Factor
     - title: Outcomes and errors
       desc: >-
         A full ring, a timeout, a close, or a dead peer returns as a sentinel

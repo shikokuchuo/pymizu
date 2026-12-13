@@ -570,6 +570,129 @@ def test_r_origin_string_matrix_identical_ref_echo(r_mizu):
         ch.close()
 
 
+R_FACTOR_IDENTICAL = r"""
+big <- factor(rep(c("b", NA, "a"), 20000L), levels = c("a", "b", "unused"))
+vals <- list(
+  plain = factor(c("b", "a", NA, "b"), levels = c("a", "b", "unused")),
+  ordered = ordered(c("lo", "hi", NA), levels = c("lo", "hi")),
+  named = factor(c(first = "x", second = NA, third = "y")),
+  named_ordered = ordered(c(p = "lo", p = "hi"), levels = c("lo", "hi")),
+  empty = factor(character()),
+  one = factor(c(only = "x")),
+  big = big,
+  big_named = setNames(big, paste0("n", seq_along(big))),
+  big_ordered = ordered(rep(c("lo", "hi"), 30000L), levels = c("lo", "hi"))
+)
+names(vals$named)[2L] <- NA_character_
+for (x in vals) {
+  mizu::mizu_send(ch, x)
+  y <- mizu::mizu_recv(ch, timeout = 30)
+  mizu::mizu_send(ch, c(identical(y, x), .Call(mizu:::mizu_zc_view_check, y)))
+}
+tree <- list(f = vals$big_named, tail = runif(60000L))
+mizu::mizu_send(ch, tree)
+y <- mizu::mizu_recv(ch, timeout = 30)
+mizu::mizu_send(ch, identical(y, tree))
+"""
+
+
+def test_r_origin_factor_identical_echo(r_mizu):
+    ch = pymizu.Channel.create(R_FACTOR_IDENTICAL, launcher=r_mizu)
+    try:
+        seen = {}
+        for key in (
+            "plain",
+            "ordered",
+            "named",
+            "named_ordered",
+            "empty",
+            "one",
+            "big",
+            "big_named",
+            "big_ordered",
+        ):
+            got = ch.recv(30)
+            assert type(got) is pymizu.Factor, key
+            seen[key] = got
+            region = got._view is not None
+            assert region is key.startswith("big"), key
+            assert ch.send(got) is None
+            same, is_view = ch.recv(30)
+            assert bool(same), key
+            assert bool(is_view) is region, key
+        assert list(seen["plain"]) == ["b", "a", None, "b"]
+        assert seen["plain"].levels == ("a", "b", "unused")
+        assert seen["plain"].codes.tolist() == [1, 0, -1, 1]
+        assert seen["ordered"].ordered and not seen["plain"].ordered
+        assert seen["named"].names == ("first", None, "third")
+        assert seen["named_ordered"].names == ("p", "p")
+        assert len(seen["empty"]) == 0 and seen["empty"].levels == ()
+        assert seen["one"].names == ("only",)
+        big = seen["big_named"]
+        assert len(big) == 60000
+        assert big[0] == "b" and big[1] is None and big[2] == "a"
+        assert big.names[:2] == ("n1", "n2")
+        assert big.codes[:3].tolist() == [1, -1, 0]
+        assert big._view.flags & 1
+        assert big[:3] == pymizu.Factor(
+            ["b", None, "a"],
+            levels=["a", "b", "unused"],
+            names=["n1", "n2", "n3"],
+        )
+        assert pickle.loads(pickle.dumps(big)) == big
+        tree = ch.recv(30)
+        leaf = tree["f"]
+        assert type(leaf) is pymizu.Factor and leaf._view is not None
+        assert leaf == big
+        assert ch.send(tree) is None
+        assert ch.recv(30) is True
+    finally:
+        ch.close()
+
+
+R_FACTOR_FROM_PYTHON = r"""
+want <- list(
+  factor(c("b", "a", NA), levels = c("a", "b", "unused")),
+  ordered(c(p = "lo", q = "hi"), levels = c("lo", "hi")),
+  factor(character()),
+  setNames(
+    factor(rep(c("a", NA, "b"), 20000L), levels = c("a", "b")),
+    paste0("n", seq_len(60000L))
+  )
+)
+for (x in want) {
+  y <- mizu::mizu_recv(ch, timeout = 30)
+  mizu::mizu_send(ch, identical(y, x))
+}
+"""
+
+
+def test_python_origin_factor_arrives_identical(r_mizu):
+    n = 60000
+    values = [
+        pymizu.Factor(["b", "a", None], levels=["a", "b", "unused"]),
+        pymizu.Factor(
+            ["lo", "hi"],
+            levels=["lo", "hi"],
+            ordered=True,
+            names=["p", "q"],
+        ),
+        pymizu.Factor([]),
+        pymizu.Factor.from_codes(
+            [(0, -1, 1)[i % 3] for i in range(n)],
+            ["a", "b"],
+            names=[f"n{i + 1}" for i in range(n)],
+        ),
+    ]
+    ch = pymizu.Channel.create(R_FACTOR_FROM_PYTHON, launcher=r_mizu)
+    try:
+        for i, f in enumerate(values):
+            assert ch.send(f) is None
+            assert ch.recv(30) is True, i
+    finally:
+        ch.close()
+
+
 def _stale_string_stream(attrs):
     out = bytearray(b"I\x01\x0f\x0b" + (2).to_bytes(8, "little"))
     for value in ("a", "b"):
@@ -2458,7 +2581,8 @@ report2 <- function(x, expect) {
   mizu::mizu_send(ch, identical(y, expect))
 }
 report2(c("a", "bc"), c("a", "bc"))           # a strv round-trips a strv
-report2(factor(c("b", "a"), levels = c("a", "b")), c("b", "a"))
+report2(factor(c("b", "a"), levels = c("a", "b")),
+        factor(c("b", "a"), levels = c("a", "b")))  # a factor stays a factor
 report2(NA, NULL)                              # the NA scalars -> NULL
 report2(NA_integer_, NULL)
 report2(NA_character_, NULL)
@@ -2587,8 +2711,8 @@ report_err(bs)
 """
     ch = pymizu.Channel.create(src, launcher=r_mizu)
     try:
-        got = ch.recv(30)  # the ordered factor: list[str | None]
-        assert got == ["a", "b"]
+        got = ch.recv(30)
+        assert got == pymizu.Factor(["a", "b"], ordered=True)
         f = ch.recv(30)  # the tibble: the full class vector rides the stash
         assert isinstance(f, pymizu.Frame)
         assert f._r_attrs[0] == ("tbl_df", "tbl", "data.frame")
@@ -2607,10 +2731,11 @@ report_err(bs)
         with pytest.raises(pymizu.DeclinedError, match="no portable home"):
             ch.send(pa.table({"t": pa.array([1], type=pa.time32("s"))}))
         pl = pytest.importorskip("polars")
-        # a polars Enum (exports ordered) crosses as an ordered factor:
-        # the standalone home is list[str | None]
+        # a polars Enum (exports ordered) crosses as an ordered factor
         ch.send(pl.Series("e", ["a"], dtype=pl.Enum(["a", "b"])))
-        assert ch.recv(30) == ["a"]
+        assert ch.recv(30) == pymizu.Factor(
+            ["a"], levels=["a", "b"], ordered=True
+        )
         ch.send(
             pa.table(
                 {
@@ -2993,7 +3118,8 @@ mizu::mizu_send(ch, e)
         assert d["a"].tolist()[:3] == [1, 2, 3]
         assert d["b"].tolist()[-1] == 1.0
         fac = ch.recv(30)
-        assert fac == ["a", "b"] * 50000  # a big factor: the copy tier
+        assert type(fac) is pymizu.Factor and fac._view is not None
+        assert list(fac) == ["a", "b"] * 50000
         got = ch.recv(30)  # the named vector: the layout write + blob
         assert isinstance(got, pymizu.DimArray)
         assert got.names is not None
@@ -3265,7 +3391,7 @@ mizu::mizu_recv(ch, timeout = 60)
 
 def test_r_peer_factor_standalone_region(r_mizu):
     # a standalone factor past the floor: an MIZH INT root with the factor
-    # blob — the same list[str | None] home as the copy tier
+    # blob, wrapped in place
     src = r"""
 f <- factor(rep(c("x", "y", NA), 100000))
 mizu::mizu_send(ch, f)
@@ -3274,8 +3400,9 @@ mizu::mizu_recv(ch, timeout = 60)
     ch = pymizu.Channel.create(src, launcher=r_mizu)
     try:
         f = ch.recv(60)
-        assert type(f) is list and len(f) == 300000
-        assert f[:5] == ["x", "y", None, "x", "y"]
+        assert type(f) is pymizu.Factor and len(f) == 300000
+        assert f._view is not None
+        assert list(f[:5]) == ["x", "y", None, "x", "y"]
     finally:
         ch.close()
 

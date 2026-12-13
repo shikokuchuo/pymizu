@@ -151,6 +151,50 @@ def test_labeled_strings_without_numpy(tmp_path):
     )
 
 
+def test_factor_without_numpy(tmp_path):
+    _run_without_numpy(
+        tmp_path,
+        """
+        import pickle
+        import sys
+
+        import pymizu
+        from pymizu import _pymizu
+        from tests.helpers import foreign_pair
+
+        f = pymizu.Factor(
+            ["b", "a", None],
+            levels=["a", "b"],
+            ordered=True,
+            names=["x", None, "z"],
+        )
+        assert list(f) == ["b", "a", None]
+        assert f.codes.tolist() == [1, 0, -1]
+        assert pickle.loads(pickle.dumps(f)) == f
+        got = _pymizu._read_stream(_pymizu._write_stream(f))
+        assert type(got) is pymizu.Factor and got == f
+        assert f.to_list().names == ("x", None, "z")
+
+        caps = (
+            _pymizu.MIZU_CAP_MIZS
+            | _pymizu.MIZU_CAP_ATTRS
+            | _pymizu.MIZU_CAP_ORDERED
+            | _pymizu.MIZU_CAP_LABELED_FACTOR
+        )
+        h, p = foreign_pair(caps)
+        try:
+            h.send(f)
+            assert p.recv(10) == f
+        finally:
+            p.destroy()
+            h.destroy()
+        schema, array = f.__arrow_c_array__()
+        del schema, array
+        assert "numpy" not in sys.modules
+        """,
+    )
+
+
 def test_map_int64_without_numpy(tmp_path):
     _run_without_numpy(
         tmp_path,
