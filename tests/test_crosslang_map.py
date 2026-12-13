@@ -11,6 +11,7 @@ import subprocess
 import time
 
 import pytest
+from tests.helpers import wait_worker_parked
 
 import pymizu
 
@@ -479,3 +480,79 @@ def test_stream_spec_map_stage_decline_aborts(r_pool):
     x[20] = object()
     with pytest.raises(pymizu.DeclinedError):
         r_pool.map(fn, x, stream=True, n_chunks=2)
+
+
+def test_stream_spec_prepared_raw_x_reuse(r_pool):
+    import numpy as np
+
+    fn = pymizu.call(source="x * 2")
+    x = np.arange(12, dtype=np.float64)
+    pm = r_pool.map_prepare(fn, x, stream=True, n_chunks=4)
+    try:
+        names = [slot[0] for slot in pm._slots]
+        assert pm.run().collect() == list(x * 2)
+        assert [slot[0] for slot in pm._slots] == names
+
+        replacement = np.arange(12, 0, -1, dtype=np.float64)
+        assert pm.run(replacement).collect() == list(replacement * 2)
+        assert [slot[0] for slot in pm._slots] == names
+
+        changed = np.arange(12, dtype=np.int16)
+        assert pm.run(changed).collect() == list(changed * 2)
+        assert set(names).isdisjoint(slot[0] for slot in pm._slots)
+    finally:
+        pm.close()
+
+
+def test_stream_spec_prepared_idle_and_unclean_r():
+    import numpy as np
+
+    try:
+        launcher = pymizu.r_launcher(
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    except pymizu.MizuError:
+        pytest.skip("Rscript with the mizu package not available")
+    p = pymizu.Pool.create(1, launcher=launcher)
+    try:
+        pm = p.map_prepare(
+            pymizu.call(source="x"),
+            np.arange(8, dtype=np.float64),
+            stream=True,
+            n_chunks=4,
+        )
+        try:
+            names = [slot[0] for slot in pm._slots]
+            assert pm.run().collect() == list(range(8))
+            wait_worker_parked(p, timeout=15)
+            src = (
+                "cache <- .Call(mizu:::mizu_pool_map_cache, "
+                "mizu::mizu_current_pool())\nls(cache)"
+            )
+            assert p.submit(pymizu.call(source=src)).collect(timeout=15) == []
+            assert pm.run().collect() == list(range(8))
+            assert [slot[0] for slot in pm._slots] == names
+        finally:
+            pm.close()
+
+        fn = pymizu.call(source='if (x == 2) stop("boom") else x')
+        pm = p.map_prepare(
+            fn,
+            np.arange(1, 5, dtype=np.float64),
+            stream=True,
+            n_chunks=1,
+        )
+        try:
+            old_names = [slot[0] for slot in pm._slots]
+            with pytest.raises(pymizu.TaskError) as exc_info:
+                pm.run().collect()
+            assert exc_info.value.index == 1
+            assert pm._slots is None
+
+            run = pm.run(np.array([1, 3, 4, 5], dtype=np.float64))
+            assert set(old_names).isdisjoint(slot[0] for slot in pm._slots)
+            assert run.collect() == [1, 3, 4, 5]
+        finally:
+            pm.close()
+    finally:
+        p.stop()

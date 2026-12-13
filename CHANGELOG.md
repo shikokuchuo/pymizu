@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vectors and matrices exchanged between Python and R.
 - `Pool.map()` and `Pool.map_prepare()` accept a `Frame` and map over its
   columns.
+- `Pool.map_prepare()` accepts raw-buffer inputs with a `pymizu.call()` spec
+  and `stream=True`, reusing the streaming window's shared memory across runs.
 - `Channel.recv_batch_async()` receives a burst of channel messages as one
   list on one `asyncio.Future`.
 - Source builds can enable debug assertions with `PYMIZU_DEBUG=1`, including

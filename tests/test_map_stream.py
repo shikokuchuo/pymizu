@@ -9,6 +9,7 @@ import array
 import os
 import pickle
 import time
+from types import SimpleNamespace
 
 import pytest
 from tests.helpers import (
@@ -240,6 +241,29 @@ def test_stream_submit_ring_full_timeout():
         p.stop()
 
 
+def test_stream_spec_submit_ring_full_timeout():
+    p = pymizu.Pool.create(2, injection_cap=2)
+    fn = pymizu.call("builtins.abs")
+    x = array.array("d", range(4))
+    try:
+        pin1 = p.submit(sleep_ident, 3.0)
+        pin2 = p.submit(sleep_ident, 3.0)
+        out = p.map(fn, x, stream=True, n_chunks=4, timeout=1)
+        assert out is pymizu.TIMEOUT
+
+        pm = p.map_prepare(fn, x, stream=True, n_chunks=4)
+        try:
+            assert pm.run(timeout=1) is pymizu.TIMEOUT
+            assert pm._slots is None
+        finally:
+            pm.close()
+        assert pin1.collect(timeout=15) == 3.0
+        assert pin2.collect(timeout=15) == 3.0
+        assert p.map(fn, x, stream=True, timeout=15).collect() == list(x)
+    finally:
+        p.stop()
+
+
 def _stage_stream_region(fn, n):
     desc = pickle.dumps((fn, (), {}), 4)
     return pymizu._pymizu._map_stage(desc, None, n, 1, None, False, 3)
@@ -418,8 +442,17 @@ def test_stream_spec_fn_view_collect_raises(pool):
             template=memoryview(b"\0" * 8),
             collect="view",
         )
-    with pytest.raises(TypeError, match="cannot stream"):
+    with pytest.raises(TypeError, match="needs a raw-buffer x"):
         pool.map_prepare(pymizu.call("math.sqrt"), [1.0, 4.0], stream=True)
+    with pytest.raises(TypeError, match="needs a raw-buffer x"):
+        pool.map_prepare(pymizu.call("math.sqrt"), [], stream=True)
+    pm = pool.map_prepare(
+        pymizu.call("math.sqrt"), memoryview(b"\x01\x04"), stream=True
+    )
+    try:
+        assert pm.run().collect() == [1.0, 2.0]
+    finally:
+        pm.close()
 
 
 def test_stream_spec_fn_own_shape(pool):
@@ -595,6 +628,348 @@ def test_stream_spec_chunk_context_not_cached(pool):
         pymizu.call(source=src), list(range(8)), stream=True, n_chunks=8
     ).collect()
     assert out == [[] for _ in range(8)]
+
+
+def test_stream_spec_prepared_name_reuse_and_x_replacement(pool):
+    fn = pymizu.call("builtins.abs")
+    x = array.array("d", range(12))
+    pm = pool.map_prepare(fn, x, stream=True, n_chunks=6)
+    try:
+        names = [slot[0] for slot in pm._slots]
+        assert pm.run().collect() == list(x)
+        assert [slot[0] for slot in pm._slots] == names
+
+        replacement = array.array("d", range(12, 0, -1))
+        assert pm.run(replacement).collect() == list(replacement)
+        assert [slot[0] for slot in pm._slots] == names
+
+        changed = array.array("q", range(12))
+        assert pm.run(changed).collect() == list(changed)
+        assert set(names).isdisjoint(slot[0] for slot in pm._slots)
+        with pytest.raises(TypeError, match="needs a raw-buffer x"):
+            pm.run([1, 2, 3])
+        assert pm.run().collect() == list(changed)
+    finally:
+        pm.close()
+
+
+def test_stream_spec_prepared_unclean_run_restages(pool):
+    fn = pymizu.call(source="if x == 2:\n    raise ValueError('boom')\nx")
+    pm = pool.map_prepare(
+        fn, array.array("d", range(8)), stream=True, n_chunks=4
+    )
+    try:
+        names = {slot[0] for slot in pm._slots}
+        with pytest.raises(pymizu.TaskError) as exc_info:
+            pm.run().collect()
+        assert exc_info.value.index == 2
+        assert pm._slots is None
+
+        run = pm.run()
+        assert names.isdisjoint(slot[0] for slot in pm._slots)
+        with pytest.raises(pymizu.TaskError) as exc_info:
+            run.collect()
+        assert exc_info.value.index == 2
+        assert pm._slots is None
+    finally:
+        pm.close()
+
+
+def test_stream_spec_prepared_cancel_and_close(pool):
+    pm = pool.map_prepare(
+        pymizu.call("builtins.abs"),
+        array.array("d", range(8)),
+        stream=True,
+        n_chunks=4,
+    )
+    run = pm.run()
+    old_names = [slot[0] for slot in pm._slots]
+    run.cancel()
+    with pytest.raises(pymizu.CancelledError):
+        run.collect()
+    assert pm._slots is None
+
+    next_run = pm.run()
+    del run
+    import gc
+
+    gc.collect()
+    assert next_run.collect() == list(range(8))
+    assert pm._slots is not None
+    names = [slot[0] for slot in pm._slots]
+    assert set(names).isdisjoint(old_names)
+    pm.close()
+    pm.close()
+    for name in names:
+        assert_map_region_unlinked(name)
+
+
+def test_stream_spec_prepared_timeout_cancels_before_close(pool, monkeypatch):
+    events = []
+    cancel_set = pymizu._pymizu._map_cancel_set
+    map_close = pymizu._pymizu._map_close
+
+    def counted_cancel(capsule):
+        events.append(("cancel", capsule))
+        return cancel_set(capsule)
+
+    def counted_close(capsule):
+        events.append(("close", capsule))
+        return map_close(capsule)
+
+    monkeypatch.setattr(pymizu._pymizu, "_map_cancel_set", counted_cancel)
+    monkeypatch.setattr(pymizu._pymizu, "_map_close", counted_close)
+    pm = pool.map_prepare(
+        pymizu.call(source="import time\ntime.sleep(0.2)\nx"),
+        array.array("d", range(4)),
+        stream=True,
+        n_chunks=1,
+    )
+    try:
+        capsules = [slot[1] for slot in pm._slots]
+        assert pm.run().collect(timeout=0.01) is pymizu.TIMEOUT
+        assert pm._slots is None
+        for capsule in capsules:
+            assert events.index(("cancel", capsule)) < events.index(
+                ("close", capsule)
+            )
+    finally:
+        pm.close()
+
+
+def test_stream_spec_prepared_template(pool):
+    pm = pool.map_prepare(
+        pymizu.call(source="x * 2"),
+        array.array("d", range(12)),
+        stream=True,
+        n_chunks=5,
+        template=array.array("d", [0]),
+    )
+    try:
+        assert list(pm.run().collect()) == [i * 2 for i in range(12)]
+        with pytest.raises(TypeError, match="cannot compose a streaming spec"):
+            pm.run(collect="view")
+    finally:
+        pm.close()
+
+
+def test_stream_spec_prepared_seeds(pool):
+    fn = pymizu.call(source="import random\nrandom.random()")
+    x = array.array("d", range(40))
+    pm = pool.map_prepare(fn, x, stream=True, n_chunks=7)
+    try:
+        first = pm.run(seed=42).collect()
+        assert pm.run(seed=42).collect() == first
+        assert (
+            pool.map(fn, x, stream=True, seed=42, n_chunks=7).collect()
+            == first
+        )
+        shifted = pm.run(seed=(42, 5)).collect()
+        assert (
+            pool.map(fn, x, stream=True, seed=(42, 5), n_chunks=7).collect()
+            == shifted
+        )
+    finally:
+        pm.close()
+
+
+def test_stream_spec_prepared_fresh_slots_submit_cached(pool):
+    src = "from pymizu import _map\nlist(_map._ctx_cache)"
+    pm = pool.map_prepare(
+        pymizu.call(source=src),
+        array.array("d", range(10)),
+        stream=True,
+        n_chunks=4,
+    )
+    try:
+        names = {slot[0] for slot in pm._slots}
+        out = pm.run().collect()
+        assert all(out)
+        assert names != {slot[0] for slot in pm._slots}
+        assert all(pm.run().collect())
+    finally:
+        pm.close()
+
+
+def test_stream_spec_slot_reset_cache_hit_and_reattach(monkeypatch):
+    fake = SimpleNamespace(
+        _h=SimpleNamespace(_signals=lambda: None, _help_once=lambda: None)
+    )
+    monkeypatch.setattr(pymizu, "current_pool", lambda: fake)
+    x = array.array("d", [1, 2])
+    probe = pymizu._pymizu._map_probe_x(x, False)
+    desc = _map_mod._write_desc(
+        True,
+        pymizu.call("builtins.abs"),
+        (),
+        {},
+        None,
+        probe,
+        _map_mod._LANG_PYTHON,
+    )
+    name, capsule = pymizu._pymizu._map_stage(
+        desc, x, 2, 2, None, False, _map_mod._LANG_PYTHON
+    )
+    staged = [(name, capsule)]
+    try:
+        generation = pymizu._pymizu._map_reset(capsule)
+        assert generation == 1
+        out = _map_mod._runner_ix(name, 0, generation, None)
+        assert out[1:] == ([(0, 2)], [[1.0, 2.0]])
+        ctx = _map_mod._ctx_cache[name]
+
+        generation = pymizu._pymizu._map_reset(capsule)
+        pymizu._pymizu._map_swap_x(
+            capsule, array.array("d", [-3, 4]), False, _map_mod._LANG_PYTHON
+        )
+        out = _map_mod._runner_ix(name, 0, generation, None)
+        assert out[1:] == ([(0, 2)], [[3.0, 4.0]])
+        assert _map_mod._ctx_cache[name] is ctx
+
+        _map_mod._sweep_ctx_cache()
+        assert _map_mod._ctx_cache == {}
+        generation = pymizu._pymizu._map_reset(capsule)
+        out = _map_mod._runner_ix(name, 0, generation, None)
+        assert out[1:] == ([(0, 2)], [[3.0, 4.0]])
+        assert _map_mod._ctx_cache[name] is not ctx
+
+        for i in range(_map_mod._CTX_CACHE_MAX + 1):
+            extra_name, extra_capsule = pymizu._pymizu._map_stage(
+                desc,
+                array.array("d", [i - 4]),
+                1,
+                1,
+                None,
+                False,
+                _map_mod._LANG_PYTHON,
+            )
+            staged.append((extra_name, extra_capsule))
+            generation = pymizu._pymizu._map_reset(extra_capsule)
+            out = _map_mod._runner_ix(extra_name, 0, generation, None)
+            assert out[1:] == ([(0, 1)], [[float(abs(i - 4))]])
+            assert len(_map_mod._ctx_cache) <= _map_mod._CTX_CACHE_MAX
+
+        generation = pymizu._pymizu._map_reset(capsule)
+        out = _map_mod._runner_ix(name, 0, generation, None)
+        assert out[1:] == ([(0, 2)], [[3.0, 4.0]])
+    finally:
+        for staged_name, staged_capsule in staged:
+            _map_mod._ctx_cache.pop(staged_name, None)
+            pymizu._pymizu._map_close(staged_capsule)
+
+
+def test_stream_spec_prepared_post_idle_reattach():
+    p = pymizu.Pool.create(1)
+    src = "from pymizu import _map\nlist(_map._ctx_cache)"
+    try:
+        pm = p.map_prepare(
+            pymizu.call(source=src),
+            array.array("d", range(16)),
+            stream=True,
+            n_chunks=4,
+        )
+        try:
+            names = [slot[0] for slot in pm._slots]
+            assert all(pm.run().collect())
+            cached = None
+            deadline = time.monotonic() + 15
+            while cached != [] and time.monotonic() < deadline:
+                wait_worker_parked(p, timeout=15)
+                cached = p.submit(map_ctx_names, []).collect(timeout=15)
+            assert cached == []
+
+            assert all(pm.run().collect())
+            assert [slot[0] for slot in pm._slots] == names
+        finally:
+            pm.close()
+    finally:
+        p.stop()
+
+
+def test_stream_spec_prepared_wide_window_and_run_cap():
+    p = pymizu.Pool.create(5, result_slots=96)
+    src = "from pymizu import _map\n(x, len(_map._ctx_cache))"
+    x = array.array("d", range(120))
+    try:
+        pm = p.map_prepare(
+            pymizu.call(source=src), x, stream=True, n_chunks=12
+        )
+        held = []
+        try:
+            assert len(pm._slots) == 10
+            names = [slot[0] for slot in pm._slots]
+            for _ in range(2):
+                out = pm.run().collect()
+                assert [v[0] for v in out] == list(x)
+                assert all(0 < v[1] <= _map_mod._CTX_CACHE_MAX for v in out)
+                assert [slot[0] for slot in pm._slots] == names
+
+            held = [p.submit(identity, i) for i in range(8)]
+            run = pm.run()
+            assert run.window.w == 4
+            run.cancel()
+            with pytest.raises(pymizu.CancelledError):
+                run.collect()
+            assert pm._slots is None
+
+            del run
+            import gc
+
+            gc.collect()
+            restored = pm.run()
+            assert len(pm._slots) == 10
+            assert restored.window.w == 4
+            assert [h.collect(timeout=15) for h in held] == list(range(8))
+            held = []
+            out = restored.collect()
+            assert [v[0] for v in out] == list(x)
+            final = pm.run()
+            assert final.window.w == 10
+            out = final.collect()
+            assert [v[0] for v in out] == list(x)
+        finally:
+            for h in held:
+                h.cancel()
+            pm.close()
+    finally:
+        p.stop()
+
+
+def test_stream_spec_prepared_empty_latches_first_window():
+    p = pymizu.Pool.create(1, max_submitters=1, result_slots=8)
+    x = array.array("d", [1, 2, 3, 4])
+    held = []
+    try:
+        pm = p.map_prepare(
+            pymizu.call("builtins.abs"),
+            array.array("d"),
+            stream=True,
+            n_chunks=4,
+        )
+        held = [p.submit(identity, i) for i in range(7)]
+        run = pm.run(x)
+        assert len(pm._slots) == 1
+        run.cancel()
+        with pytest.raises(pymizu.CancelledError):
+            run.collect()
+        assert pm._slots is None
+        del run
+        import gc
+
+        gc.collect()
+        assert [h.collect(timeout=15) for h in held] == list(range(7))
+        held = []
+
+        restored = pm.run()
+        assert len(pm._slots) == 1
+        assert restored.window.w == 1
+        assert restored.collect() == list(x)
+        pm.close()
+    finally:
+        for h in held:
+            h.cancel()
+        pm.close()
+        p.stop()
 
 
 def test_stream_ctx_cache_swept_on_idle():

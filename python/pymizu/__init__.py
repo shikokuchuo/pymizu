@@ -1305,14 +1305,16 @@ class Pool:
 
         A streaming map with Python workers shares one description of the map
         with every worker, each read at most once. A [`call`](`pymizu.call`)
-        spec as ``fn`` streams too, over workers of any language. Each chunk in
-        the window then writes a small shared-memory region of its own: the
-        slice plus its task, with one runner task per chunk. The region is
-        removed when the chunk completes. Shared-memory use stays bounded by
-        the window plus a small per-worker cache. Each chunk writes its results
-        separately, so they cannot combine into one view. ``collect="view"``
-        raises ``TypeError`` on a streaming spec map, as does preparing one
-        with [`map_prepare()`](`pymizu.Pool.map_prepare`).
+        spec as ``fn`` streams too, over workers of any language. On a one-shot
+        map, each chunk in the window writes a small shared-memory region of
+        its own: the slice plus its task, with one runner task per chunk. The
+        region is removed when the chunk completes. A prepared streaming spec
+        map instead keeps one region per window slot and refills it between
+        chunks and runs. This requires a raw-buffer ``x``; a descriptor-carried
+        list raises ``TypeError`` at preparation. Shared-memory use stays
+        bounded by the window. Each chunk writes its results separately, so
+        they cannot combine into one view. ``collect="view"`` raises
+        ``TypeError`` on a streaming spec map.
 
         [`starmap()`](`pymizu.Pool.starmap`) is the unpacking variant, calling
         ``fn(*element, *args, **kwargs)`` in the `multiprocessing.Pool.starmap`
@@ -1442,6 +1444,11 @@ class Pool:
         A [`Frame`](`pymizu.Frame`) as ``x`` maps over its columns, as in
         [`map()`](`pymizu.Pool.map`). The prepared map keeps the frame's
         shared memory for every run, so repeated runs write it only once.
+
+        With a [`call`](`pymizu.call`) spec and ``stream=True``, ``x`` must be
+        a supported raw buffer. The window's shared-memory regions are refilled
+        between chunks and runs. A replacement of the same wire type and length
+        keeps them; any other replacement stages fresh regions.
         """
         return _get_map().PreparedMap(
             self,
