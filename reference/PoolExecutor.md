@@ -4,7 +4,7 @@ A `concurrent.futures.Executor` backed by a pymizu pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L76-L522)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L77-L527)
 
 ``` python
 PoolExecutor(
@@ -66,7 +66,7 @@ Spawn an owned pool and wrap it.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L165-L187)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L166-L188)
 
 ``` python
 create(
@@ -95,7 +95,7 @@ Return an iterator applying `fn` to every zipped input element.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L189-L283)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L190-L284)
 
 ``` python
 map(
@@ -109,7 +109,7 @@ map(
 
 #### Parameters
 
-`fn: _Callable[…, _Any]`  
+`fn: _Callable[…, T]`  
 The callable to run.
 
 `iterables: _Any = ()`  
@@ -135,7 +135,7 @@ Shut down the executor.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L385-L415)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L390-L420)
 
 ``` python
 shutdown(
@@ -159,7 +159,7 @@ Schedule `fn(*args, **kwargs)` on the pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L285-L374)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_executor.py#L286-L379)
 
 ``` python
 submit(
@@ -172,13 +172,13 @@ submit(
 
 #### Parameters
 
-`fn: _Callable[…, _Any]`  
+`fn: _Callable[P, T]`  
 The callable to run.
 
-`args: _Any = ()`  
+`args: P.args = ()`  
 Positional arguments for `fn`.
 
-`kwargs: _Any = {}`  
+`kwargs: P.kwargs = {}`  
 Keyword arguments for `fn`.
 
 #### Returns

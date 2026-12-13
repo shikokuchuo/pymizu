@@ -1514,14 +1514,14 @@ Calls [`Pool.create()`](`pymizu.Pool.create`) with `n_workers` and
 :   
 :::
 
-map(self, fn: _Callable[..., _Any], *iterables: _Any, timeout: float | None = None, chunksize: int = 1, buffersize: int | None = None) -> _Any
+map[T](self, fn: _Callable[..., T], *iterables: _Any, timeout: float | None = None, chunksize: int = 1, buffersize: int | None = None) -> _Iterator[T]
 
 Return an iterator applying `fn` to every zipped input element.
 
 ## Parameters {.doc-parameters}
 
 ::: {.doc-definition-items}
-<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., \_Any]]{.doc-parameter-annotation}</code>
+<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., T]]{.doc-parameter-annotation}</code>
 
 :   The callable to run.
 
@@ -1572,22 +1572,22 @@ Shut down the executor.
     when `stop_pool` was set.
 :::
 
-submit(self, fn: _Callable[..., _Any], /, *args: _Any, **kwargs: _Any) -> _Future
+submit[**P, T](self, fn: _Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> _Future[T]
 
 Schedule `fn(*args, **kwargs)` on the pool.
 
 ## Parameters {.doc-parameters}
 
 ::: {.doc-definition-items}
-<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[..., \_Any]]{.doc-parameter-annotation}</code>
+<code>[fn]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Callable[P, T]]{.doc-parameter-annotation}</code>
 
 :   The callable to run.
 
-<code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
+<code>[args]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [P.args]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [()]{.doc-parameter-default}</code>
 
 :   Positional arguments for `fn`.
 
-<code>[kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [{}]{.doc-parameter-default}</code>
+<code>[kwargs]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [P.kwargs]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [{}]{.doc-parameter-default}</code>
 
 :   Keyword arguments for `fn`.
 :::
