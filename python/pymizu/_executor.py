@@ -8,6 +8,7 @@ import time as _time
 import weakref as _weakref
 from collections import deque as _deque
 from collections.abc import Callable as _Callable
+from collections.abc import Iterator as _Iterator
 from concurrent.futures import Executor as _Executor
 from concurrent.futures import Future as _Future
 from functools import partial as _partial
@@ -187,14 +188,14 @@ class PoolExecutor(_Executor):
         )
 
     @_override
-    def map(
+    def map[T](
         self,
-        fn: _Callable[..., _Any],
+        fn: _Callable[..., T],
         *iterables: _Any,
         timeout: float | None = None,
         chunksize: int = 1,
         buffersize: int | None = None,
-    ) -> _Any:
+    ) -> _Iterator[T]:
         """Return an iterator applying `fn` to every zipped input element.
 
         Parameters
@@ -283,9 +284,9 @@ class PoolExecutor(_Executor):
         return results
 
     @_override
-    def submit(
-        self, fn: _Callable[..., _Any], /, *args: _Any, **kwargs: _Any
-    ) -> _Future:
+    def submit[**P, T](
+        self, fn: _Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> _Future[T]:
         """Schedule `fn(*args, **kwargs)` on the pool.
 
         Parameters
@@ -325,7 +326,11 @@ class PoolExecutor(_Executor):
                 try:
                     if type(fn) is _pkg.call or not callable(fn):
                         # keep the facade's call-spec and callable gates
-                        task = self._pool.submit(fn, *args, **kwargs)
+                        task = self._pool.submit(
+                            fn,
+                            *args,
+                            **kwargs,  # pyrefly: ignore [bad-argument-type]
+                        )
                         terminal = None
                     else:
                         if not self._native:

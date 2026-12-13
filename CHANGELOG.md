@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Type checkers now infer result types from `PoolExecutor.submit()` and
+  `PoolExecutor.map()`.
 - Faster channel and `Pool.submit()` round trips for NumPy arrays, pandas
   DataFrames, and similar objects. Received data is writable. Older workers
   reject the new task format with a standard task error.
