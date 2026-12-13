@@ -817,8 +817,8 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
     return 1;
   }
   if (PyLong_CheckExact(elt)) {
-    const long long v = PyLong_AsLongLong(elt);
-    if (v == -1 && PyErr_Occurred()) {
+    long long v;
+    if (mizu_py_long_as_long_long(elt, &v) < 0) {
       PyErr_Clear();
       return 0;   /* past int64: no portable home */
     }
@@ -1014,8 +1014,8 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
     return 0;
   }
   if (PyLong_CheckExact(elt)) {
-    const long long v = PyLong_AsLongLong(elt);
-    if (v == -1 && PyErr_Occurred()) return layout_fail();
+    long long v;
+    if (mizu_py_long_as_long_long(elt, &v) < 0) return layout_fail();
     if (v > INT32_MIN && v <= INT32_MAX) {
       const int32_t v32 = (int32_t) v;
       if (!layout_memcpy(base, cap, off, &v32, 4)) return layout_fail();

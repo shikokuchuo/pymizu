@@ -15,6 +15,8 @@ import pytest
 from tests.helpers import (
     CHURN_FALLBACK,
     ECHO_PEER,
+    INT_BOUNDARY_VALUES,
+    PAST_INT64_VALUES,
     ArraySubclass,
     BytesSubclass,
     StrSubclass,
@@ -86,8 +88,7 @@ def test_codec_roundtrip(echo):
         False,
         0,
         -1,
-        2**63 - 1,
-        -(2**63),
+        *INT_BOUNDARY_VALUES,
         3.14,
         -0.0,
         float("inf"),
@@ -141,7 +142,7 @@ def test_str_fallbacks(echo):
 def test_codec_fallback(echo):
     payloads = [
         None,
-        2**63,  # past int64
+        *PAST_INT64_VALUES,
         list(range(pymizu._pymizu.PYMIZU_CODEC_CAP + 1)),
         "\ud800",  # lone surrogate: no UTF-8 encoding
     ]
