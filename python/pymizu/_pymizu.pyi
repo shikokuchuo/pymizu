@@ -25,6 +25,7 @@ MIZU_CAP_MIZL_U64V: int
 MIZU_CAP_LABELED: int
 MIZU_CAP_ORDERED: int
 MIZU_CAP_LABELED_STR: int
+MIZU_CAP_LABELED_FACTOR: int
 MIZU_LANG_NONE: int
 MIZU_LANG_BYTES: int
 MIZU_LANG_R: int
@@ -429,6 +430,11 @@ def _layout_leaf(obj: Any) -> tuple[bytes, bytes] | None: ...
 # Parallel-map support (src/map.c); capsules are opaque region handles.
 def _map_probe_x(x: Any, convert: bool) -> tuple: ...
 def _view_check(x: Any) -> bool: ...
+def _factor_register(cls: type) -> None: ...
+def _factor_codes(codes: Any, nlev: int, base: int) -> bytes: ...
+def _factor_arrow(
+    codes: bytes, levels: tuple[str, ...], ordered: bool
+) -> tuple[Any, Any]: ...
 def _map_stage(
     desc: bytes,
     x: Any,

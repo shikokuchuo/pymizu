@@ -50,7 +50,16 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    `MIZU_ZC_FLAG_REFHELD` is OR'd into the region's flags word. A
    slice, reshape or dtype view goes by value; writable buffers never
    pay the `.base` walk.
-5. Foreign handles (an R peer), the pinned order ahead of the codec
+5. An exact `Factor` (`python/pymizu/_factor.py`), ahead of the foreign
+   order below: a region-backed one that is its region's root stages as
+   REF (`stage_ref_factor`), on either language; any other foreign send
+   takes the layout tier past the zc floor (`pymizu_stage_layout`: one
+   MIZH region of the 1-based codes plus the factor blob) and the 'I'
+   writer (`ixw_factor`) below it or on a decline, never the Arrow
+   front-end, whose dictionary form carries no names and no region.
+   Same-language sends pickle. Inside a tree a `Factor` is an attributed
+   MIZH leaf, written by value even when region-backed.
+6. Foreign handles (an R peer), the pinned order ahead of the codec
    and pickle: an exact `Frame` through its cached stage export into
    the core frame writer (a region past the zc floor, the core's 'I'
    frame form below it, custom root metadata included; a complex column
@@ -63,8 +72,8 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    attribute blob when present, a buffer (any strides, identity dtypes) or a
    temporal array as one MIZH region plus the attrs blob (`dim`,
    `POSIXct`, `Date`, `difftime`), a `list` / `tuple` / `dict` tree
-   as one MIZL region — buffers and temporals as attributed MIZH
-   leaves, string lists, `StringVector`s and bare strings as MIZS leaves
+   as one MIZL region — buffers, temporals and `Factor`s as attributed
+   MIZH leaves, string lists, `StringVector`s and bare strings as MIZS leaves
    (labels included), scalars in
    the 'I' codec's wire types, and a re-sendable view element as a
    remote leaf (directory tag 33: the identifier span, REFHELD OR'd,
@@ -74,7 +83,7 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    value-exactness whitelist gates every tier — anything outside it
    declines to the 'I' writer's copy, whose own decline is the
    send-time DeclinedError.
-6. `_TaskFrame` (the `Pool.submit` payload marker, a tuple subclass
+7. `_TaskFrame` (the `Pool.submit` payload marker, a tuple subclass
    built only through the `_task_frame` factory) -> the structured
    frame codec (`PYMIZU_TAG_TASK`): fn by module+qualname reference
    (exact function/builtin, no `<` in the qualname, module not
@@ -110,7 +119,7 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    no worker holding it, or at teardown) and stamps no keeperless claim,
    so the region cannot
    recycle under a name in flight.
-7. `_MapResult` (the map runner result marker, a tuple subclass built
+8. `_MapResult` (the map runner result marker, a tuple subclass built
    only through the `_map_result` / `_batch_result` factories — the
    `_TaskFrame` pattern; the stage hook sits ahead of the foreign
    branch, not with the other frame checks) -> the typed map-result
@@ -129,14 +138,14 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    writer — a foreign submitter (an R host driving Python workers
    through a spec map) receives today's objects. An old build's
    reader errors loudly on the tag, the numpy row's discipline.
-8. The compact binary codec (`MIZU_PYMIZU_CODEC_MAGIC` 0x50 'P',
+9. The compact binary codec (`MIZU_PYMIZU_CODEC_MAGIC` 0x50 'P',
    defined in the vendored `mizu_ext.h` next to mizu's own
    `MIZU_CODEC_MAGIC` 0x52 'R' — one registry for both bindings): bool,
    int64-bounded int, float, str, bytes, None, and one flat
    list/tuple/dict level of those, capped at 64 elements. Exact-type
    checks throughout, so subclasses keep their pickle semantics;
    anything else falls back.
-9. The generic same-language fallback uses one protocol-5 dump, one memo and
+10. The generic same-language fallback uses one protocol-5 dump, one memo and
    one buffer callback. A buffer whose `PickleBuffer.raw()` view is below
    1 KiB stays in band; a `BufferError` from `raw()` also keeps that buffer
    in band, with no reducer retry. With no exports, the plain pickle stream
@@ -187,6 +196,32 @@ a send under churn use the labeled inline form. MIZS sizing and publication
 include the attribute blob, and the MIZL leaf's `data_size` is body plus blob
 with `attrs_size` recording the blob. Attributed string frame columns stay
 declined; generic tree elements alone get the labeled string view home.
+
+## Factors
+
+`Factor` is the standalone factor carrier on both tiers: an immutable
+Python class with `levels`, `ordered`, `names`, and zero-based public
+`codes` (`-1` for NA). An owned one holds zero-based int32 bytes. A
+region-backed one holds a private bare `_ShmView` over the region's
+1-based codes and shifts lazily (`_factor_codes`). The readers
+(`factor_inline`, `factor_region` in `src/interop.c`) admit exactly
+`{levels, class}` or `{names, levels, class}`, range-check every code,
+and reject NA or duplicate levels and a names count that is not the
+element count. Frame columns keep the two-key shape.
+
+`ixw_factor` writes `attr(intv, {[names,] levels, class})`: the vector
+tag at every length, one level as the scalar string form, names always
+a strv. The layout root and leaf share its emitters, so the three forms
+cannot drift: `mizu_py_factor_body` writes the 1-based codes with NA
+in-band, and `mizu_py_ix_factor_blob` the dict as a complete 'I' stream.
+A root claims known-NA-free only when its body write saw no NA code. An
+ordered factor needs `MIZU_CAP_ORDERED` and a named one
+`MIZU_CAP_LABELED_FACTOR`, and a layout form also `MIZU_CAP_ATTRS`
+(`mizu_py_factor_caps`). A peer short of `ATTRS` alone gets the inline
+form; a missing shape bit declines at send, on the writer and on REF
+alike, never a strip. The Arrow export
+(`mizu_py_factor_arrow`) copies the codes and levels into blocks its
+own pure-C releases free.
 
 The core's `mizu_stage_bytes` owns INLINE/ARENA/SHM_RAW reservation;
 `mizu_py_stage_reserve` adds only Python overflow/error translation, and

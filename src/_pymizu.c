@@ -75,6 +75,10 @@ static mizu_py_stage_rc stage_ref(PyObject *obj, const Py_buffer *v,
 static mizu_py_stage_rc stage_ref_str(PyObject *obj, mizu_slot_hdr *hdr,
                                       uint8_t *payload, uint32_t inline_max,
                                       uint32_t peer_caps, int foreign);
+static mizu_py_stage_rc stage_ref_factor(PyObject *obj, mizu_slot_hdr *hdr,
+                                         uint8_t *payload,
+                                         uint32_t inline_max,
+                                         uint32_t peer_caps, int foreign);
 static int buf_f_contig(const Py_buffer *v);
 static PyObject *strview_to_list(PyObject *obj, PyObject *dummy);
 static PyObject *view_to_object_steal(PyObject *view, int type);
@@ -2601,6 +2605,21 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     Py_DECREF(list);
     return rc;
   }
+  if (mizu_py_factor_check(obj)) {
+    /* ahead of the Arrow front-end: a Factor's own Arrow export carries
+       no names and no region */
+    const mizu_py_stage_rc frc = stage_ref_factor(
+      obj, hdr, payload, inline_max, peer_caps, foreign);
+    if (frc == 0) return 0;
+    if (frc > 0) return 1;
+    if (foreign) {
+      const mizu_py_stage_rc lrc = pymizu_stage_layout(
+        obj, hdr, payload, inline_max, h, peer_caps);
+      if (lrc == 0) return 0;
+      if (lrc > 0) return 1;
+      return pymizu_ix_stage(obj, hdr, payload, inline_max, h, peer_caps);
+    }
+  }
   {
     /* a region-backed Frame re-sent whole: the region name (REF, the
        whole-view rule extended to the frame home); anything else takes the
@@ -3477,6 +3496,77 @@ static mizu_py_stage_rc stage_ref_str(PyObject *obj, mizu_slot_hdr *hdr,
   }
   return ref_emit(sv->owner != NULL ? sv->owner->shm : NULL, hdr, payload,
                   inline_max);
+}
+
+/* A Factor is immutable, so a region-backed root's fields are its blob's:
+   it REFs whole. A tree-borrowed leaf never names the whole region. */
+static mizu_py_stage_rc stage_ref_factor(PyObject *obj, mizu_slot_hdr *hdr,
+                                         uint8_t *payload,
+                                         uint32_t inline_max,
+                                         uint32_t peer_caps, int foreign) {
+  PyObject *vo = NULL;
+  uint32_t need = 0;
+  const int region = mizu_py_factor_region(obj, &vo, &need);
+  if (region < 0) return PY_STAGE_RAISED;
+  if (region == 0) return PY_STAGE_DECLINE;
+  mizu_py_stage_rc rc = PY_STAGE_DECLINE;
+  if (Py_TYPE(vo) == &MizuShmViewType) {
+    MizuShmView *v = (MizuShmView *) vo;
+    mizu_shm *shm = v->owner != NULL ? v->owner->shm : NULL;
+    uint32_t magic = 0;
+    if (shm != NULL && mizu_shm_size(shm) >= MIZU_HEADER_SIZE)
+      memcpy(&magic, mizu_shm_addr(shm), 4);
+    if (magic == MIZU_MAGIC_VEC && v->loan != NULL &&
+        v->data == (uint8_t *) mizu_shm_addr(shm) + MIZU_HEADER_SIZE &&
+        (!foreign || (peer_caps & need) == need))
+      rc = ref_emit(shm, hdr, payload, inline_max);
+  }
+  Py_DECREF(vo);
+  return rc;
+}
+
+PyDoc_STRVAR(factor_register_doc,
+"_factor_register(cls)\n\n\
+Register the Factor class the codec builds and recognizes.");
+
+static PyObject *pymizu_factor_register(PyObject *Py_UNUSED(m),
+                                        PyObject *type) {
+  if (mizu_py_factor_register(type) < 0) return NULL;
+  Py_RETURN_NONE;
+}
+
+PyDoc_STRVAR(factor_codes_doc,
+"_factor_codes(codes, nlev, base) -> bytes\n\n\
+Range-check an int32 buffer of factor codes against nlev levels and return\n\
+them zero-based with -1 for NA. base 0 reads -1 as NA; base 1 reads the\n\
+wire's 1-based codes with INT32_MIN as NA.");
+
+static PyObject *pymizu_factor_codes(PyObject *Py_UNUSED(m), PyObject *args) {
+  PyObject *src;
+  Py_ssize_t nlev;
+  int base;
+  if (!PyArg_ParseTuple(args, "Oni:_factor_codes", &src, &nlev, &base))
+    return NULL;
+  if (base != 0 && base != 1) {
+    PyErr_SetString(PyExc_ValueError, "base must be 0 or 1");
+    return NULL;
+  }
+  return mizu_py_factor_codes(src, nlev, base);
+}
+
+PyDoc_STRVAR(factor_arrow_doc,
+"_factor_arrow(codes, levels, ordered) -> (schema capsule, array capsule)\n\n\
+Export zero-based code bytes and a tuple of levels through the Arrow C\n\
+Data Interface as dictionary<int32, utf8>, -1 a null. The export owns\n\
+copies of both.");
+
+static PyObject *pymizu_factor_arrow(PyObject *Py_UNUSED(m), PyObject *args) {
+  PyObject *codes, *levels;
+  int ordered;
+  if (!PyArg_ParseTuple(args, "OOp:_factor_arrow", &codes, &levels,
+                        &ordered))
+    return NULL;
+  return mizu_py_factor_arrow(codes, levels, ordered);
 }
 
 // The live export acquisitions' mapping spans (test-only) -------------------------
@@ -4405,9 +4495,9 @@ corrupt:
 /* A borrowed atomic view (an MIZL leaf or a path-REF target): the anchor
    holds the tree's one loan. The user object is the numpy frombuffer
    wrap, as for a top-level view. */
-PyObject *mizu_py_view_borrow(PyObject *owner_obj, PyObject *loan,
-                              uint8_t *data, Py_ssize_t len, int type,
-                              mizu_py_validity validity) {
+PyObject *mizu_py_view_borrow_raw(PyObject *owner_obj, PyObject *loan,
+                                  uint8_t *data, Py_ssize_t len, int type,
+                                  mizu_py_validity validity) {
   MizuShmOwner *owner = (MizuShmOwner *) owner_obj;
   MizuShmView *v = (MizuShmView *) MizuShmViewType.tp_alloc(&MizuShmViewType, 0);
   if (v == NULL) return NULL;
@@ -4421,7 +4511,15 @@ PyObject *mizu_py_view_borrow(PyObject *owner_obj, PyObject *loan,
   Py_INCREF(loan);
   v->loan = loan;
   v->pid = mizu_self_pid();
-  return view_to_object_steal((PyObject *) v, type);
+  return (PyObject *) v;
+}
+
+PyObject *mizu_py_view_borrow(PyObject *owner_obj, PyObject *loan,
+                              uint8_t *data, Py_ssize_t len, int type,
+                              mizu_py_validity validity) {
+  PyObject *v = mizu_py_view_borrow_raw(owner_obj, loan, data, len, type,
+                                        validity);
+  return v == NULL ? NULL : view_to_object_steal(v, type);
 }
 
 PyObject *mizu_py_strview_borrow(PyObject *owner_obj, PyObject *loan,
@@ -11700,6 +11798,12 @@ static PyMethodDef pymizu_methods[] = {
   {"_debug_export_spans", (PyCFunction) pymizu_debug_export_spans,
    METH_NOARGS, debug_export_spans_doc},
   {"_view_check", (PyCFunction) pymizu_view_check, METH_O, view_check_doc},
+  {"_factor_register", (PyCFunction) pymizu_factor_register, METH_O,
+   factor_register_doc},
+  {"_factor_codes", (PyCFunction) pymizu_factor_codes, METH_VARARGS,
+   factor_codes_doc},
+  {"_factor_arrow", (PyCFunction) pymizu_factor_arrow, METH_VARARGS,
+   factor_arrow_doc},
   {"_abi_version", (PyCFunction) pymizu_abi_version, METH_NOARGS, abi_version_doc},
   {"prune", (PyCFunction) pymizu_prune, METH_NOARGS, prune_doc},
   {"_tune_malloc", (PyCFunction) pymizu_tune_malloc, METH_NOARGS,
@@ -11784,6 +11888,7 @@ static int add_constants(PyObject *m) {
   PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_LABELED);
   PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_ORDERED);
   PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_LABELED_STR);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_LABELED_FACTOR);
   PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_NONE);
   PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_BYTES);
   PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_R);

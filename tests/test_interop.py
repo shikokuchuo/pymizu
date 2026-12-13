@@ -806,7 +806,7 @@ def test_polars_series_and_categorical():
     h.send(pl.Series(["x", "yy", None]))
     assert p.recv(5) == ["x", "yy", None]
     h.send(pl.Series("c", ["u", "v", "u"], dtype=pl.Categorical))
-    assert p.recv(5) == ["u", "v", "u"]
+    assert list(p.recv(5)) == ["u", "v", "u"]
     with pytest.raises(
         pymizu.DeclinedError, match="ordered factor capability"
     ):
@@ -1435,7 +1435,7 @@ def test_factor_standalone_forms():
         return bytes(s)
 
     got = _read(factor([1, -(2**31), 2], ["a", "b"]))
-    assert got == ["a", None, "b"]
+    assert got == pymizu.Factor(["a", None, "b"])
     # the scalar-code form (the 0x02 scalar, 1-based)
     s = bytearray(b"I\x01\x0f") + _ix_int(2)
     s += b"\x0d" + (2).to_bytes(8, "little")
@@ -1443,7 +1443,7 @@ def test_factor_standalone_forms():
     s += (
         b"\x0b" + (2).to_bytes(8, "little") + _ix_strelt("a") + _ix_strelt("b")
     )
-    assert _read(bytes(s)) == ["b"]
+    assert _read(bytes(s)) == pymizu.Factor(["b"], levels=["a", "b"])
     with pytest.raises(pymizu.MizuError, match="outside the levels"):
         _read(factor([3], ["a", "b"]))
     with pytest.raises(pymizu.MizuError, match="NA factor level"):

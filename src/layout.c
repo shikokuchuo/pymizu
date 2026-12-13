@@ -282,11 +282,18 @@ typedef struct {
   Py_buffer tbv;
   int tgot;
   const int64_t *counts;
-  uint64_t nat;         /* the write's NaT count (roots' validity stamp) */
+  uint64_t nat;         /* the write's NA count (roots' validity stamp) */
+  /* factor: the held parts, type the INT of its codes */
+  int factor;
+  mizu_py_factor_parts fp;
+  size_t factor_blob_size;
 } pymizu_leaf;
 
 static void leaf_release(pymizu_leaf *lf) {
-  if (lf->temporal) {
+  if (lf->factor) {
+    mizu_py_factor_parts_clear(&lf->fp);
+    lf->factor = 0;
+  } else if (lf->temporal) {
     if (lf->tgot) PyBuffer_Release(&lf->tbv);
     Py_XDECREF(lf->tview);
   } else if (lf->type != 0) {
@@ -317,6 +324,21 @@ static int temporal_counts(PyObject *obj, pymizu_leaf *lf) {
    0 not layout material (no error). */
 static int leaf_classify(PyObject *obj, pymizu_leaf *lf) {
   memset(lf, 0, sizeof *lf);
+  if (mizu_py_factor_check(obj)) {
+    if (mizu_py_factor_parts_get(obj, &lf->fp) < 0) {
+      PyErr_Clear();
+      return 0;
+    }
+    if (!mizu_py_factor_codes_ok(&lf->fp)) {
+      mizu_py_factor_parts_clear(&lf->fp);
+      return 0;
+    }
+    lf->factor = 1;
+    lf->type = MIZU_TYPE_INT;
+    lf->nd = 1;
+    lf->total = (uint64_t) lf->fp.n;
+    return 1;
+  }
   mizu_py_tunit unit = TU_NONE;
   lf->temporal = mizu_py_np_temporal_unit(obj, &unit);
   if (lf->temporal) {
@@ -571,7 +593,39 @@ static void blob_temporal(layout_blob *w, const pymizu_leaf *lf) {
 /* The leaf sizes: body the MIZH element bytes, blob the attrs stream
    (0 when none — a 1-D identity leaf). */
 static uint64_t mizh_leaf_body_size(const pymizu_leaf *lf) {
-  return (uint64_t) (lf->temporal ? lf->tbv.len : lf->v.len);
+  return (uint64_t) (lf->factor ? lf->fp.buf.len :
+                     lf->temporal ? lf->tbv.len : lf->v.len);
+}
+
+/* The capability bits a leaf's blob asks of the peer. */
+static uint32_t mizh_leaf_caps(const pymizu_leaf *lf, uint64_t blob) {
+  if (lf->factor) return mizu_py_factor_caps(&lf->fp);
+  return (blob != 0 ? MIZU_CAP_ATTRS : 0u) |
+    (lf->labeled ? MIZU_CAP_LABELED : 0u);
+}
+
+static void blob_factor(layout_blob *w, pymizu_leaf *lf) {
+  if (w->failed) return;
+  size_t n = lf->factor_blob_size;
+  if (n == 0) {
+    n = mizu_py_ix_factor_blob(NULL, 0, &lf->fp);
+    if (n == 0) {
+      w->failed = 1;
+      return;
+    }
+    lf->factor_blob_size = n;
+  }
+  if (w->dst == NULL) {
+    blob_advance(w, n);
+    return;
+  }
+  if (!layout_span(w->cap, w->used, n)) {
+    w->failed = 1;
+    return;
+  }
+  const size_t wrote = mizu_py_ix_factor_blob(w->dst + w->used, n, &lf->fp);
+  if (wrote != n) w->failed = 1;
+  else blob_advance(w, n);
 }
 
 /* The labeled blob (MIZU_CAP_LABELED): {names} for a 1-D array, or
@@ -614,7 +668,8 @@ static void blob_labeled(layout_blob *w, pymizu_leaf *lf) {
 }
 
 static void mizh_leaf_blob_march(layout_blob *w, pymizu_leaf *lf) {
-  if (lf->temporal) blob_temporal(w, lf);
+  if (lf->factor) blob_factor(w, lf);
+  else if (lf->temporal) blob_temporal(w, lf);
   else if (lf->labeled) blob_labeled(w, lf);
   else if (lf->nd >= 2) blob_dim(w, lf->dims, lf->nd);
 }
@@ -631,10 +686,15 @@ static int mizh_leaf_blob_size(pymizu_leaf *lf, uint64_t *size) {
    when the verdict holds, the shared gather otherwise) or the temporal
    counts scaled to double seconds/days — value-identical to the 'I'
    writer's vector body for the same value. NaT (INT64_MIN) becomes the
-   NA payload, counted for the root's validity stamp. */
+   NA payload, counted for the root's validity stamp, as a factor's NA
+   codes are. */
 static int mizh_leaf_body_write(uint8_t *dst, size_t cap, pymizu_leaf *lf) {
   const size_t body = (size_t) mizh_leaf_body_size(lf);
   if (!layout_span(cap, 0, body)) return layout_fail();
+  if (lf->factor) {
+    lf->nat = mizu_py_factor_body(dst, &lf->fp);
+    return 0;
+  }
   if (lf->temporal) {
     double scale;
     if (lf->temporal == NP_TEMPORAL_TIMEDELTA)
@@ -723,9 +783,10 @@ static mizu_py_stage_rc mizh_root(pymizu_leaf *lf, uint64_t body,
   }
   /* the validity stamp (roots only): an identity buffer carries no NAs
      (stage_raw's stamp, mizu's type != RAWSXP exclusion); a temporal
-     array claims known-NA-free only when the scaling loop saw no NaT —
-     otherwise the pair stays absent and R reads the in-band NA payload */
-  if (lf->temporal ? lf->nat == 0 : type != MIZU_TYPE_RAW)
+     array or a factor claims known-NA-free only when its body write saw
+     no NA — otherwise the pair stays absent and R reads the in-band NA
+     payload */
+  if (lf->temporal || lf->factor ? lf->nat == 0 : type != MIZU_TYPE_RAW)
     mizu_mizh_validity_set(base, 0, -1);
   const int64_t asz = (int64_t) blob;
   if (!layout_memcpy(base, (size_t) total, MIZU_MIZH_ATTRS_OFF, &asz, 8)) {
@@ -923,8 +984,7 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
     const int ok = mizh_leaf_blob_size(&lf, &blob) &&
       layout_add(mizh_leaf_body_size(&lf), blob, size);
     if (!ok) PyErr_Clear();
-    if (blob != 0) *caps |= MIZU_CAP_ATTRS;
-    if (lf.labeled) *caps |= MIZU_CAP_LABELED;
+    *caps |= mizh_leaf_caps(&lf, blob);
     leaf_release(&lf);
     return ok;
   }
@@ -1388,21 +1448,26 @@ mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
   }
   if (PyTuple_CheckExact(obj) || PyDict_CheckExact(obj))
     return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
-  if (!PyObject_CheckBuffer(obj) && mizu_py_np_kind(obj) == NP_NONE)
+  if (!PyObject_CheckBuffer(obj) && mizu_py_np_kind(obj) == NP_NONE &&
+      !mizu_py_factor_check(obj))
     return PY_STAGE_DECLINE;
   pymizu_leaf lf;
   if (!leaf_classify(obj, &lf)) return PY_STAGE_DECLINE;
   mizu_py_stage_rc rc = PY_STAGE_DECLINE;
   /* the root shapes (a 1-D contiguous identity buffer is stage_raw's);
-     a labeled array rides the tier at any contiguity — the peer's mask
-     carrying the bit, else the 'I' writer's gate names the remedy */
-  if (lf.temporal || lf.nd >= 2 || !lf.f_contig || lf.labeled) {
+     a labeled array or a factor rides the tier at any contiguity — the
+     peer's mask carrying its bits, else the 'I' writer's gate names the
+     remedy */
+  if (lf.factor || lf.temporal || lf.nd >= 2 || !lf.f_contig || lf.labeled) {
     const uint64_t body = mizh_leaf_body_size(&lf);
     uint64_t blob = 0;
-    if (!mizh_leaf_blob_size(&lf, &blob)) PyErr_Clear();
-    else if (!lf.labeled || (peer_caps & MIZU_CAP_LABELED) != 0)
-      if (blob == 0 || (peer_caps & MIZU_CAP_ATTRS) != 0)
+    if (!mizh_leaf_blob_size(&lf, &blob)) {
+      PyErr_Clear();
+    } else {
+      const uint32_t need = mizh_leaf_caps(&lf, blob);
+      if ((peer_caps & need) == need)
         rc = mizh_root(&lf, body, blob, hdr, payload, inline_max, h);
+    }
   }
   leaf_release(&lf);
   return rc;
@@ -1414,7 +1479,8 @@ PyDoc_STRVAR(layout_leaf_doc,
 "_layout_leaf(obj) -> (bytes, bytes) | None\n\n\
 Test-only: the leaf emitters' (body, blob) bytes for a value — an\n\
 MIZS block and optional labeled blob for a list[str | None] or StringVector,\n\
-an MIZH body plus attrs blob for a buffer or temporal array — None on a decline.");
+an MIZH body plus attrs blob for a buffer, temporal array or Factor — None on\n\
+a decline.");
 
 static int layout_canary_failed(void) {
   PyErr_SetString(MizuErr, "pymizu: layout capacity canary failed");

@@ -75,7 +75,7 @@ A polars or pyarrow object that wraps a received frame keeps the frame's region 
 
 [^byvalue]: Below the floor, a value crosses as one quick copy.
     At any size, these types cross: Python scalars (`bool`, `int`, `float`, `complex`, `str`, `None`), lists, dicts with `str` keys (a tuple arrives as a `list` in R), `bytes` (an R raw vector), and `datetime.date` / `datetime.datetime` scalars (length-1 dates and times in R).
-    A few round trips change the container but not the values: a standalone R factor comes back as strings, a length-1 `NA` arrives as `None` and sent back is R's `NULL`, and a standalone `POSIXct` normalizes to UTC (the instant is exact).
+    A few round trips change the container but not the values: a length-1 `NA` arrives as `None` and sent back is R's `NULL`, and a standalone `POSIXct` normalizes to UTC (the instant is exact).
 
 ## What crosses
 
@@ -118,7 +118,9 @@ An Arrow array arrives as an R vector, with Arrow nulls as R missing values: `ch
 An ordered categorical — an R ordered factor, a polars `Enum`, an ordered pyarrow dictionary — crosses with its ordering intact.
 Labels cross with the values they name: a named R vector arrives as a [`DimArray`](`pymizu.DimArray`) carrying its names, and labels you attach in Python cross to R as `names` or `dimnames`.
 Named character vectors and character matrices use the numpy-free [`StringVector`](`pymizu.StringVector`) list type instead.
-It carries `names`, `dim`, `dimnames`, and `axis_names`; a matrix or n-D array stays a flat list in column-major order.
+A standalone R factor arrives as a [`Factor`](`pymizu.Factor`): a read-only sequence of labels that keeps the levels, their order, an ordered factor's ordering, and element names.
+Sent back unchanged, it is `identical()` in R, and a `Factor` you build in Python arrives in R as a factor.
+A [`StringVector`](`pymizu.StringVector`) carries `names`, `dim`, `dimnames`, and `axis_names`; a matrix or n-D array stays a flat list in column-major order.
 For example:
 
 ```python
@@ -155,7 +157,7 @@ From Python, also declined: Arrow nested, `time`, and `interval` columns.
 An Arrow `uint8` column *with nulls* is a `TypeError`: an R raw vector has no `NA`.
 
 From R: a `POSIXlt` time and S4 objects stay on R's side.
-So does a named classed vector (a named factor, `Date`, or `POSIXct`), since names travel only on plain atomic vectors and character vectors.
+So does a named `Date` or `POSIXct`, since names travel only on plain atomic vectors, character vectors, and factors.
 Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.
 
 Live objects are deliberately outside the transport: callables, generators, modules, object proxies, and attribute access would require an RPC dispatcher with liveness and reentrancy rules.
@@ -261,6 +263,7 @@ The exact-match rows (float64, int32, int64, complex128, uint8) are a plain memo
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
+| `Factor` | factor | levels, ordering, and names preserved |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | — | `DeclinedError` |
 

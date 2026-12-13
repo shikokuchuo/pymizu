@@ -19,6 +19,7 @@ from tests.helpers import (
     RawArrowStream,
     _ArrowArrayStream,
     _ArrowSchema,
+    foreign_pair,
     kill_and_reap,
 )
 
@@ -956,15 +957,47 @@ def test_from_arrow_declines_unsupported_types():
     for name, col in cases.items():
         with pytest.raises(pymizu.MizuError, match=f"column '{name}'"):
             pymizu.Frame.from_arrow(pa.table({name: col}))
-    # an ordered dictionary has no portable home
-    od = pa.DictionaryArray.from_arrays(
-        pa.array([0, 1], type=pa.int32()), pa.array(["a", "b"])
+
+
+def test_from_arrow_ordered_dictionary():
+    want = ["hi", None, "lo"]
+    for it, adopts in [(pa.int32(), True), (pa.int8(), False)]:
+        for ordered in (True, False):
+            arr = pa.DictionaryArray.from_arrays(
+                pa.array([1, None, 0], type=it),
+                pa.array(["lo", "hi"]),
+                ordered=ordered,
+            )
+            f = pymizu.Frame.from_arrow(pa.table({"o": arr}))
+            assert _pymizu._frame_debug(f)["adopted"] == (adopts,)
+            assert f.to_dict()["o"] == want
+            for g in (
+                f,
+                pickle.loads(pickle.dumps(f)),
+                _pymizu._read_stream(_pymizu._write_stream(f)),
+            ):
+                col = pa.table(g).column("o")
+                assert col.type.ordered is ordered
+                assert col.to_pylist() == want
+
+
+def test_from_arrow_ordered_dictionary_send_gate():
+    arr = pa.DictionaryArray.from_arrays(
+        pa.array([1, 0], type=pa.int32()), pa.array(["lo", "hi"]), ordered=True
     )
-    t = pa.table(
-        {"ord": od.cast(pa.dictionary(pa.int32(), pa.utf8(), ordered=True))}
-    )
-    with pytest.raises(pymizu.MizuError, match="column 'ord'"):
-        pymizu.Frame.from_arrow(t)
+    f = pymizu.Frame.from_arrow(pa.table({"o": arr}))
+    h, p = foreign_pair(CAPS_R)
+    with pytest.raises(
+        pymizu.DeclinedError, match="ordered factor capability"
+    ):
+        h.send(f)
+    p.destroy()
+    h.destroy()
+    h, p = foreign_pair(CAPS_R | _pymizu.MIZU_CAP_ORDERED)
+    h.send(f)
+    assert pa.table(p.recv(5)).column("o").type.ordered
+    p.destroy()
+    h.destroy()
 
 
 def test_from_arrow_malformed_offsets_declined():

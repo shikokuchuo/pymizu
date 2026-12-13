@@ -74,6 +74,7 @@ def test_public_api():
         "Frame",
         "DimArray",
         "StringVector",
+        "Factor",
         # outcomes and errors
         "CLOSED",
         "FULL",

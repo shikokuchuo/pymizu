@@ -1618,13 +1618,18 @@ static int tscale_ns(const attr_ent *e) {
    attr dispatcher, the frame column fills, the atomic home): these
    define the wire shapes the R package mirrors, so a second copy is a
    conformance bug waiting. type is the value's wire type. */
-static int shape_factor(const attr_ent *cls, const attr_ent *lv, int nent,
-                        int type) {
-  return cls != NULL && lv != NULL && nent == 2 &&
+static int shape_factor_at(const attr_ent *cls, const attr_ent *lv,
+                           int type) {
+  return cls != NULL && lv != NULL &&
     (class_is(cls, MIZU_IX_CLASS_FACTOR, NULL) ||
      class_is(cls, MIZU_IX_CLASS_ORDERED, MIZU_IX_CLASS_FACTOR)) &&
     type == MIZU_TYPE_INT &&
     (lv->kind == AV_STR || lv->kind == AV_STRLIST);
+}
+
+static int shape_factor(const attr_ent *cls, const attr_ent *lv, int nent,
+                        int type) {
+  return nent == 2 && shape_factor_at(cls, lv, type);
 }
 
 static int shape_date(const attr_ent *cls, int nent, int type) {
@@ -1826,6 +1831,459 @@ static PyObject *str_tuple_of(const attr_ent *e) {
     return t;
   }
   return PyList_AsTuple(e->val.obj);
+}
+
+/* Registered by pymizu._factor at import: the staging check on every send
+   stays one pointer compare. */
+static PyTypeObject *factor_type_ref;
+
+int mizu_py_factor_register(PyObject *type) {
+  if (!PyType_Check(type)) {
+    PyErr_SetString(PyExc_TypeError, "expected the Factor class");
+    return -1;
+  }
+  Py_XSETREF(factor_type_ref, (PyTypeObject *) Py_NewRef(type));
+  return 0;
+}
+
+int mizu_py_factor_check(PyObject *obj) {
+  return factor_type_ref != NULL && Py_TYPE(obj) == factor_type_ref;
+}
+
+/* Borrowed. */
+static PyTypeObject *factor_type(void) {
+  if (factor_type_ref == NULL) {
+    PyObject *mod = PyImport_ImportModule("pymizu._factor");
+    if (mod == NULL) return NULL;
+    Py_DECREF(mod);
+    if (factor_type_ref == NULL)
+      PyErr_SetString(MizuError, "pymizu: invalid Factor type");
+  }
+  return factor_type_ref;
+}
+
+/* The standalone factor shape: the frame column's, or that plus names
+   (MIZU_CAP_LABELED_FACTOR). A frame column never admits names. */
+static int shape_factor_alone(const attr_ent *ents, int nent,
+                              const attr_ent *cls, const attr_ent *lv,
+                              int type, const attr_ent **nm) {
+  *nm = NULL;
+  if (!shape_factor_at(cls, lv, type)) return 0;
+  if (nent == 2) return 1;
+  *nm = attr_find(ents, nent, MIZU_IX_ATTR_NAMES);
+  return nent == 3 && *nm != NULL;
+}
+
+static PyObject *factor_levels(const attr_ent *lv) {
+  PyObject *t = str_tuple_of(lv);
+  if (t == NULL) return NULL;
+  const Py_ssize_t n = PyTuple_GET_SIZE(t);
+  for (Py_ssize_t i = 0; i < n; i++)
+    if (!PyUnicode_Check(PyTuple_GET_ITEM(t, i))) {
+      PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                      "an NA factor level");
+      Py_DECREF(t);
+      return NULL;
+    }
+  PyObject *set = PySet_New(t);
+  if (set == NULL) {
+    Py_DECREF(t);
+    return NULL;
+  }
+  const int unique = PySet_GET_SIZE(set) == n;
+  Py_DECREF(set);
+  if (!unique) {
+    PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                    "duplicate factor levels");
+    Py_DECREF(t);
+    return NULL;
+  }
+  return t;
+}
+
+static PyObject *factor_names(const attr_ent *nm, uint64_t n) {
+  if (nm == NULL) Py_RETURN_NONE;
+  if (nm->kind != AV_STR && nm->kind != AV_STRLIST) {
+    PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                    "factor names of an unexpected form");
+    return NULL;
+  }
+  PyObject *t = str_tuple_of(nm);
+  if (t != NULL && (uint64_t) PyTuple_GET_SIZE(t) != n) {
+    PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                    "the factor names are not the element count");
+    Py_CLEAR(t);
+  }
+  return t;
+}
+
+static int factor_code_bad(void) {
+  PyErr_SetString(MizuError, "pymizu: malformed interop stream: "
+                  "a factor code outside the levels");
+  return -1;
+}
+
+static PyObject *factor_make(PyObject *codes, PyObject *view,
+                             PyObject *levels, const attr_ent *cls,
+                             const attr_ent *nm, uint64_t n) {
+  PyObject *names = factor_names(nm, n);
+  if (names == NULL) return NULL;
+  PyTypeObject *t = factor_type();
+  if (t == NULL) {
+    Py_DECREF(names);
+    return NULL;
+  }
+  PyObject *out = PyObject_CallMethod(
+    (PyObject *) t, "_from_wire", "OOOOO", codes, view, levels,
+    class_is(cls, MIZU_IX_CLASS_ORDERED, MIZU_IX_CLASS_FACTOR) ?
+      Py_True : Py_False,
+    names);
+  Py_DECREF(names);
+  return out;
+}
+
+static PyObject *factor_inline(const uint8_t *src, uint64_t n,
+                               const attr_ent *cls, const attr_ent *lv,
+                               const attr_ent *nm) {
+  if (n > (uint64_t) PY_SSIZE_T_MAX / 4) return PyErr_NoMemory();
+  PyObject *levels = factor_levels(lv);
+  if (levels == NULL) return NULL;
+  const int64_t nlev = (int64_t) PyTuple_GET_SIZE(levels);
+  PyObject *out = NULL;
+  PyObject *codes = PyBytes_FromStringAndSize(NULL, (Py_ssize_t) n * 4);
+  if (codes == NULL) goto done;
+  char *dst = PyBytes_AS_STRING(codes);
+  for (uint64_t i = 0; i < n; i++) {
+    int32_t v = mizu_py_i32_at(src, i);
+    if (v == MIZU_NA_INT32) {
+      v = -1;
+    } else if (v < 1 || (int64_t) v > nlev) {
+      factor_code_bad();
+      goto done;
+    } else {
+      v -= 1;
+    }
+    memcpy(dst + 4 * i, &v, 4);
+  }
+  out = factor_make(codes, Py_None, levels, cls, nm, n);
+done:
+  Py_XDECREF(codes);
+  Py_DECREF(levels);
+  return out;
+}
+
+static PyObject *factor_region(PyObject *owner, PyObject *loan,
+                               uint8_t *data, int64_t n,
+                               mizu_py_validity validity,
+                               const attr_ent *cls, const attr_ent *lv,
+                               const attr_ent *nm) {
+  PyObject *levels = factor_levels(lv);
+  if (levels == NULL) return NULL;
+  const int64_t nlev = (int64_t) PyTuple_GET_SIZE(levels);
+  PyObject *out = NULL;
+  for (int64_t i = 0; i < n; i++) {
+    const int32_t v = mizu_py_i32_at(data, (uint64_t) i);
+    if (v != MIZU_NA_INT32 && (v < 1 || (int64_t) v > nlev)) {
+      factor_code_bad();
+      goto done;
+    }
+  }
+  PyObject *view = mizu_py_view_borrow_raw(
+    owner, loan, data, (Py_ssize_t) n * 4, MIZU_TYPE_INT, validity);
+  if (view == NULL) goto done;
+  out = factor_make(Py_None, view, levels, cls, nm, (uint64_t) n);
+  Py_DECREF(view);
+done:
+  Py_DECREF(levels);
+  return out;
+}
+
+void mizu_py_factor_parts_clear(mizu_py_factor_parts *fp) {
+  if (fp->buf.obj != NULL) PyBuffer_Release(&fp->buf);
+  Py_CLEAR(fp->levels);
+  Py_CLEAR(fp->names);
+  Py_CLEAR(fp->view);
+}
+
+int mizu_py_factor_parts_get(PyObject *obj, mizu_py_factor_parts *fp) {
+  memset(fp, 0, sizeof(*fp));
+  PyObject *codes = PyObject_GetAttrString(obj, "_codes");
+  PyObject *ordered = PyObject_GetAttrString(obj, "_ordered");
+  fp->view = PyObject_GetAttrString(obj, "_view");
+  fp->levels = PyObject_GetAttrString(obj, "_levels");
+  fp->names = PyObject_GetAttrString(obj, "_names");
+  int ok = codes != NULL && ordered != NULL && fp->view != NULL &&
+    fp->levels != NULL && fp->names != NULL &&
+    PyTuple_CheckExact(fp->levels) &&
+    (fp->names == Py_None || PyTuple_CheckExact(fp->names)) &&
+    (codes != Py_None ? PyBytes_CheckExact(codes) : fp->view != Py_None);
+  if (ok) {
+    fp->one_based = fp->view != Py_None;
+    fp->ordered = ordered == Py_True;
+    ok = PyObject_GetBuffer(fp->one_based ? fp->view : codes, &fp->buf,
+                            PyBUF_SIMPLE) == 0;
+  }
+  Py_XDECREF(codes);
+  Py_XDECREF(ordered);
+  if (ok) {
+    fp->n = fp->buf.len / 4;
+    fp->nlev = PyTuple_GET_SIZE(fp->levels);
+    ok = fp->buf.len % 4 == 0 &&
+      (fp->names == Py_None || PyTuple_GET_SIZE(fp->names) == fp->n);
+    for (Py_ssize_t i = 0; ok && i < fp->nlev; i++)
+      ok = PyUnicode_Check(PyTuple_GET_ITEM(fp->levels, i));
+  }
+  if (ok) return 0;
+  if (!PyErr_Occurred())
+    PyErr_SetString(MizuError, "pymizu: an invalid Factor");
+  mizu_py_factor_parts_clear(fp);
+  return -1;
+}
+
+int mizu_py_factor_codes_ok(const mizu_py_factor_parts *fp) {
+  const uint8_t *src = (const uint8_t *) fp->buf.buf;
+  const int32_t lo = fp->one_based ? 1 : 0;
+  const int32_t na = fp->one_based ? MIZU_NA_INT32 : -1;
+  for (Py_ssize_t i = 0; i < fp->n; i++) {
+    const int32_t v = mizu_py_i32_at(src, (uint64_t) i);
+    if (v != na && (v < lo || (int64_t) v - lo >= (int64_t) fp->nlev))
+      return 0;
+  }
+  return 1;
+}
+
+uint32_t mizu_py_factor_caps(const mizu_py_factor_parts *fp) {
+  return MIZU_CAP_ATTRS | (fp->ordered ? MIZU_CAP_ORDERED : 0u) |
+    (fp->names != Py_None ? MIZU_CAP_LABELED_FACTOR : 0u);
+}
+
+uint64_t mizu_py_factor_body(uint8_t *dst, const mizu_py_factor_parts *fp) {
+  const uint8_t *src = (const uint8_t *) fp->buf.buf;
+  uint64_t na = 0;
+  for (Py_ssize_t i = 0; i < fp->n; i++) {
+    int32_t v = mizu_py_i32_at(src, (uint64_t) i);
+    if (!fp->one_based) v = v < 0 ? MIZU_NA_INT32 : v + 1;
+    na += v == MIZU_NA_INT32;
+    memcpy(dst + 4 * i, &v, 4);
+  }
+  return na;
+}
+
+int mizu_py_factor_region(PyObject *obj, PyObject **view_out,
+                          uint32_t *caps_out) {
+  PyObject *view = PyObject_GetAttrString(obj, "_view");
+  if (view == NULL) return -1;
+  if (view == Py_None) {
+    Py_DECREF(view);
+    return 0;
+  }
+  mizu_py_factor_parts fp;
+  if (mizu_py_factor_parts_get(obj, &fp) < 0) {
+    Py_DECREF(view);
+    return -1;
+  }
+  *view_out = view;
+  *caps_out = mizu_py_factor_caps(&fp);
+  mizu_py_factor_parts_clear(&fp);
+  return 1;
+}
+
+PyObject *mizu_py_factor_codes(PyObject *src, Py_ssize_t nlev, int base) {
+  Py_buffer buf;
+  if (PyObject_GetBuffer(src, &buf, PyBUF_SIMPLE) < 0) return NULL;
+  PyObject *out = NULL;
+  if (buf.len % 4 != 0) {
+    PyErr_SetString(PyExc_ValueError, "codes must be an int32 buffer");
+    goto done;
+  }
+  const Py_ssize_t n = buf.len / 4;
+  const int32_t na = base ? MIZU_NA_INT32 : -1;
+  out = PyBytes_FromStringAndSize(NULL, buf.len);
+  if (out == NULL) goto done;
+  char *dst = PyBytes_AS_STRING(out);
+  for (Py_ssize_t i = 0; i < n; i++) {
+    int32_t v = mizu_py_i32_at((const uint8_t *) buf.buf, (uint64_t) i);
+    if (v == na) {
+      v = -1;
+    } else if (v < base || (int64_t) v - base >= (int64_t) nlev) {
+      PyErr_SetString(PyExc_ValueError, "a code is outside the levels");
+      Py_CLEAR(out);
+      goto done;
+    } else {
+      v -= base;
+    }
+    memcpy(dst + 4 * i, &v, 4);
+  }
+done:
+  PyBuffer_Release(&buf);
+  return out;
+}
+
+/* The root array and its dictionary each hold a count on the block, so a
+   consumer may move either and release them in any order, from any thread. */
+typedef struct {
+  _Atomic size_t refs;
+  ArrowArray dict;
+  const void *bufs[2];
+  const void *dict_bufs[3];
+} factor_export;
+
+static void factor_export_unref(factor_export *fx) {
+  if (atomic_fetch_sub_explicit(&fx->refs, 1, memory_order_acq_rel) == 1)
+    free(fx);
+}
+
+static void factor_dict_release(ArrowArray *a) {
+  factor_export *fx = (factor_export *) a->private_data;
+  a->release = NULL;
+  a->private_data = NULL;
+  factor_export_unref(fx);
+}
+
+static void factor_array_release(ArrowArray *a) {
+  factor_export *fx = (factor_export *) a->private_data;
+  a->release = NULL;
+  a->private_data = NULL;
+  if (fx->dict.release != NULL) fx->dict.release(&fx->dict);
+  factor_export_unref(fx);
+}
+
+static void factor_schema_release(ArrowSchema *s) {
+  ArrowSchema *dict = (ArrowSchema *) s->private_data;
+  s->release = NULL;
+  s->private_data = NULL;
+  if (dict == NULL) return;
+  if (dict->release != NULL) dict->release(dict);
+  free(dict);
+}
+
+PyObject *mizu_py_factor_arrow(PyObject *codes, PyObject *levels,
+                               int ordered) {
+  if (!PyBytes_CheckExact(codes) || !PyTuple_CheckExact(levels) ||
+      PyBytes_GET_SIZE(codes) % 4 != 0) {
+    PyErr_SetString(PyExc_TypeError, "expected code bytes and a level tuple");
+    return NULL;
+  }
+  const Py_ssize_t n = PyBytes_GET_SIZE(codes) / 4;
+  const Py_ssize_t nlev = PyTuple_GET_SIZE(levels);
+  const uint8_t *src = (const uint8_t *) PyBytes_AS_STRING(codes);
+  size_t lev_bytes = 0;
+  for (Py_ssize_t i = 0; i < nlev; i++) {
+    Py_ssize_t len;
+    if (!PyUnicode_Check(PyTuple_GET_ITEM(levels, i)) ||
+        PyUnicode_AsUTF8AndSize(PyTuple_GET_ITEM(levels, i), &len) == NULL) {
+      if (!PyErr_Occurred())
+        PyErr_SetString(PyExc_TypeError, "every level must be a str");
+      return NULL;
+    }
+    lev_bytes += (size_t) len;
+    if (lev_bytes > INT32_MAX) {
+      PyErr_SetString(PyExc_OverflowError, "pymizu: factor levels past the "
+                      "int32 offset range have no Arrow export");
+      return NULL;
+    }
+  }
+  const size_t idx_bytes = (size_t) n * 4;
+  const size_t off_bytes = ((size_t) nlev + 1) * 4;
+  const size_t valid_bytes = ((size_t) n + 7) / 8;
+  ArrowSchema *schema = calloc(1, sizeof(ArrowSchema));
+  ArrowSchema *dict_s = calloc(1, sizeof(ArrowSchema));
+  ArrowArray *array = calloc(1, sizeof(ArrowArray));
+  factor_export *fx = calloc(1, sizeof(factor_export) + idx_bytes +
+                             off_bytes + valid_bytes + lev_bytes + 1);
+  if (schema == NULL || dict_s == NULL || array == NULL || fx == NULL) {
+    free(schema);
+    free(dict_s);
+    free(array);
+    free(fx);
+    return PyErr_NoMemory();
+  }
+  int32_t *idx = (int32_t *) (fx + 1);
+  int32_t *offs = idx + n;
+  uint8_t *valid = (uint8_t *) (offs + nlev + 1);
+  uint8_t *bytes = valid + valid_bytes;
+  int64_t nulls = 0;
+  int bad = 0;
+  memset(valid, 0xff, valid_bytes);
+  for (Py_ssize_t i = 0; i < n; i++) {
+    const int32_t v = mizu_py_i32_at(src, (uint64_t) i);
+    if (v == -1) {
+      valid[i / 8] &= (uint8_t) ~(1u << (i % 8));
+      nulls++;
+    } else if (v < 0 || (Py_ssize_t) v >= nlev) {
+      bad = 1;
+      break;
+    } else {
+      idx[i] = v;
+    }
+  }
+  if (n % 8 != 0 && valid_bytes != 0)
+    valid[valid_bytes - 1] &= (uint8_t) ((1u << (n % 8)) - 1);
+  if (bad) {
+    free(schema);
+    free(dict_s);
+    free(array);
+    free(fx);
+    PyErr_SetString(PyExc_ValueError, "a code is outside the levels");
+    return NULL;
+  }
+  offs[0] = 0;
+  for (Py_ssize_t i = 0; i < nlev; i++) {
+    Py_ssize_t len;
+    const char *lv = PyUnicode_AsUTF8AndSize(PyTuple_GET_ITEM(levels, i),
+                                             &len);
+    memcpy(bytes + offs[i], lv, (size_t) len);
+    offs[i + 1] = offs[i] + (int32_t) len;
+  }
+  dict_s->format = "u";
+  dict_s->name = "";
+  dict_s->release = mizu_py_arrow_schema_release;
+  schema->format = "i";
+  schema->name = "";
+  schema->flags = MIZU_ARROW_FLAG_NULLABLE |
+    (ordered ? MIZU_ARROW_FLAG_DICTIONARY_ORDERED : 0);
+  schema->dictionary = dict_s;
+  schema->private_data = dict_s;
+  schema->release = factor_schema_release;
+  fx->dict_bufs[0] = NULL;
+  fx->dict_bufs[1] = offs;
+  fx->dict_bufs[2] = bytes;
+  atomic_init(&fx->refs, 2);
+  fx->dict.length = nlev;
+  fx->dict.n_buffers = 3;
+  fx->dict.buffers = fx->dict_bufs;
+  fx->dict.private_data = fx;
+  fx->dict.release = factor_dict_release;
+  fx->bufs[0] = nulls != 0 ? valid : NULL;
+  fx->bufs[1] = idx;
+  array->length = n;
+  array->null_count = nulls;
+  array->n_buffers = 2;
+  array->buffers = fx->bufs;
+  array->dictionary = &fx->dict;
+  array->private_data = fx;
+  array->release = factor_array_release;
+  PyObject *scap = PyCapsule_New(schema, "arrow_schema",
+                                 mizu_py_arrow_schema_cap_free);
+  if (scap == NULL) {
+    factor_schema_release(schema);
+    free(schema);
+    factor_array_release(array);
+    free(array);
+    return NULL;
+  }
+  PyObject *acap = PyCapsule_New(array, "arrow_array",
+                                 mizu_py_arrow_array_cap_free);
+  if (acap == NULL) {
+    Py_DECREF(scap);
+    factor_array_release(array);
+    free(array);
+    return NULL;
+  }
+  PyObject *out = PyTuple_Pack(2, scap, acap);
+  Py_DECREF(scap);
+  Py_DECREF(acap);
+  return out;
 }
 
 /* The dimnames value as (entries, axis_names-or-NULL): the AV_OBJ list
@@ -2387,30 +2845,6 @@ static int codes_read(const uint8_t *src, uint64_t n, int64_t nlev,
   }
   *out = codes;
   return 0;
-}
-
-static PyObject *factor_to_list(const int32_t *codes, uint64_t n,
-                                const int32_t *lev_off,
-                                const uint8_t *lev_bytes) {
-  PyObject *out = PyList_New((Py_ssize_t) n);
-  if (out == NULL) return NULL;
-  for (uint64_t i = 0; i < n; i++) {
-    PyObject *s;
-    if (codes[i] == MIZU_NA_INT32) {
-      Py_INCREF(Py_None);
-      s = Py_None;
-    } else {
-      s = PyUnicode_DecodeUTF8(
-        (const char *) lev_bytes + lev_off[codes[i]],
-        (Py_ssize_t) (lev_off[codes[i] + 1] - lev_off[codes[i]]), NULL);
-      if (s == NULL) {
-        Py_DECREF(out);
-        return NULL;
-      }
-    }
-    PyList_SET_ITEM(out, (Py_ssize_t) i, s);
-  }
-  return out;
 }
 
 static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode);
@@ -3041,22 +3475,13 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
   const attr_ent *lv = attr_find(ents, nent, MIZU_IX_ATTR_LEVELS);
   const attr_ent *dm = attr_find(ents, nent, MIZU_IX_ATTR_DIM);
   const attr_ent *tz = attr_find(ents, nent, MIZU_IX_ATTR_TZONE);
-  const attr_ent *dnm = NULL, *dn = NULL;
-  if (shape_factor(cls, lv, nent, vtype)) {
-    /* a standalone ordered factor surfaces like a plain one */
+  const attr_ent *dnm = NULL, *dn = NULL, *fnm = NULL;
+  if (shape_factor_alone(ents, nent, cls, lv, vtype, &fnm)) {
     int32_t one32 = one_i == INT64_MIN ? MIZU_NA_INT32 :
       (one_i > -2147483648LL && one_i <= 2147483647LL ? (int32_t) one_i : 0);
     const uint8_t *src = vit.kind == MIZU_IX_INT ?
       (const uint8_t *) &one32 : vptr;
-    int32_t *lev_off = NULL, *codes = NULL;
-    uint8_t *lev_bytes = NULL;
-    int64_t nlev = 0, blen = 0;
-    if (levels_read(lv, &lev_off, &lev_bytes, &nlev, &blen) == 0 &&
-        codes_read(src, vn, nlev, &codes) == 0)
-      out = factor_to_list(codes, vn, lev_off, lev_bytes);
-    free(lev_off);
-    free(lev_bytes);
-    free(codes);
+    out = factor_inline(src, vn, cls, lv, fnm);
   } else if (dm != NULL && nent == 1 && vit.kind == MIZU_IX_VEC &&
              (dm->kind == AV_INTSPAN || dm->kind == AV_INT)) {
     int32_t one;
@@ -4266,7 +4691,7 @@ static PyObject *tree_dim_view(PyObject *owner, PyObject *loan, int type,
 }
 
 /* An attributed atomic's home (the blob decision shared by an MIZH root
-   and an MIZL leaf): the factor shape a list[str|None], {dim} the
+   and an MIZL leaf): the factor shape a Factor over the codes, {dim} the
    reshaped view (an integer64 class consumed as the wire type), Date /
    POSIXct a datetime64 copy, anything else the no-home error. The loan
    anchor rides any view built here; copies hold no region state. */
@@ -4282,19 +4707,9 @@ PyObject *mizu_py_atomic_home(PyObject *owner, PyObject *loan, int type,
   const attr_ent *lv = attr_find(ents, nent, MIZU_IX_ATTR_LEVELS);
   const attr_ent *dm = attr_find(ents, nent, MIZU_IX_ATTR_DIM);
   const attr_ent *tz = attr_find(ents, nent, MIZU_IX_ATTR_TZONE);
-  const attr_ent *nm2 = NULL, *dn = NULL;
-  if (shape_factor(cls, lv, nent, type)) {
-    /* a standalone ordered factor surfaces like a plain one */
-    int32_t *lev_off = NULL, *codes = NULL;
-    uint8_t *lev_bytes = NULL;
-    int64_t nlev = 0, blen = 0;
-    if (levels_read(lv, &lev_off, &lev_bytes, &nlev, &blen) == 0 &&
-        codes_read(data, (uint64_t) n, nlev,
-                   &codes) == 0)
-      out = factor_to_list(codes, (uint64_t) n, lev_off, lev_bytes);
-    free(lev_off);
-    free(lev_bytes);
-    free(codes);
+  const attr_ent *nm2 = NULL, *dn = NULL, *fnm = NULL;
+  if (shape_factor_alone(ents, nent, cls, lv, type, &fnm)) {
+    out = factor_region(owner, loan, data, n, validity, cls, lv, fnm);
   } else if (dm != NULL &&
              (nent == 1 ||
               (nent == 2 && cls != NULL && type == MIZU_TYPE_REAL &&
@@ -5543,6 +5958,79 @@ static void ixw_string_vector(ixw *w, PyObject *obj) {
   mizu_py_string_labels_clear(&lb);
 }
 
+/* {[names,] levels, class}: the corpus pins the key order, one level as
+   the scalar string form and names always a strv. */
+static void ixe_factor_dict(ixw *w, const mizu_py_factor_parts *fp) {
+  static const char *cls[1] = { MIZU_IX_CLASS_FACTOR };
+  static const char *ocls[2] = { MIZU_IX_CLASS_ORDERED,
+                                 MIZU_IX_CLASS_FACTOR };
+  const int named = fp->names != Py_None;
+  IXW_PUT(w, mizu_ix_put_dict_begin(IXW_DST(w), named ? 3 : 2));
+  if (named) {
+    ixe_key(w, MIZU_IX_ATTR_NAMES);
+    ixe_labels_strv(w, fp->names, fp->n);
+  }
+  ixe_key(w, MIZU_IX_ATTR_LEVELS);
+  if (fp->nlev == 1) {
+    Py_ssize_t len;
+    const char *lv = PyUnicode_AsUTF8AndSize(
+      PyTuple_GET_ITEM(fp->levels, 0), &len);
+    if (lv == NULL || len > INT32_MAX) {
+      PyErr_Clear();
+      ixw_decline(w, "a label is not writable as UTF-8 (a lone "
+                     "surrogate)");
+    } else {
+      IXW_PUT(w, mizu_ix_put_str(IXW_DST(w), lv, (int32_t) len));
+    }
+  } else {
+    ixe_labels_strv(w, fp->levels, fp->nlev);
+  }
+  ixe_key(w, MIZU_IX_ATTR_CLASS);
+  ixe_class(w, fp->ordered ? ocls : cls, fp->ordered ? 2 : 1);
+}
+
+size_t mizu_py_ix_factor_blob(uint8_t *dst, size_t cap,
+                              const mizu_py_factor_parts *fp) {
+  ixw w;
+  memset(&w, 0, sizeof(w));
+  w.dst = dst;
+  w.limit = cap;
+  IXW_PUT(&w, mizu_ix_put_header(IXW_DST(&w)));
+  ixe_factor_dict(&w, fp);
+  if (w.decline || w.overflow || w.total == 0) return 0;
+  return w.total;
+}
+
+/* attr(intv codes, {[names,] levels, class}), the vector tag at every
+   length. */
+static void ixw_factor(ixw *w, PyObject *obj) {
+  mizu_py_factor_parts fp;
+  if (mizu_py_factor_parts_get(obj, &fp) < 0) {
+    PyErr_Clear();
+    ixw_decline(w, "an invalid Factor");
+    return;
+  }
+  if (fp.ordered && !(w->caps & MIZU_CAP_ORDERED)) {
+    ixw_decline(w, "the peer predates the ordered factor capability");
+  } else if (fp.names != Py_None && !(w->caps & MIZU_CAP_LABELED_FACTOR)) {
+    ixw_decline(w, "the peer predates the named factor capability");
+  } else if (!mizu_py_factor_codes_ok(&fp)) {
+    ixw_decline(w, "a factor code outside the levels");
+  } else if (ixw_attr_depth(w, 2)) {
+    IXW_PUT(w, mizu_ix_put_attr(IXW_DST(w)));
+    IXW_PUT(w, ixe_vec_begin(IXW_DST(w), MIZU_IX_TAG_INTV,
+                             (uint64_t) fp.n));
+    size_t bytes;
+    if (!w->decline && ixe_body_size(w, (uint64_t) fp.n, 4, &bytes)) {
+      uint8_t *dst = ixe_body_reserve(w, bytes);
+      if (dst != NULL) (void) mizu_py_factor_body(dst, &fp);
+      ixe_body_done(w, bytes);
+    }
+    ixe_factor_dict(w, &fp);
+  }
+  mizu_py_factor_parts_clear(&fp);
+}
+
 /* The named vector shape (MIZU_CAP_LABELED): attr(vec, {names: strv}). */
 static void ixe_named_vec(ixw *w, const uint8_t *src, uint64_t n,
                           const cvt_row *row, int64_t stride,
@@ -6139,6 +6627,10 @@ static void ixw_value(ixw *w, PyObject *obj) {
   }
   if (mizu_py_string_vector_check(obj)) {
     ixw_string_vector(w, obj);
+    return;
+  }
+  if (mizu_py_factor_check(obj)) {
+    ixw_factor(w, obj);
     return;
   }
   if (PyList_CheckExact(obj) || PyTuple_CheckExact(obj)) {
@@ -7440,7 +7932,9 @@ frame_cols *ixs_frame_cols_build(PyObject *obj) {
   }
   /* the classification, batch vetting and dictionary validation are the
      core's (arrow.c); its TLS decline already names the column */
-  opened = ixs_arrow_open(&x, 0, 0);
+  /* MIZU_CAP_ORDERED alone: the Frame keeps an ordered dictionary, while
+     the timestamp and uint64 verbatim verdicts stay off */
+  opened = ixs_arrow_open(&x, MIZU_CAP_ORDERED, 0);
   ar = opened.ar;
   if (ar == NULL) {
     if (PyErr_Occurred() == NULL)
