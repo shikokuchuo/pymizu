@@ -4,7 +4,7 @@ Ask the worker in `slot` to exit cleanly.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1455-L1460)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1456-L1461)
 
 ``` python
 Pool.retire(slot)

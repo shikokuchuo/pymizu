@@ -4,7 +4,7 @@ Return an `asyncio.Future` for the first finished task.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1092-L1112)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1093-L1113)
 
 ``` python
 Pool.collect_any_async(tasks)

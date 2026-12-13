@@ -54,7 +54,7 @@ back = ch.recv(timeout=5)
 np.array_equal(back, big)                              # True
 ```
 
-Apart from the one write into the shared region, no data moved: R's echo came back as a reference, with no payload bytes. Send a received view onward and it crosses the same way, as the region's name alone. Zero-copy covers every large layout: a flat array of an exact-match dtype (`float64`, `int32`, `int64`, `complex128`, `uint8`), an array of any shape and memory order, a nested tree of lists, dicts, arrays, and strings, a `datetime64` array (`NaT` crosses as `NA`), or a `list[str | None]` (`None` crosses as `NA`). A large data frame crosses as one shared region in both directions. The floor is 256 KB for a flat contiguous array on a channel, 32 KB everywhere else.[^1]
+Apart from the one write into the shared region, no data moved: R's echo came back as a reference, with no payload bytes. Send a received view onward and it crosses the same way, as the region's name alone. Zero-copy covers every large layout: a flat array of an exact-match dtype (`float64`, `int32`, `int64`, `complex128`, `uint8`), an array of any shape and memory order, a nested tree of lists, dicts, arrays, and strings, a `datetime64` array (`NaT` crosses as `NA`), or a `list[str | None]` / [StringVector](../reference/StringVector.md#pymizu.StringVector) (`None` crosses as `NA`). A large data frame crosses as one shared region in both directions. The floor is 256 KB for a flat contiguous array on a channel, 32 KB everywhere else.[^1]
 
 Arrays of other numeric dtypes (booleans, the narrow ints, `uint64`, `float32`, …) cross as a converted copy at any size; the [dtype matrix](#the-dtype-matrix) has the per-dtype rule. Without numpy, a received view is a plain buffer: `memoryview(view)` works, and `pa.array(view)` or `pl.from_arrow(view)` wrap the same pages without copying. One exception: R's ALTREP vectors (such as `1:1e9`, stored as a recipe rather than data) cross by value, values exact. A polars or pyarrow object that wraps a received frame keeps the frame's region alive until garbage collection, so delete these wrappers when you no longer need them.
 
@@ -92,7 +92,17 @@ back = ch.recv(timeout=5)
 back.names         # ('total_bill', 'day')
 ```
 
-R sees the natural equivalent throughout: a vector for an array, a factor for a category column, a named list for a dict, a `Date` or `POSIXct` for a `datetime64` array. An Arrow array arrives as an R vector, with Arrow nulls as R missing values: `ch.send(pa.array([1, None, 3]))`. An ordered categorical -- an R ordered factor, a polars `Enum`, an ordered pyarrow dictionary -- crosses with its ordering intact. Labels cross with the values they name: a named R vector arrives as a [`DimArray`](../reference/DimArray.md#pymizu.DimArray) carrying its names, and labels you attach in Python cross to R as `names` or `dimnames`.
+R sees the natural equivalent throughout: a vector for an array, a factor for a category column, a named list for a dict, a `Date` or `POSIXct` for a `datetime64` array. An Arrow array arrives as an R vector, with Arrow nulls as R missing values: `ch.send(pa.array([1, None, 3]))`. An ordered categorical -- an R ordered factor, a polars `Enum`, an ordered pyarrow dictionary -- crosses with its ordering intact. Labels cross with the values they name: a named R vector arrives as a [`DimArray`](../reference/DimArray.md#pymizu.DimArray) carrying its names, and labels you attach in Python cross to R as `names` or `dimnames`. Named character vectors and character matrices use the numpy-free [`StringVector`](../reference/StringVector.md#pymizu.StringVector) list type instead. It carries `names`, `dim`, `dimnames`, and `axis_names`; a matrix or n-D array stays a flat list in column-major order. For example:
+
+``` python
+sv = pymizu.StringVector(["a", "b", "c", "d", "e", "f"])
+sv.dim = (2, 3)
+sv.dimnames = (("r1", "r2"), ("c1", "c2", "c3"))
+sv.axis_names = ("row", "column")
+echo(sv).dimnames                  # (('r1', 'r2'), ('c1', 'c2', 'c3'))
+```
+
+Slices, copies, pickle round trips, and other rebuilds drop [StringVector](../reference/StringVector.md#pymizu.StringVector) labels so they cannot describe changed data.
 
 ## What doesn't cross
 
@@ -114,7 +124,9 @@ ch.close()
 
 From Python, also declined: Arrow nested, `date64`, `time`, and `interval` columns. An Arrow `uint8` column *with nulls* is a `TypeError`: an R raw vector has no `NA`.
 
-From R: a `POSIXlt` time, a character matrix, and S4 objects stay on R's side. So does a named vector with a class or of character type (a named character vector, factor, `Date`, or `POSIXct`), since names travel only on the plain atomic vectors. Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.
+From R: a `POSIXlt` time and S4 objects stay on R's side. So does a named classed vector (a named factor, `Date`, or `POSIXct`), since names travel only on plain atomic vectors and character vectors. Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.
+
+Live objects are deliberately outside the transport: callables, generators, modules, object proxies, and attribute access would require an RPC dispatcher with liveness and reentrancy rules. For remote computation, use [`pymizu.call()`](../reference/call.md#pymizu.call) or `mizu_call()` specs, including `.source =` tasks; use channels to stream values.
 
 The counterpart of the send-time decline is a value that arrives in a language-private format no send gate caught (an attach race, or a misbehaving or version-skewed peer). The read raises [`ForeignPayloadError`](../reference/ForeignPayloadError.md#pymizu.ForeignPayloadError) and the message is consumed, so one bad payload never blocks the channel; under [recv_async()](../reference/pymizu.Channel.recv_async.md), only that message's waiter rejects.
 
@@ -190,6 +202,7 @@ The exact correspondence between Python and R dtypes. Conversion happens once, a
 | complex64 / complex128 | complex | buffer protocol only |
 | Arrow bool / numeric with nulls | logical / numeric with `NA` | validity bitmap honored |
 | Arrow strings (utf8 / large_utf8 / string_view) | character | Series as a string list |
+| [StringVector](../reference/StringVector.md#pymizu.StringVector) | named character / character matrix | flat column-major values; `names`, `dim`, `dimnames`, and `axis_names` preserved |
 | Arrow `date32` / `timestamp[u]` | `Date` / `POSIXct` | zone name rides frame metadata |
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
@@ -224,6 +237,7 @@ Round trips are stable after the first hop, and a pass-through echo is bit-exact
 | raw | uint8 | raw | exact |
 | complex | complex128 | complex | exact |
 | logical | `bool_` (int32 with NAs) | **integer** | tag lost; whole view stays logical |
+| named character / character matrix | [StringVector](../reference/StringVector.md#pymizu.StringVector) or string view | identical labels | flat column-major values; no numpy needed |
 | difftime | timedelta64\[us\] | difftime (secs) | `NA` crosses as `NaT` |
 
 Between two Python processes none of this applies: the exact-match dtypes cross unchanged and everything else pickles.

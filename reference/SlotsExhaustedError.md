@@ -4,7 +4,7 @@ Pool.submit() found no free result slot: too many outstanding (uncollected) task
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L213-L214)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L214-L215)
 
 ``` python
 SlotsExhaustedError()

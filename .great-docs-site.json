@@ -95,6 +95,8 @@
     "reference/StartupError.md",
     "reference/StoppedError.html",
     "reference/StoppedError.md",
+    "reference/StringVector.html",
+    "reference/StringVector.md",
     "reference/SubmitTimeoutError.html",
     "reference/SubmitTimeoutError.md",
     "reference/Task.html",

@@ -45,6 +45,9 @@ A data.frame's Python home: named columns with a row count.
 [DimArray](DimArray.md#pymizu.DimArray)  
 An `ndarray` carrying R labels.
 
+[StringVector](StringVector.md#pymizu.StringVector)  
+A flat string sequence carrying R dimension and element labels.
+
 ## Outcomes and errors
 
 A full ring, a timeout, a close, or a dead peer returns as a sentinel singleton -- FULL / TIMEOUT / CLOSED / PEER_GONE -- tested by identity, never raised. Real failures raise exceptions.

@@ -4,7 +4,7 @@ A terminal-state sentinel returned by pymizu verbs. Test by identity against pym
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L114-L117)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L115-L118)
 
 ``` python
 Sentinel()
@@ -22,7 +22,7 @@ Return repr(self).
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L117)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L118)
 
 ``` python
 __repr__()

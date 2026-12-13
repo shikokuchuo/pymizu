@@ -4,7 +4,7 @@ Receive one value.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L365-L387)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L366-L388)
 
 ``` python
 Channel.recv(timeout=None)
