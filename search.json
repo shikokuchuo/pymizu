@@ -28,7 +28,7 @@
     "href": "user-guide/interop.html#footnotes",
     "title": "R interop",
     "section": "Footnotes",
-    "text": "Footnotes\n\n\nBelow the floor, a value crosses as one quick copy. At any size, these types cross: Python scalars (bool, int, float, complex, str, None), lists, dicts with str keys (a tuple arrives as a list in R), bytes (an R raw vector), and datetime.date / datetime.datetime scalars (length-1 dates and times in R). A few round trips change the container but not the values: a standalone R factor comes back as strings, a length-1 NA arrives as None and sent back is R’s NULL, and a standalone POSIXct normalizes to UTC (the instant is exact).↩︎\nR marks missing values with sentinels inside the data: INT_MIN for integer and logical, INT64_MIN for integer64, and a special NaN value (NA_real_) for double; Arrow nulls convert to these sentinels, so R sees correct NAs. Read from Python, the result depends on the accessor:\n\nCopied reads (list(...), Frame.to_dict()) give exact dtypes: a logical arrives as bool_ when it has no NA, else int32. An integer arrives as int32 when NA-free, else float64 with NaN (every int32 value is exact in float64).\nZero-copy views keep the sentinel values in the buffer. .to_numpy() applies the same rule and checks the region’s validity marks for the presence of NAs before scanning any data.\nint64 keeps its dtype in every numpy form and warns when an NA is detected on a copied read or .to_numpy(). Use .to_arrow() for an NA-exact read. A genuine Python -2^63 value round-trips without a warning.\nEvery Arrow export of a logical is Arrow bool with a validity bitmap, whatever the path. Integer exports are int32 or int64 with a validity bitmap. A double exports as float64 with NA_real_ slots as Arrow nulls (a genuine NaN stays a valid value).\n\nA genuine int32 value of -2147483648 collides with the NA sentinel and reads as NA in R, and an int64 value of -9223372036854775808 reads as NA_integer64_. numpy sends stay silent; an Arrow int32 or int64 send with a validity bitmap warns once, to an R peer, while a Python peer reads the identical columns exactly and stays silent. Python compute treats NA_real_ as an ordinary NaN, and whether the exact NaN value survives arithmetic is platform-dependent — do not rely on it.↩︎",
+    "text": "Footnotes\n\n\nBelow the floor, a value crosses as one quick copy. At any size, these types cross: Python scalars (bool, int, float, complex, str, None), lists, dicts with str keys (a tuple arrives as a list in R), bytes (an R raw vector), and datetime.date / datetime.datetime scalars (length-1 dates and times in R). A few round trips change the container but not the values: a length-1 NA arrives as None and sent back is R’s NULL, and a standalone POSIXct normalizes to UTC (the instant is exact).↩︎\nR marks missing values with sentinels inside the data: INT_MIN for integer and logical, INT64_MIN for integer64, and a special NaN value (NA_real_) for double; Arrow nulls convert to these sentinels, so R sees correct NAs. Read from Python, the result depends on the accessor:\n\nCopied reads (list(...), Frame.to_dict()) give exact dtypes: a logical arrives as bool_ when it has no NA, else int32. An integer arrives as int32 when NA-free, else float64 with NaN (every int32 value is exact in float64).\nZero-copy views keep the sentinel values in the buffer. .to_numpy() applies the same rule and checks the region’s validity marks for the presence of NAs before scanning any data.\nint64 keeps its dtype in every numpy form and warns when an NA is detected on a copied read or .to_numpy(). Use .to_arrow() for an NA-exact read. A genuine Python -2^63 value round-trips without a warning.\nEvery Arrow export of a logical is Arrow bool with a validity bitmap, whatever the path. Integer exports are int32 or int64 with a validity bitmap. A double exports as float64 with NA_real_ slots as Arrow nulls (a genuine NaN stays a valid value).\n\nA genuine int32 value of -2147483648 collides with the NA sentinel and reads as NA in R, and an int64 value of -9223372036854775808 reads as NA_integer64_. numpy sends stay silent; an Arrow int32 or int64 send with a validity bitmap warns once, to an R peer, while a Python peer reads the identical columns exactly and stays silent. Python compute treats NA_real_ as an ordinary NaN, and whether the exact NaN value survives arithmetic is platform-dependent — do not rely on it.↩︎",
     "crumbs": [
       "User Guide",
       "Guide",
@@ -240,350 +240,407 @@
     "text": "Raises\n\n\n ConcurrentUseError\n\nAnother wait-half verb (a blocking collect, stop()) is in flight on this handle from a second thread: the waiting half is confined to one thread (the class docstring)."
   },
   {
-    "objectID": "reference/pymizu.Channel.token.html",
-    "href": "reference/pymizu.Channel.token.html",
-    "title": "Channel.token",
-    "section": "",
-    "text": "The join token for the peer’s attach.\n\n\nChannel.token: str"
+    "objectID": "reference/pymizu.Factor.to_list.html#returns",
+    "href": "reference/pymizu.Factor.to_list.html#returns",
+    "title": "Factor.to_list()",
+    "section": "Returns",
+    "text": "Returns\n\n\n A list of str or None, or a\n\nStringVector carrying the names when the factor has them."
   },
   {
-    "objectID": "reference/pymizu.Channel.send.html#parameters",
-    "href": "reference/pymizu.Channel.send.html#parameters",
-    "title": "Channel.send()",
+    "objectID": "reference/pymizu.Factor.names.html",
+    "href": "reference/pymizu.Factor.names.html",
+    "title": "Factor.names",
+    "section": "",
+    "text": "The element names, or None.\n\n\nFactor.names: tuple[str | None, …] | None"
+  },
+  {
+    "objectID": "reference/pymizu.Factor.index.html",
+    "href": "reference/pymizu.Factor.index.html",
+    "title": "Factor.index()",
+    "section": "",
+    "text": "The position of the first element equal to value.\n\n\nUsage\nSource\n\n\nFactor.index(value)"
+  },
+  {
+    "objectID": "reference/pymizu.Factor.count.html",
+    "href": "reference/pymizu.Factor.count.html",
+    "title": "Factor.count()",
+    "section": "",
+    "text": "The number of elements equal to value.\n\n\nUsage\nSource\n\n\nFactor.count(value)"
+  },
+  {
+    "objectID": "reference/pymizu.Factor.__arrow_c_array__.html#parameters",
+    "href": "reference/pymizu.Factor.__arrow_c_array__.html#parameters",
+    "title": "Factor.__arrow_c_array__()",
     "section": "Parameters",
-    "text": "Parameters\n\n\nx: _Any\n\nThe value to send. None is a valid value; bytes and numpy arrays cross without serialization, everything else is pickled (protocol 5)."
+    "text": "Parameters\n\n\nrequested_schema: _Any = None\n\nIgnored: the export is always dictionary&lt;int32, string&gt;."
   },
   {
-    "objectID": "reference/pymizu.Channel.send.html#returns",
-    "href": "reference/pymizu.Channel.send.html#returns",
-    "title": "Channel.send()",
+    "objectID": "reference/pymizu.Factor.__arrow_c_array__.html#returns",
+    "href": "reference/pymizu.Factor.__arrow_c_array__.html#returns",
+    "title": "Factor.__arrow_c_array__()",
     "section": "Returns",
-    "text": "Returns\n\n\n None, or the FULL / CLOSED / PEER_GONE sentinel\n\n(identity-tested)."
+    "text": "Returns\n\n\n The Arrow C Data Interface schema and array capsules."
   },
   {
-    "objectID": "reference/pymizu.Channel.send.html#raises",
-    "href": "reference/pymizu.Channel.send.html#raises",
-    "title": "Channel.send()",
-    "section": "Raises",
-    "text": "Raises\n\n\n ConcurrentUseError\n\nAnother verb is in flight on this side from a second thread: a side is confined to one thread at a time."
-  },
-  {
-    "objectID": "reference/pymizu.Channel.recv_batch.html",
-    "href": "reference/pymizu.Channel.recv_batch.html",
-    "title": "Channel.recv_batch()",
+    "objectID": "reference/pymizu.Channel.send_batch.html",
+    "href": "reference/pymizu.Channel.send_batch.html",
+    "title": "Channel.send_batch()",
     "section": "",
-    "text": "Receive up to n values in one call.\n\n\nUsage\nSource\n\n\nChannel.recv_batch(\n    n=256,\n    timeout=None,\n)\n\n\nReturns a list (possibly short or empty), or a terminal sentinel."
+    "text": "Send several values in one call.\n\n\nUsage\nSource\n\n\nChannel.send_batch(xs)\n\n\nReturns the number accepted, which is fewer than len(xs) when the ring fills or a terminal state is reached."
   },
   {
-    "objectID": "reference/pymizu.Channel.recv.html#parameters",
-    "href": "reference/pymizu.Channel.recv.html#parameters",
-    "title": "Channel.recv()",
+    "objectID": "reference/pymizu.Channel.recv_batch_async.html#parameters",
+    "href": "reference/pymizu.Channel.recv_batch_async.html#parameters",
+    "title": "Channel.recv_batch_async()",
     "section": "Parameters",
-    "text": "Parameters\n\n\ntimeout: float | None = None\n\nSeconds to wait; None waits indefinitely."
+    "text": "Parameters\n\n\nn: int = 256\n\nThe maximum batch size."
   },
   {
-    "objectID": "reference/pymizu.Channel.recv.html#returns",
-    "href": "reference/pymizu.Channel.recv.html#returns",
-    "title": "Channel.recv()",
+    "objectID": "reference/pymizu.Channel.recv_batch_async.html#returns",
+    "href": "reference/pymizu.Channel.recv_batch_async.html#returns",
+    "title": "Channel.recv_batch_async()",
     "section": "Returns",
-    "text": "Returns\n\n\n The value, or the TIMEOUT / CLOSED / PEER_GONE\n\nsentinel."
+    "text": "Returns\n\n\n An asyncio.Future resolving with a list of up to n values in\n\narrival order. The list can be short: the Future resolves as soon as one value is available and does not wait for a full batch. Terminal states stay values: the Future resolves with the CLOSED / PEER_GONE sentinel. An n past the drain quantum (2048) resolves with at most one quantum per pass."
   },
   {
-    "objectID": "reference/pymizu.Channel.recv.html#raises",
-    "href": "reference/pymizu.Channel.recv.html#raises",
-    "title": "Channel.recv()",
+    "objectID": "reference/pymizu.Channel.recv_batch_async.html#raises",
+    "href": "reference/pymizu.Channel.recv_batch_async.html#raises",
+    "title": "Channel.recv_batch_async()",
     "section": "Raises",
-    "text": "Raises\n\n\n ConcurrentUseError\n\nAnother verb is in flight on this side from a second thread, or a recv_async() consumer is armed and this is not its event-loop thread: a side is confined to one thread and one consumer form at a time."
+    "text": "Raises\n\n\n ValueError\n\nn is less than 1.\n\n ConcurrentUseError\n\nA blocking receive on this side from another thread races the armed async consumer: a side is confined to one thread and one consumer form at a time."
   },
   {
-    "objectID": "reference/pymizu.Channel.destroy.html",
-    "href": "reference/pymizu.Channel.destroy.html",
-    "title": "Channel.destroy()",
-    "section": "",
-    "text": "Tear down the handle immediately, without the close handshake.\n\n\nUsage\nSource\n\n\nChannel.destroy()\n\n\nThe peer sees the channel as closed (PEER_GONE if it died hard). This is the one verb that is safe from any thread. A verb still running on another thread keeps the handle alive, and teardown completes when the last one returns; an indefinite wait (recv, recv_batch, ready_wait, close) wakes promptly so that this can happen. Pending recv futures settle with PEER_GONE. Every other verb stays confined to one thread (see the class docstring)."
-  },
-  {
-    "objectID": "reference/pymizu.Channel.close.html#raises",
-    "href": "reference/pymizu.Channel.close.html#raises",
-    "title": "Channel.close()",
-    "section": "Raises",
-    "text": "Raises\n\n\n ConcurrentUseError\n\nA verb is in flight on this side from a second thread: the side is confined to one thread (the class docstring)."
-  },
-  {
-    "objectID": "reference/pymizu.Channel.__iter__.html",
-    "href": "reference/pymizu.Channel.__iter__.html",
-    "title": "Channel.__iter__()",
-    "section": "",
-    "text": "Iterate over received payloads until CLOSED or PEER_GONE.\n\n\nUsage\nSource\n\n\nChannel.__iter__()\n\n\nBlocks indefinitely between payloads (recv() with no timeout); use Channel.recv() directly when a bound is needed."
-  },
-  {
-    "objectID": "reference/prune.html#returns",
-    "href": "reference/prune.html#returns",
-    "title": "prune()",
-    "section": "Returns",
-    "text": "Returns\n\n\n The region names removed, or an empty list if none were. On\n\nplatforms whose shared memory namespace cannot be enumerated (Windows, where orphans cannot exist), always an empty list.",
-    "crumbs": [
-      "Reference",
-      "Housekeeping",
-      "prune"
-    ]
-  },
-  {
-    "objectID": "reference/is_sentinel.html",
-    "href": "reference/is_sentinel.html",
-    "title": "is_sentinel()",
-    "section": "",
-    "text": "is_sentinel(x) -&gt; bool\n\n\nUsage\n\n\nis_sentinel(\n    object,\n    /,\n)\n\n\nTrue only for the exact sentinel singletons this process’s verbs return, so a look-alike payload never passes. The test is identity, not class.",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "is_sentinel"
-    ]
-  },
-  {
-    "objectID": "reference/index.html",
-    "href": "reference/index.html",
-    "title": "API Reference",
-    "section": "",
-    "text": "A two-way message link between a Python process and a helper process that it spawns.\n\n\nChannel\n\nA shared-memory channel handle (process-private).",
-    "crumbs": [
-      "Reference",
-      "API Index"
-    ]
-  },
-  {
-    "objectID": "reference/index.html#channels",
-    "href": "reference/index.html#channels",
-    "title": "API Reference",
-    "section": "",
-    "text": "A two-way message link between a Python process and a helper process that it spawns.\n\n\nChannel\n\nA shared-memory channel handle (process-private).",
-    "crumbs": [
-      "Reference",
-      "API Index"
-    ]
-  },
-  {
-    "objectID": "reference/index.html#task-pools",
-    "href": "reference/index.html#task-pools",
-    "title": "API Reference",
-    "section": "Task pools",
-    "text": "Task pools\n\nA set of worker processes that divide submitted tasks among themselves.\n\n\nPool\n\nA shared-memory work-stealing task pool handle (process-private).\n\nTask\n\nA task handle from Pool.submit(). It is collected exactly once, and an uncollected handle releases its slot when garbage collected.\n\nMap\n\nThe handle for one submitted map run.\n\nPreparedMap\n\nA reusable map staged in shared memory.\n\nPoolExecutor\n\nA concurrent.futures.Executor backed by a pymizu pool.",
-    "crumbs": [
-      "Reference",
-      "API Index"
-    ]
-  },
-  {
-    "objectID": "reference/index.html#cross-language-interop",
-    "href": "reference/index.html#cross-language-interop",
-    "title": "API Reference",
-    "section": "Cross-language interop",
-    "text": "Cross-language interop\n\nR peers and workers (the mizu R package), neutral task specifications, and the data.frame’s Python home.\n\n\ncall\n\nA task specification for a pool of another language’s workers.\n\nlauncher()\n\nReturn a launcher spawning Python processes running pymizu.\n\nr_launcher()\n\nReturn a launcher spawning R processes running the mizu package.\n\nFrame\n\nA data.frame’s Python home: named columns with a row count.\n\nDimArray\n\nAn ndarray carrying R labels.\n\nStringVector\n\nA flat string sequence carrying R dimension and element labels.",
-    "crumbs": [
-      "Reference",
-      "API Index"
-    ]
-  },
-  {
-    "objectID": "reference/index.html#outcomes-and-errors",
-    "href": "reference/index.html#outcomes-and-errors",
-    "title": "API Reference",
-    "section": "Outcomes and errors",
-    "text": "Outcomes and errors\n\nA full ring, a timeout, a close, or a dead peer returns as a sentinel singleton — FULL / TIMEOUT / CLOSED / PEER_GONE — tested by identity, never raised. Real failures raise exceptions.\n\n\nSentinel\n\nA terminal-state sentinel returned by pymizu verbs. Test by identity against pymizu.FULL / TIMEOUT / CLOSED / PEER_GONE.\n\nis_sentinel()\n\nis_sentinel(x) -&gt; bool\n\nis_remote_error()\n\nTest whether a received channel value is a remote error.\n\nMizuError\n\nBase class for all pymizu errors.\n\nShmError\n\nA shared-memory region operation failed. Also an OSError: the failure is at the OS layer. Carries a ‘bytes’ attribute: the requested size of a region that was not created, None when a region was not opened.\n\nStartupError\n\nA channel peer or pool worker failed to attach within the startup timeout.\n\nSubmitTimeoutError\n\nPool.submit() timed out waiting for injection-ring space. Also a TimeoutError.\n\nSlotsExhaustedError\n\nPool.submit() found no free result slot: too many outstanding (uncollected) tasks.\n\nStoppedError\n\nThe pool is stopped; no further submission is possible.\n\nCancelledError\n\nThe task was cancelled before it ran.\n\nTaskError\n\nThe task callable raised. Carries ‘remote_type’ and ‘detail’ attributes describing the worker-side exception.\n\nWorkerDiedError\n\nThe executing worker died mid-task. Carries ‘slot’ and ‘pid’ attributes identifying the worker.\n\nTaskLostError\n\nThe task’s payload region vanished or could not be read before any worker ran it. No worker died.\n\nDeclinedError\n\nA send on a foreign-language channel of a value outside the portable interchange subset. Carries ‘path’ and ‘reason’ attributes (‘reason’ includes the one-line rewrite guidance for the value).\n\nForeignPayloadError\n\nA received payload in a language-private or unrecognized format: the peer sent a value outside the portable interchange subset. The message is consumed, so the ring is never blocked, and under recv_async() only the Future waiting on that message rejects.\n\nConcurrentUseError\n\nA verb ran concurrently with another verb in the same handle role: each handle role is confined to one thread at a time (libmizu ‘Handle threading’).",
-    "crumbs": [
-      "Reference",
-      "API Index"
-    ]
-  },
-  {
-    "objectID": "reference/index.html#housekeeping",
-    "href": "reference/index.html#housekeeping",
-    "title": "API Reference",
-    "section": "Housekeeping",
-    "text": "Housekeeping\n\nThe process-wide default pool, the current worker’s own pool handle, and cleaning up shared memory left by dead processes.\n\n\ndefault_pool()\n\nThe process-wide default pool, or None when none is set.\n\nset_default_pool()\n\nSet the process-wide default pool; None clears it.\n\nusing_pool()\n\nUse pool as the default for the with block, then restore.\n\ncurrent_pool()\n\nThe pool handle of the worker running the task.\n\ncurrent_rng()\n\nReturn the current element’s numpy Generator inside a seeded map.\n\nprune()\n\nRemove orphaned shared memory regions.",
-    "crumbs": [
-      "Reference",
-      "API Index"
-    ]
-  },
-  {
-    "objectID": "reference/default_pool.html",
-    "href": "reference/default_pool.html",
-    "title": "default_pool()",
-    "section": "",
-    "text": "The process-wide default pool, or None when none is set.\n\n\nUsage\nSource\n\n\ndefault_pool()\n\n\nSet with set_default_pool(); scoped use with using_pool(). Package code taking an optional pool resolves it in this order: an explicit pool argument, then current_pool() inside a task (the evaluating worker’s own pool, for nested submission), then default_pool(), then the caller’s own fallback, such as sequential execution or an error.\nSetting a default checks only the type: a stopped pool is accepted and fails at use time with the usual stopped-pool errors. Handles from Pool.attach() are valid defaults; ownership and teardown stay with the pool’s creator.\nThe default is process-global: every thread sees the same pool, and current_pool() remains the thread-local mechanism. After a fork(), a child process reads it as unset, because handles are process-private.",
-    "crumbs": [
-      "Reference",
-      "Housekeeping",
-      "default_pool"
-    ]
-  },
-  {
-    "objectID": "reference/current_pool.html#returns",
-    "href": "reference/current_pool.html#returns",
-    "title": "current_pool()",
-    "section": "Returns",
-    "text": "Returns\n\n\n The worker’s own pool handle inside a task; None outside one.",
-    "crumbs": [
-      "Reference",
-      "Housekeeping",
-      "current_pool"
-    ]
-  },
-  {
-    "objectID": "reference/current_pool.html#details",
-    "href": "reference/current_pool.html#details",
-    "title": "current_pool()",
+    "objectID": "reference/pymizu.Channel.recv_batch_async.html#details",
+    "href": "reference/pymizu.Channel.recv_batch_async.html#details",
+    "title": "Channel.recv_batch_async()",
     "section": "Details",
-    "text": "Details\nA task uses it for nested submission: a nested submit goes onto the worker’s own queue, with no ring and no wait, and a nested collect runs other work instead of sleeping, so nested fan-outs are cheap and cannot deadlock the pool. The process-wide default set with default_pool() never overrides this binding.",
-    "crumbs": [
-      "Reference",
-      "Housekeeping",
-      "current_pool"
-    ]
+    "text": "Details\nSingle and batch waiters on one channel resolve in call order. A batch waiter takes up to its n values from the available burst. It takes at least one value when reached, so a batch reached late in a busy pass can resolve short.\nCancellation, timeouts, spin=True, and consumer exclusion follow recv_async().\nA declined foreign payload ahead of a batch resolves it short with the preceding values. The waiter that reaches the declined message rejects with ForeignPayloadError. Later waiters are unaffected."
   },
   {
-    "objectID": "reference/WorkerDiedError.html",
-    "href": "reference/WorkerDiedError.html",
-    "title": "WorkerDiedError",
-    "section": "",
-    "text": "The executing worker died mid-task. Carries ‘slot’ and ‘pid’ attributes identifying the worker.\n\n\nUsage\nSource\n\n\nWorkerDiedError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "WorkerDiedError"
-    ]
-  },
-  {
-    "objectID": "reference/TaskError.html",
-    "href": "reference/TaskError.html",
-    "title": "TaskError",
-    "section": "",
-    "text": "The task callable raised. Carries ‘remote_type’ and ‘detail’ attributes describing the worker-side exception.\n\n\nUsage\nSource\n\n\nTaskError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "TaskError"
-    ]
-  },
-  {
-    "objectID": "reference/SubmitTimeoutError.html",
-    "href": "reference/SubmitTimeoutError.html",
-    "title": "SubmitTimeoutError",
-    "section": "",
-    "text": "Pool.submit() timed out waiting for injection-ring space. Also a TimeoutError.\n\n\nUsage\nSource\n\n\nSubmitTimeoutError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "SubmitTimeoutError"
-    ]
-  },
-  {
-    "objectID": "reference/StoppedError.html",
-    "href": "reference/StoppedError.html",
-    "title": "StoppedError",
-    "section": "",
-    "text": "The pool is stopped; no further submission is possible.\n\n\nUsage\nSource\n\n\nStoppedError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "StoppedError"
-    ]
-  },
-  {
-    "objectID": "reference/SlotsExhaustedError.html",
-    "href": "reference/SlotsExhaustedError.html",
-    "title": "SlotsExhaustedError",
-    "section": "",
-    "text": "Pool.submit() found no free result slot: too many outstanding (uncollected) tasks.\n\n\nUsage\nSource\n\n\nSlotsExhaustedError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "SlotsExhaustedError"
-    ]
-  },
-  {
-    "objectID": "reference/Sentinel.html#methods",
-    "href": "reference/Sentinel.html#methods",
-    "title": "Sentinel",
-    "section": "Methods",
-    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\n__repr__()\nReturn repr(self).\n\n\n\n\n\n\n\n__repr__()\n\nReturn repr(self).\n\n\nUsage\nSource\n\n\n__repr__()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "Sentinel"
-    ]
-  },
-  {
-    "objectID": "reference/PoolExecutor.html#parameters",
-    "href": "reference/PoolExecutor.html#parameters",
-    "title": "PoolExecutor",
-    "section": "Parameters",
-    "text": "Parameters\n\n\npool: pymizu.Pool\n\nThe pool to wrap. Its lifetime stays with its owner unless stop_pool is set, in which case shutdown() stops it.\n\nstop_pool: bool = False\n\nWhen True, shutdown() stops the wrapped pool.",
-    "crumbs": [
-      "Reference",
-      "Task pools",
-      "PoolExecutor"
-    ]
-  },
-  {
-    "objectID": "reference/PoolExecutor.html#notes",
-    "href": "reference/PoolExecutor.html#notes",
-    "title": "PoolExecutor",
-    "section": "Notes",
-    "text": "Notes\nsubmit() and the stdlib map() are thread-safe. An internal lock serializes the single-producer pool handle. Use this adapter when several threads submit to one pool.\nTask failures raise pymizu.TaskError. Future.running() always returns False because futures resolve at completion. Cancellation follows Task.cancel() and never interrupts a running task. shutdown(cancel_futures=True) cancels every outstanding future because the pool cannot distinguish queued from running tasks. A running task completes, but its result is discarded.\nAn internal error, such as another caller stopping the wrapped pool, fails every outstanding future. Later submissions raise instead of queueing work.\nFutures resolve, and add_done_callback callbacks run, on pymizu’s listener thread. Keep callbacks short. Never block a callback on the pool itself. If the result table is full, submit() waits for the executor to collect a result. A submission from a listener-thread done callback raises SlotsExhaustedError because waiting there would deadlock the drain.\nmap() honors chunksize and buffersize like ProcessPoolExecutor. For bulk maps, Pool.map is faster.",
-    "crumbs": [
-      "Reference",
-      "Task pools",
-      "PoolExecutor"
-    ]
-  },
-  {
-    "objectID": "reference/PoolExecutor.html#examples",
-    "href": "reference/PoolExecutor.html#examples",
-    "title": "PoolExecutor",
+    "objectID": "reference/pymizu.Channel.recv_batch_async.html#examples",
+    "href": "reference/pymizu.Channel.recv_batch_async.html#examples",
+    "title": "Channel.recv_batch_async()",
     "section": "Examples",
-    "text": "Examples\nUse as a concurrent.futures.Executor:\n\nimport pymizu\n\nwith pymizu.PoolExecutor.create(2) as ex:\n    futures = [ex.submit(pow, 2, i) for i in range(4)]\n    results = [f.result() for f in futures]\nresults\n\n[1, 2, 4, 8]",
-    "crumbs": [
-      "Reference",
-      "Task pools",
-      "PoolExecutor"
-    ]
+    "text": "Examples\n\nimport pymizu\n\nwith pymizu.Channel.create('''\nimport pymizu\nwhile True:\n    x = ch.recv()\n    if x is pymizu.CLOSED:\n        break\n    ch.send(x)\n''') as ch:\n    ch.send_batch([1, 2, 3])\n    batch = await ch.recv_batch_async()\nbatch\n\n[1, 2, 3]"
   },
   {
-    "objectID": "reference/PoolExecutor.html#methods",
-    "href": "reference/PoolExecutor.html#methods",
-    "title": "PoolExecutor",
-    "section": "Methods",
-    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\ncreate()\nSpawn an owned pool and wrap it.\n\n\nmap()\nReturn an iterator applying fn to every zipped input element.\n\n\nshutdown()\nShut down the executor.\n\n\nsubmit()\nSchedule fn(*args, **kwargs) on the pool.\n\n\n\n\n\n\n\ncreate()\n\nSpawn an owned pool and wrap it.\n\n\nUsage\nSource\n\n\ncreate(\n    n_workers=1,\n    **pool_kwargs,\n)\n\n\nCalls Pool.create() with n_workers and pool_kwargs; shutdown() stops the pool.\n\n\nParameters\n\n\nn_workers: int = 1\n\nNumber of worker processes for the pool.\n\npool_kwargs: _Any = {}\n\nForwarded to Pool.create().\n\n\n\n\n\nReturns\n\n\n A PoolExecutor wrapping the spawned pool.\n\n\n\n\n\n\n\n\n\n\n\nmap()\n\nReturn an iterator applying fn to every zipped input element.\n\n\nUsage\nSource\n\n\nmap(\n    fn,\n    *iterables,\n    timeout=None,\n    chunksize=1,\n    buffersize=None,\n)\n\n\nParameters\n\n\nfn: _Callable[…, T]\n\nThe callable to run.\n\niterables: _Any = ()\n\nOne or more iterables, zipped lazily as for the built-in map.\n\ntimeout: float | None = None\n\nOne overall deadline for generating the result iterator, in seconds; None means no limit.\n\nchunksize: int = 1\n\nElements per submitted task. Values greater than one use chunk tasks; the default submits one task per element.\n\nbuffersize: int | None = None\n\nMaximum submitted tasks whose results have not been yielded. None collects all inputs eagerly; a positive value bounds pending tasks and consumes the input lazily.\n\n\n\n\n\nReturns\n\n\n An iterator of results in input order. An error in a chunk\n\ndiscards that chunk’s earlier results, matching ProcessPoolExecutor.\n\n\n\n\n\n\n\n\n\nshutdown()\n\nShut down the executor.\n\n\nUsage\nSource\n\n\nshutdown(\n    wait=True,\n    *,\n    cancel_futures=False,\n)\n\n\nParameters\n\n\nwait: bool = True\n\nWait for the outstanding futures.\n\ncancel_futures: bool = False\n\nCancel the not-yet-started futures. Stops the pool only when stop_pool was set.\n\n\n\n\n\n\n\n\n\nsubmit()\n\nSchedule fn(*args, **kwargs) on the pool.\n\n\nUsage\nSource\n\n\nsubmit(\n    fn,\n    /,\n    *args,\n    **kwargs,\n)\n\n\nParameters\n\n\nfn: _Callable[P, T]\n\nThe callable to run.\n\nargs: P.args = ()\n\nPositional arguments for fn.\n\nkwargs: P.kwargs = {}\n\nKeyword arguments for fn.\n\n\n\n\n\nReturns\n\n\n A concurrent.futures.Future resolving with the result.\n\n\n\n\n\n\n\nRaises\n\n\n RuntimeError\n\nAfter shutdown.\n\n pymizu.MizuError\n\nThe internal failure that broke the executor (every outstanding future failed with it).",
-    "crumbs": [
-      "Reference",
-      "Task pools",
-      "PoolExecutor"
-    ]
+    "objectID": "reference/pymizu.Channel.recv_async.html#returns",
+    "href": "reference/pymizu.Channel.recv_async.html#returns",
+    "title": "Channel.recv_async()",
+    "section": "Returns",
+    "text": "Returns\n\n\n An asyncio.Future resolving with the same object a blocking\n\nrecv() would return, including zero-copy views. The receive runs on the event-loop thread. Terminal states stay values: the Future resolves with the CLOSED / PEER_GONE sentinel."
   },
   {
-    "objectID": "reference/MizuError.html",
-    "href": "reference/MizuError.html",
-    "title": "MizuError",
+    "objectID": "reference/pymizu.Channel.recv_async.html#details",
+    "href": "reference/pymizu.Channel.recv_async.html#details",
+    "title": "Channel.recv_async()",
+    "section": "Details",
+    "text": "Details\nOutstanding calls on one channel resolve in call order, one message each. Values already in the ring resolve immediately. Values not yet sent wait for the wake-up. Cancelling the Future detaches the waiter, and the next message goes to the next waiter. There is no timeout argument. Use asyncio.timeout or asyncio.wait_for instead. A channel created with spin=True raises instead of arming. While waiters are pending, a blocking recv() on the same side raises ConcurrentUseError.\nA language-private message rejects only the waiter that receives it, with ForeignPayloadError. The message is consumed. Later waiters are unaffected."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.info.html",
+    "href": "reference/pymizu.Channel.info.html",
+    "title": "Channel.info()",
     "section": "",
-    "text": "Base class for all pymizu errors.\n\n\nUsage\nSource\n\n\nMizuError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "MizuError"
-    ]
+    "text": "A read-only snapshot of the channel’s state (dict).\n\n\nUsage\nSource\n\n\nChannel.info()"
   },
   {
-    "objectID": "reference/Frame.html#methods",
-    "href": "reference/Frame.html#methods",
-    "title": "Frame",
-    "section": "Methods",
-    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\n__arrow_c_stream__()\narrow_c_stream(requested_schema=None) -&gt; capsule\n\n\n__len__()\nReturn len(self).\n\n\nfrom_arrow()\nfrom_arrow(obj) -&gt; Frame\n\n\nto_dict()\nto_dict() -&gt; dict\n\n\n\n\n\n\n\n__arrow_c_stream__()\n\narrow_c_stream(requested_schema=None) -&gt; capsule\n\n\nUsage\nSource\n\n\n__arrow_c_stream__(requested_schema=None)\n\n\nThe Arrow C Stream Interface export: the frame as one struct batch. Consumers take it in one line: pl.from_arrow(f), pa.table(f), or pd.DataFrame.from_arrow(f). A complex column raises (no Arrow type).\n\n\n\n\n\n\n__len__()\n\nReturn len(self).\n\n\nUsage\nSource\n\n\n__len__()\n\n\n\n\n\n\nfrom_arrow()\n\nfrom_arrow(obj) -&gt; Frame\n\n\nUsage\nSource\n\n\nfrom_arrow(obj)\n\n\nConstruct a frame from an Arrow producer, adopting its buffers wherever a column’s frame layout is the Arrow layout (a single-batch producer on offset-0 boundaries), so construction copies only what it has to, nulls included.\nThis is the opt-in zero-copy frame path for Python-to-Python channels: past the zero-copy floor the frame crosses as one shared-memory region and is read in place, where a plain Arrow object pickles (type-exact, but a full copy). The frame reads back with the same values but normalized types: a chunked or sliced producer’s columns concatenate, uints widen, nanosecond timestamps rescale to microseconds, and the received value is a Frame, not the producer’s type.\n\n\nParameters\n\n\nobj: Any\n\nAny __arrow_c_stream__ producer: a pyarrow Table or RecordBatchReader, a polars DataFrame, a duckdb relation. A chunked table adopts after Table.combine_chunks().\n\n\n\n\n\nReturns\n\n\n The frame. An adopted column keeps the producer’s buffers alive\n\nfor the frame’s lifetime (numpy-view semantics: a frame from a 4 GB table pins it).\n\n\n\n\n\nRaises\n\n\n MizuError\n\nThe Arrow type has no portable equivalent (the error names the column), or the producer’s export failed.\n\n\n\n\n\nExamples\n&gt;&gt;&gt; import pyarrow as pa\n&gt;&gt;&gt; import pymizu\n&gt;&gt;&gt; with pymizu.Channel.create(\n...     \"\"\"\n... import pymizu\n... while True:\n...     x = ch.recv()\n...     if x is pymizu.CLOSED:\n...         break\n...     ch.send(x)\n... \"\"\"\n... ) as ch:\n...     f = pymizu.Frame.from_arrow(\n...         pa.table({\"x\": pa.array([1.5, None] * 100000)})\n...     )\n...     ch.send(f)\n...     echoed = pa.table(ch.recv(timeout=5))\n&gt;&gt;&gt; echoed.column(\"x\").null_count\n100000\n\n\n\n\n\n\nto_dict()\n\nto_dict() -&gt; dict\n\n\nUsage\nSource\n\n\nto_dict()\n\n\nThe frame as a dict of columns: numpy arrays for numeric columns (or memoryviews without numpy), datetime64 for Date / POSIXct, and list[str | None] for string and factor columns. Complex columns carry complex128 here (the Arrow export has no complex type).",
+    "objectID": "reference/pymizu.Channel.create.html#parameters",
+    "href": "reference/pymizu.Channel.create.html#parameters",
+    "title": "Channel.create()",
+    "section": "Parameters",
+    "text": "Parameters\n\n\npeer: str\n\nA Python source string, evaluated in the peer process with ch bound to the peer-side handle.\n\ncapacity: int = 16384\n\nRing capacity in slots; a power of two.\n\nslot_size: int = 256\n\nBytes per ring slot; a power of two. A payload of up to slot_size - 16 bytes fits in a slot.\n\narena_size: int = 4 * 1024 * 1024\n\nBytes of shared staging area for larger payloads.\n\nspin: bool = False\n\nBusy-wait rather than sleep while waiting.\n\nstartup_timeout: float = 30.0\n\nSeconds to wait for the peer to attach.\n\nlauncher: _Callable[[str], _Any] | None = None\n\nA callable(token) arranging for a Python process to run python -m pymizu.child &lt;token&gt;; the default is launcher() (spawns sys.executable directly). r_launcher() returns one spawning an R peer (the R package mizu)."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.create.html#returns",
+    "href": "reference/pymizu.Channel.create.html#returns",
+    "title": "Channel.create()",
+    "section": "Returns",
+    "text": "Returns\n\n\n The host-side channel handle."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.create.html#examples",
+    "href": "reference/pymizu.Channel.create.html#examples",
+    "title": "Channel.create()",
+    "section": "Examples",
+    "text": "Examples\n&gt;&gt;&gt; import pymizu\n&gt;&gt;&gt; with pymizu.Channel.create(\n...     \"\"\"\n... import pymizu\n... while True:\n...     x = ch.recv()\n...     if x is pymizu.CLOSED:\n...         break\n...     ch.send(x)\n... \"\"\"\n... ) as ch:\n...     ch.send([1, \"a\", None])\n...     received = ch.recv(timeout=5)\n&gt;&gt;&gt; received\n[1, 'a', None]"
+  },
+  {
+    "objectID": "reference/pymizu.Channel.alive.html",
+    "href": "reference/pymizu.Channel.alive.html",
+    "title": "Channel.alive()",
+    "section": "",
+    "text": "True while the peer process is alive.\n\n\nUsage\nSource\n\n\nChannel.alive()"
+  },
+  {
+    "objectID": "reference/pymizu.Channel.__aiter__.html",
+    "href": "reference/pymizu.Channel.__aiter__.html",
+    "title": "Channel.__aiter__()",
+    "section": "",
+    "text": "Yield received values until CLOSED or PEER_GONE.\n\n\nUsage\nSource\n\n\nChannel.__aiter__()\n\n\nEach value is awaited through recv_async(). No waiter stays armed between iterations. The next iteration drains any values that arrived in the meantime.\nA ForeignPayloadError ends the async for statement. A try/except inside the loop body cannot catch it. To skip the payload, wrap the whole loop and re-enter on the same channel. The channel remains usable, and the new iterator receives the next message."
+  },
+  {
+    "objectID": "reference/launcher.html#parameters",
+    "href": "reference/launcher.html#parameters",
+    "title": "launcher()",
+    "section": "Parameters",
+    "text": "Parameters\n\n\npython: str | None = None\n\nPath to the Python interpreter; the default is sys.executable.\n\nstdout: _Any = None\n\nForwarded to subprocess.Popen; the default inherits the console, where the peer’s error messages land.\n\nstderr: _Any = None\n\nForwarded to subprocess.Popen.",
     "crumbs": [
       "Reference",
       "Cross-language interop",
-      "Frame"
+      "launcher"
+    ]
+  },
+  {
+    "objectID": "reference/launcher.html#returns",
+    "href": "reference/launcher.html#returns",
+    "title": "launcher()",
+    "section": "Returns",
+    "text": "Returns\n\n\n A callable(token, slot=None) launcher for\n\nChannel.create() and Pool.create().",
+    "crumbs": [
+      "Reference",
+      "Cross-language interop",
+      "launcher"
+    ]
+  },
+  {
+    "objectID": "reference/launcher.html#examples",
+    "href": "reference/launcher.html#examples",
+    "title": "launcher()",
+    "section": "Examples",
+    "text": "Examples\nimport pymizu\n\nwith pymizu.Pool.create(\n    4, launcher=pymizu.launcher(stderr=\"worker.log\")\n) as pool:\n    print(pool.submit(abs, -1).collect())",
+    "crumbs": [
+      "Reference",
+      "Cross-language interop",
+      "launcher"
+    ]
+  },
+  {
+    "objectID": "reference/is_remote_error.html#returns",
+    "href": "reference/is_remote_error.html#returns",
+    "title": "is_remote_error()",
+    "section": "Returns",
+    "text": "Returns\n\n\n True for a received remote error, False otherwise.",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "is_remote_error"
+    ]
+  },
+  {
+    "objectID": "reference/current_rng.html#returns",
+    "href": "reference/current_rng.html#returns",
+    "title": "current_rng()",
+    "section": "Returns",
+    "text": "Returns\n\n\n The element’s own numpy.random.Generator inside a seeded map\n\nelement. None outside one.",
+    "crumbs": [
+      "Reference",
+      "Housekeeping",
+      "current_rng"
+    ]
+  },
+  {
+    "objectID": "reference/current_rng.html#raises",
+    "href": "reference/current_rng.html#raises",
+    "title": "current_rng()",
+    "section": "Raises",
+    "text": "Raises\n\n\n TypeError\n\nWhen numpy is not installed.",
+    "crumbs": [
+      "Reference",
+      "Housekeeping",
+      "current_rng"
+    ]
+  },
+  {
+    "objectID": "reference/current_rng.html#details",
+    "href": "reference/current_rng.html#details",
+    "title": "current_rng()",
+    "section": "Details",
+    "text": "Details\nThe first call in an element creates the generator from the map seed. Later calls in that element continue the same stream. This derivation is separate from the stdlib random stream. See Pool.map() for the seed format, reproducibility rules, and nested-task restriction.",
+    "crumbs": [
+      "Reference",
+      "Housekeeping",
+      "current_rng"
+    ]
+  },
+  {
+    "objectID": "reference/call.html#parameters",
+    "href": "reference/call.html#parameters",
+    "title": "call",
+    "section": "Parameters",
+    "text": "Parameters\n\n\nname: str | None = None\n\nA qualified name: \"mod.fn\" for Python workers, \"pkg::fn\" for R workers.\n\nargs: _Any = ()\n\nConstant positional arguments of the call.\n\nsource: str | None = None\n\nA source string in the workers’ language. Exactly one of name or source must be given.\n\nkwargs: _Any = {}\n\nConstant keyword arguments of the call.",
+    "crumbs": [
+      "Reference",
+      "Cross-language interop",
+      "call"
+    ]
+  },
+  {
+    "objectID": "reference/call.html#details",
+    "href": "reference/call.html#details",
+    "title": "call",
+    "section": "Details",
+    "text": "Details\nUnnamed arguments map to the positional list and keyword arguments to the named dict, matching R’s calling convention. Arguments must be portable values (the portable subset documented under Channel.send()). A non-portable argument raises DeclinedError at submit.\nA source= task evaluates in a fresh namespace with the keyword arguments bound as names and positional arguments bound as _1, _2, … The result is the trailing expression’s value, or None when the source ends with a statement.\nLarge arguments cross to foreign workers by reference rather than by copy. A fresh buffer argument past the zero-copy floor is written to shared memory once, and the worker reads a view over it. An argument that is already a shared view crosses as its name alone, so no bytes move. On a pool whose workers predate this mechanism, such a task fails at submit with an error naming the remedy.",
+    "crumbs": [
+      "Reference",
+      "Cross-language interop",
+      "call"
+    ]
+  },
+  {
+    "objectID": "reference/call.html#examples",
+    "href": "reference/call.html#examples",
+    "title": "call",
+    "section": "Examples",
+    "text": "Examples\nA spec task also runs on a normal (Python-worker) pool:\n&gt;&gt;&gt; import pymizu\n&gt;&gt;&gt; with pymizu.Pool.create(2) as pool:\n...     task = pool.submit(pymizu.call(\"math.sqrt\", 2.0))\n...     results = pool.collect_all([task], timeout=10)\n&gt;&gt;&gt; results\n[1.4142135623730951]",
+    "crumbs": [
+      "Reference",
+      "Cross-language interop",
+      "call"
+    ]
+  },
+  {
+    "objectID": "reference/TaskLostError.html",
+    "href": "reference/TaskLostError.html",
+    "title": "TaskLostError",
+    "section": "",
+    "text": "The task’s payload region vanished or could not be read before any worker ran it. No worker died.\n\n\nUsage\nSource\n\n\nTaskLostError()",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "TaskLostError"
+    ]
+  },
+  {
+    "objectID": "reference/Task.html#methods",
+    "href": "reference/Task.html#methods",
+    "title": "Task",
+    "section": "Methods",
+    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\n__await__()\nReturn an iterator to be used in await expression.\n\n\ncancel()\ncancel() -&gt; bool\n\n\ncollect()\ncollect(timeout=None) -&gt; value | sentinel\n\n\ncollect_async()\ncollect_async() -&gt; asyncio.Future\n\n\n\n\n\n\n\n__await__()\n\nReturn an iterator to be used in await expression.\n\n\nUsage\n\n\n__await__()\n\n\n\n\n\n\ncancel()\n\ncancel() -&gt; bool\n\n\nUsage\n\n\ncancel()\n\n\nAdvisory only, and never interrupts: a queued task is skipped, and a running one completes with its result dropped. Returns True when this call cancelled the task, False in every other case.\n\n\n\n\n\n\ncollect()\n\ncollect(timeout=None) -&gt; value | sentinel\n\n\nUsage\n\n\ncollect(timeout=None)\n\n\nWait up to timeout seconds (None indefinitely, 0 polls once) for the task to finish and return its result. A task error re-raises as pymizu.TaskError (carrying remote_type and detail), a cancellation as pymizu.CancelledError, a dead worker as pymizu.WorkerDiedError, and a lost result as pymizu.TaskLostError. Returns pymizu.TIMEOUT on expiry. A task is collected exactly once.\n\n\n\n\n\n\ncollect_async()\n\ncollect_async() -&gt; asyncio.Future\n\n\nUsage\n\n\ncollect_async()\n\n\nThe event-driven collect: an asyncio.Future that resolves with the task’s result (or raises the error collect() raises) when the result arrives, without blocking or polling. Cancelling the Future detaches the waiter, so a later blocking collect() works again, and never cancels the task (only cancel() does).",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "Task"
+    ]
+  },
+  {
+    "objectID": "reference/StringVector.html",
+    "href": "reference/StringVector.html",
+    "title": "StringVector",
+    "section": "",
+    "text": "A flat string sequence carrying R dimension and element labels.\n\n\nUsage\nSource\n\n\nStringVector(values=())\n\n\nValues are str or None, with None crossing as NA_character_. Set names on a vector, or set dim on a matrix or n-D array whose flat values are in column-major order. Set dimnames alongside dim, with optional axis_names for R’s names(dimnames(x)). Use either names or dim, not both.\nSlices, copies, pickle round trips, and other operations that build a new sequence drop all labels. A rebuilt sequence never inherits labels that no longer match its data.",
+    "crumbs": [
+      "Reference",
+      "Cross-language interop",
+      "StringVector"
+    ]
+  },
+  {
+    "objectID": "reference/StartupError.html",
+    "href": "reference/StartupError.html",
+    "title": "StartupError",
+    "section": "",
+    "text": "A channel peer or pool worker failed to attach within the startup timeout.\n\n\nUsage\nSource\n\n\nStartupError()",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "StartupError"
+    ]
+  },
+  {
+    "objectID": "reference/ShmError.html",
+    "href": "reference/ShmError.html",
+    "title": "ShmError",
+    "section": "",
+    "text": "A shared-memory region operation failed. Also an OSError: the failure is at the OS layer. Carries a ‘bytes’ attribute: the requested size of a region that was not created, None when a region was not opened.\n\n\nUsage\nSource\n\n\nShmError()",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "ShmError"
+    ]
+  },
+  {
+    "objectID": "reference/PreparedMap.html#parameters",
+    "href": "reference/PreparedMap.html#parameters",
+    "title": "PreparedMap",
+    "section": "Parameters",
+    "text": "Parameters\n\n\npool: pymizu.Pool\n\nThe Pool to run on.\n\nfn: _Callable[…, _Any]\n\nThe function to map, or a call spec, as for Pool.map().\n\nx: _Any\n\nThe data to map over. A Frame maps over its columns, as for Pool.map().\n\nargs: _Any = ()\n\nConstant positional arguments appended to every call.\n\nkwargs: dict | None = None\n\nConstant keyword arguments for every call.\n\nn_chunks: int | None = None\n\nOverrides the number of batches the elements are split into.\n\ntemplate: _Any = None\n\nAn example buffer declaring each result’s dtype and length, as for Pool.map().\n\nstream: bool = False\n\nStream slices of x instead of writing it to shared memory whole, as for Pool.map().",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "PreparedMap"
+    ]
+  },
+  {
+    "objectID": "reference/PreparedMap.html#examples",
+    "href": "reference/PreparedMap.html#examples",
+    "title": "PreparedMap",
+    "section": "Examples",
+    "text": "Examples\nRun a prepared map again with replacement data:\n\nimport numpy as np\nimport pymizu\n\nwith pymizu.Pool.create(2) as pool:\n    with pool.map_prepare(np.square, np.arange(4.0)) as pm:\n        first = pm.run().collect(timeout=10)\n        second = pm.run(np.array([4.0, -5.0, 6.0, 7.0])).collect(\n            timeout=10\n        )\nsecond\n\n[np.float64(16.0), np.float64(25.0), np.float64(36.0), np.float64(49.0)]",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "PreparedMap"
+    ]
+  },
+  {
+    "objectID": "reference/PreparedMap.html#methods",
+    "href": "reference/PreparedMap.html#methods",
+    "title": "PreparedMap",
+    "section": "Methods",
+    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\nclose()\nRelease the staged shared memory.\n\n\nrun()\nRun the prepared map once.\n\n\n\n\n\n\n\nclose()\n\nRelease the staged shared memory.\n\n\nUsage\nSource\n\n\nclose()\n\n\nSafe to call more than once; garbage collection releases it otherwise.\n\n\n\n\n\n\nrun()\n\nRun the prepared map once.\n\n\nUsage\nSource\n\n\nrun(\n    x=None,\n    *,\n    seed=None,\n    timeout=None,\n    collect=None,\n)\n\n\nParameters\n\n\nx: _Any = None\n\nReplacement data for this and later runs. If the staged and replacement arrays have the same dtype and length, the run copies the replacement into the existing region. Any other value is staged fresh. With stream=True, the staged data stays on the submitter and any replacement is sliced again. A length change with template stages fresh shared memory for the output area. A Frame that replaces a frame with the same number of columns keeps the staged map and swaps only the frame’s own shared memory, when both frames cross in shared memory. A different column count, a frame that is too small for shared memory on either side, or a change between a frame and any other value stages the map fresh.\n\nseed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None\n\nThe deterministic per-element seed for this run, as for Pool.map(). None runs unseeded. The seed travels with the run’s tasks, so changing it does not restage the map.\n\ntimeout: float | None = None\n\nSeconds to wait for submissions. None waits indefinitely. On expiry, the submitted tasks are cancelled and the run returns the TIMEOUT Sentinel without a handle. The handle’s collect(timeout) sets the collection deadline.\n\ncollect: str | None = None\n\n\"copy\" (the default) or \"view\", which requires template, as for Pool.map(). The choice is per run.\n\n\n\n\n\nReturns\n\n\n The run’s Map handle, or the TIMEOUT\n\nSentinel if submission times out.\n\n\n\n\n\nRaises\n\n\n ConcurrentUseError\n\nA concurrent run or submit from a second thread.\n\n\n\n\n\nDetails\nAfter a successful collection with collect=\"copy\", the next run reuses the staged data. After a view collection, timeout, error, or worker death, the next run stages fresh data.",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "PreparedMap"
+    ]
+  },
+  {
+    "objectID": "reference/Pool.html#attributes",
+    "href": "reference/Pool.html#attributes",
+    "title": "Pool",
+    "section": "Attributes",
+    "text": "Attributes\n\n\n\nName\nDescription\n\n\n\n\ntoken\nThe join token for worker/submitter attach.",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "Pool"
+    ]
+  },
+  {
+    "objectID": "reference/Pool.html#functions",
+    "href": "reference/Pool.html#functions",
+    "title": "Pool",
+    "section": "Functions",
+    "text": "Functions\n\n\n\nName\nDescription\n\n\n\n\nattach()\nAttach to a live pool as a submitter, by its join token.\n\n\ncollect_all()\nWait until every task is terminal.\n\n\ncollect_all_async()\nReturn an asyncio.Future that resolves when every task finishes.\n\n\ncollect_any()\nWait on several tasks.\n\n\ncollect_any_async()\nReturn an asyncio.Future for the first finished task.\n\n\ncreate()\nCreate a pool and spawn its worker processes.\n\n\ndestroy()\nTear down the pool handle immediately, without waiting.\n\n\ndump()\nA read-only debugging snapshot of the whole pool region (dict).\n\n\ninfo()\nA read-only snapshot of the pool’s state (dict).\n\n\nmap()\nMap fn over x on the pool.\n\n\nmap_prepare()\nStage a map for repeated runs and return a PreparedMap.\n\n\nretire()\nAsk the worker in slot to exit cleanly.\n\n\nspawn_workers()\nSpawn n additional workers and wait for them to join.\n\n\nstarmap()\nMap fn over x, unpacking each element as call arguments.\n\n\nstats()\nCumulative per-worker and per-submitter counters.\n\n\nstop()\nOrderly shutdown (controller only).\n\n\nsubmit()\nSubmit fn(*args, **kwargs) as a task; return a Task handle.\n\n\nsubmit_batch()\nSubmit one task per zero-arg callable in fns in one call.\n\n\ntrace()\nRegister a hook called as fn(event, id) at each task event.",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "Pool"
+    ]
+  },
+  {
+    "objectID": "reference/Map.html#methods",
+    "href": "reference/Map.html#methods",
+    "title": "Map",
+    "section": "Methods",
+    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\ncancel()\nStop the run: workers halt within about one batch.\n\n\ncollect()\nBlock for the map’s results.\n\n\ncollect_async()\nReturn an asyncio.Future for the results from collect().\n\n\n\n\n\n\n\ncancel()\n\nStop the run: workers halt within about one batch.\n\n\nUsage\nSource\n\n\ncancel()\n\n\nAdvisory, as Task.cancel(): the outstanding tasks are cancelled, so a queued task is skipped, and a running batch completes with its result dropped. A pending collect, blocking or async, ends with CancelledError. Safe to call more than once. A no-op on a collected handle.\n\n\n\n\n\n\ncollect()\n\nBlock for the map’s results.\n\n\nUsage\nSource\n\n\ncollect(timeout=None)\n\n\nFor a non-prepared map, successful collection with collect=\"copy\" releases its shared memory immediately. With collect=\"view\", the returned view takes ownership of the shared memory.\n\n\nParameters\n\n\ntimeout: float | None = None\n\nSeconds to wait for completion; None waits indefinitely. On expiry the outstanding work is cancelled and the TIMEOUT Sentinel is returned rather than raised.\n\n\n\n\n\nReturns\n\n\n Without template, a list of results in input order. With\n\ntemplate, the gathered output area as a numpy array (a memoryview without numpy) of shape (n, m), or (n,) for m == 1. A collect=\"copy\" result is independent and writable; a collect=\"view\" result is a read-only zero-copy view of that area. An empty map returns the empty result.\n\n\n\n\n\n\n\n\n\ncollect_async()\n\nReturn an asyncio.Future for the results from collect().\n\n\nUsage\nSource\n\n\ncollect_async()\n\n\nCollection does not block or poll. An element error rejects the Future with an indexed TaskError. Cancelling the Future detaches the waiter and leaves the map running. The handle can then be collected with collect(). Only cancel() cancels the map. A streaming map raises MizuError because its sliding task window advances in the blocking collect loop.",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "Map"
+    ]
+  },
+  {
+    "objectID": "reference/ForeignPayloadError.html",
+    "href": "reference/ForeignPayloadError.html",
+    "title": "ForeignPayloadError",
+    "section": "",
+    "text": "A received payload in a language-private or unrecognized format: the peer sent a value outside the portable interchange subset. The message is consumed, so the ring is never blocked, and under recv_async() only the Future waiting on that message rejects.\n\n\nUsage\nSource\n\n\nForeignPayloadError()",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "ForeignPayloadError"
     ]
   },
   {
@@ -862,366 +919,441 @@
     ]
   },
   {
-    "objectID": "reference/ForeignPayloadError.html",
-    "href": "reference/ForeignPayloadError.html",
-    "title": "ForeignPayloadError",
-    "section": "",
-    "text": "A received payload in a language-private or unrecognized format: the peer sent a value outside the portable interchange subset. The message is consumed, so the ring is never blocked, and under recv_async() only the Future waiting on that message rejects.\n\n\nUsage\nSource\n\n\nForeignPayloadError()",
+    "objectID": "reference/Factor.html#parameters",
+    "href": "reference/Factor.html#parameters",
+    "title": "Factor",
+    "section": "Parameters",
+    "text": "Parameters\n\n\nvalues: _Iterable[str | None]\n\nThe labels: an iterable of str or None.\n\nlevels: _Iterable[str] | None = None\n\nThe categories, in order. Defaults to the sorted unique labels. A label that is not a level raises ValueError.\n\nordered: bool = False\n\nWhether the levels are ordered, as R’s ordered().\n\nnames: _Iterable[str | None] | None = None\n\nElement names: one str or None per element.",
     "crumbs": [
       "Reference",
-      "Outcomes and errors",
-      "ForeignPayloadError"
+      "Cross-language interop",
+      "Factor"
     ]
   },
   {
-    "objectID": "reference/Map.html#methods",
-    "href": "reference/Map.html#methods",
-    "title": "Map",
-    "section": "Methods",
-    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\ncancel()\nStop the run: workers halt within about one batch.\n\n\ncollect()\nBlock for the map’s results.\n\n\ncollect_async()\nReturn an asyncio.Future for the results from collect().\n\n\n\n\n\n\n\ncancel()\n\nStop the run: workers halt within about one batch.\n\n\nUsage\nSource\n\n\ncancel()\n\n\nAdvisory, as Task.cancel(): the outstanding tasks are cancelled, so a queued task is skipped, and a running batch completes with its result dropped. A pending collect, blocking or async, ends with CancelledError. Safe to call more than once. A no-op on a collected handle.\n\n\n\n\n\n\ncollect()\n\nBlock for the map’s results.\n\n\nUsage\nSource\n\n\ncollect(timeout=None)\n\n\nFor a non-prepared map, successful collection with collect=\"copy\" releases its shared memory immediately. With collect=\"view\", the returned view takes ownership of the shared memory.\n\n\nParameters\n\n\ntimeout: float | None = None\n\nSeconds to wait for completion; None waits indefinitely. On expiry the outstanding work is cancelled and the TIMEOUT Sentinel is returned rather than raised.\n\n\n\n\n\nReturns\n\n\n Without template, a list of results in input order. With\n\ntemplate, the gathered output area as a numpy array (a memoryview without numpy) of shape (n, m), or (n,) for m == 1. A collect=\"copy\" result is independent and writable; a collect=\"view\" result is a read-only zero-copy view of that area. An empty map returns the empty result.\n\n\n\n\n\n\n\n\n\ncollect_async()\n\nReturn an asyncio.Future for the results from collect().\n\n\nUsage\nSource\n\n\ncollect_async()\n\n\nCollection does not block or poll. An element error rejects the Future with an indexed TaskError. Cancelling the Future detaches the waiter and leaves the map running. The handle can then be collected with collect(). Only cancel() cancels the map. A streaming map raises MizuError because its sliding task window advances in the blocking collect loop.",
+    "objectID": "reference/Factor.html#examples",
+    "href": "reference/Factor.html#examples",
+    "title": "Factor",
+    "section": "Examples",
+    "text": "Examples\n\nimport pymizu\n\nf = pymizu.Factor([\"lo\", \"hi\", None, \"lo\"], levels=[\"lo\", \"mid\", \"hi\"])\nlist(f)\n\n['lo', 'hi', None, 'lo']\n\n\n\nlist(f.codes), f.levels\n\n([0, 2, -1, 0], ('lo', 'mid', 'hi'))",
     "crumbs": [
       "Reference",
-      "Task pools",
-      "Map"
+      "Cross-language interop",
+      "Factor"
     ]
   },
   {
-    "objectID": "reference/Pool.html#attributes",
-    "href": "reference/Pool.html#attributes",
-    "title": "Pool",
+    "objectID": "reference/Factor.html#attributes",
+    "href": "reference/Factor.html#attributes",
+    "title": "Factor",
     "section": "Attributes",
-    "text": "Attributes\n\n\n\nName\nDescription\n\n\n\n\ntoken\nThe join token for worker/submitter attach.",
+    "text": "Attributes\n\n\n\nName\nDescription\n\n\n\n\ncodes\nZero-based positions into levels, with -1 for NA.\n\n\nlevels\nThe categories, in order.\n\n\nnames\nThe element names, or None.\n\n\nordered\nWhether the levels are ordered.",
     "crumbs": [
       "Reference",
-      "Task pools",
-      "Pool"
+      "Cross-language interop",
+      "Factor"
     ]
   },
   {
-    "objectID": "reference/Pool.html#functions",
-    "href": "reference/Pool.html#functions",
-    "title": "Pool",
+    "objectID": "reference/Factor.html#functions",
+    "href": "reference/Factor.html#functions",
+    "title": "Factor",
     "section": "Functions",
-    "text": "Functions\n\n\n\nName\nDescription\n\n\n\n\nattach()\nAttach to a live pool as a submitter, by its join token.\n\n\ncollect_all()\nWait until every task is terminal.\n\n\ncollect_all_async()\nReturn an asyncio.Future that resolves when every task finishes.\n\n\ncollect_any()\nWait on several tasks.\n\n\ncollect_any_async()\nReturn an asyncio.Future for the first finished task.\n\n\ncreate()\nCreate a pool and spawn its worker processes.\n\n\ndestroy()\nTear down the pool handle immediately, without waiting.\n\n\ndump()\nA read-only debugging snapshot of the whole pool region (dict).\n\n\ninfo()\nA read-only snapshot of the pool’s state (dict).\n\n\nmap()\nMap fn over x on the pool.\n\n\nmap_prepare()\nStage a map for repeated runs and return a PreparedMap.\n\n\nretire()\nAsk the worker in slot to exit cleanly.\n\n\nspawn_workers()\nSpawn n additional workers and wait for them to join.\n\n\nstarmap()\nMap fn over x, unpacking each element as call arguments.\n\n\nstats()\nCumulative per-worker and per-submitter counters.\n\n\nstop()\nOrderly shutdown (controller only).\n\n\nsubmit()\nSubmit fn(*args, **kwargs) as a task; return a Task handle.\n\n\nsubmit_batch()\nSubmit one task per zero-arg callable in fns in one call.\n\n\ntrace()\nRegister a hook called as fn(event, id) at each task event.",
+    "text": "Functions\n\n\n\nName\nDescription\n\n\n\n\n__arrow_c_array__()\nExport as an Arrow dictionary array.\n\n\ncount()\nThe number of elements equal to value.\n\n\nfrom_codes()\nBuild a factor from zero-based codes.\n\n\nindex()\nThe position of the first element equal to value.\n\n\nto_list()\nThe labels as a list.",
     "crumbs": [
       "Reference",
-      "Task pools",
-      "Pool"
+      "Cross-language interop",
+      "Factor"
     ]
   },
   {
-    "objectID": "reference/PreparedMap.html#parameters",
-    "href": "reference/PreparedMap.html#parameters",
-    "title": "PreparedMap",
-    "section": "Parameters",
-    "text": "Parameters\n\n\npool: pymizu.Pool\n\nThe Pool to run on.\n\nfn: _Callable[…, _Any]\n\nThe function to map, or a call spec, as for Pool.map().\n\nx: _Any\n\nThe data to map over. A Frame maps over its columns, as for Pool.map().\n\nargs: _Any = ()\n\nConstant positional arguments appended to every call.\n\nkwargs: dict | None = None\n\nConstant keyword arguments for every call.\n\nn_chunks: int | None = None\n\nOverrides the number of batches the elements are split into.\n\ntemplate: _Any = None\n\nAn example buffer declaring each result’s dtype and length, as for Pool.map().\n\nstream: bool = False\n\nStream slices of x instead of writing it to shared memory whole, as for Pool.map().",
-    "crumbs": [
-      "Reference",
-      "Task pools",
-      "PreparedMap"
-    ]
-  },
-  {
-    "objectID": "reference/PreparedMap.html#examples",
-    "href": "reference/PreparedMap.html#examples",
-    "title": "PreparedMap",
-    "section": "Examples",
-    "text": "Examples\nRun a prepared map again with replacement data:\n\nimport numpy as np\nimport pymizu\n\nwith pymizu.Pool.create(2) as pool:\n    with pool.map_prepare(np.square, np.arange(4.0)) as pm:\n        first = pm.run().collect(timeout=10)\n        second = pm.run(np.array([4.0, -5.0, 6.0, 7.0])).collect(\n            timeout=10\n        )\nsecond\n\n[np.float64(16.0), np.float64(25.0), np.float64(36.0), np.float64(49.0)]",
-    "crumbs": [
-      "Reference",
-      "Task pools",
-      "PreparedMap"
-    ]
-  },
-  {
-    "objectID": "reference/PreparedMap.html#methods",
-    "href": "reference/PreparedMap.html#methods",
-    "title": "PreparedMap",
+    "objectID": "reference/Frame.html#methods",
+    "href": "reference/Frame.html#methods",
+    "title": "Frame",
     "section": "Methods",
-    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\nclose()\nRelease the staged shared memory.\n\n\nrun()\nRun the prepared map once.\n\n\n\n\n\n\n\nclose()\n\nRelease the staged shared memory.\n\n\nUsage\nSource\n\n\nclose()\n\n\nSafe to call more than once; garbage collection releases it otherwise.\n\n\n\n\n\n\nrun()\n\nRun the prepared map once.\n\n\nUsage\nSource\n\n\nrun(\n    x=None,\n    *,\n    seed=None,\n    timeout=None,\n    collect=None,\n)\n\n\nParameters\n\n\nx: _Any = None\n\nReplacement data for this and later runs. If the staged and replacement arrays have the same dtype and length, the run copies the replacement into the existing region. Any other value is staged fresh. With stream=True, the staged data stays on the submitter and any replacement is sliced again. A length change with template stages fresh shared memory for the output area. A Frame that replaces a frame with the same number of columns keeps the staged map and swaps only the frame’s own shared memory, when both frames cross in shared memory. A different column count, a frame that is too small for shared memory on either side, or a change between a frame and any other value stages the map fresh.\n\nseed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None\n\nThe deterministic per-element seed for this run, as for Pool.map(). None runs unseeded. The seed travels with the run’s tasks, so changing it does not restage the map.\n\ntimeout: float | None = None\n\nSeconds to wait for submissions. None waits indefinitely. On expiry, the submitted tasks are cancelled and the run returns the TIMEOUT Sentinel without a handle. The handle’s collect(timeout) sets the collection deadline.\n\ncollect: str | None = None\n\n\"copy\" (the default) or \"view\", which requires template, as for Pool.map(). The choice is per run.\n\n\n\n\n\nReturns\n\n\n The run’s Map handle, or the TIMEOUT\n\nSentinel if submission times out.\n\n\n\n\n\nRaises\n\n\n ConcurrentUseError\n\nA concurrent run or submit from a second thread.\n\n\n\n\n\nDetails\nAfter a successful collection with collect=\"copy\", the next run reuses the staged data. After a view collection, timeout, error, or worker death, the next run stages fresh data.",
-    "crumbs": [
-      "Reference",
-      "Task pools",
-      "PreparedMap"
-    ]
-  },
-  {
-    "objectID": "reference/ShmError.html",
-    "href": "reference/ShmError.html",
-    "title": "ShmError",
-    "section": "",
-    "text": "A shared-memory region operation failed. Also an OSError: the failure is at the OS layer. Carries a ‘bytes’ attribute: the requested size of a region that was not created, None when a region was not opened.\n\n\nUsage\nSource\n\n\nShmError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "ShmError"
-    ]
-  },
-  {
-    "objectID": "reference/StartupError.html",
-    "href": "reference/StartupError.html",
-    "title": "StartupError",
-    "section": "",
-    "text": "A channel peer or pool worker failed to attach within the startup timeout.\n\n\nUsage\nSource\n\n\nStartupError()",
-    "crumbs": [
-      "Reference",
-      "Outcomes and errors",
-      "StartupError"
-    ]
-  },
-  {
-    "objectID": "reference/StringVector.html",
-    "href": "reference/StringVector.html",
-    "title": "StringVector",
-    "section": "",
-    "text": "A flat string sequence carrying R dimension and element labels.\n\n\nUsage\nSource\n\n\nStringVector(values=())\n\n\nValues are str or None, with None crossing as NA_character_. Set names on a vector, or set dim on a matrix or n-D array whose flat values are in column-major order. Set dimnames alongside dim, with optional axis_names for R’s names(dimnames(x)). Use either names or dim, not both.\nSlices, copies, pickle round trips, and other operations that build a new sequence drop all labels. A rebuilt sequence never inherits labels that no longer match its data.",
+    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\n__arrow_c_stream__()\narrow_c_stream(requested_schema=None) -&gt; capsule\n\n\n__len__()\nReturn len(self).\n\n\nfrom_arrow()\nfrom_arrow(obj) -&gt; Frame\n\n\nto_dict()\nto_dict() -&gt; dict\n\n\n\n\n\n\n\n__arrow_c_stream__()\n\narrow_c_stream(requested_schema=None) -&gt; capsule\n\n\nUsage\nSource\n\n\n__arrow_c_stream__(requested_schema=None)\n\n\nThe Arrow C Stream Interface export: the frame as one struct batch. Consumers take it in one line: pl.from_arrow(f), pa.table(f), or pd.DataFrame.from_arrow(f). A complex column raises (no Arrow type).\n\n\n\n\n\n\n__len__()\n\nReturn len(self).\n\n\nUsage\nSource\n\n\n__len__()\n\n\n\n\n\n\nfrom_arrow()\n\nfrom_arrow(obj) -&gt; Frame\n\n\nUsage\nSource\n\n\nfrom_arrow(obj)\n\n\nConstruct a frame from an Arrow producer, adopting its buffers wherever a column’s frame layout is the Arrow layout (a single-batch producer on offset-0 boundaries), so construction copies only what it has to, nulls included.\nThis is the opt-in zero-copy frame path for Python-to-Python channels: past the zero-copy floor the frame crosses as one shared-memory region and is read in place, where a plain Arrow object pickles (type-exact, but a full copy). The frame reads back with the same values but normalized types: a chunked or sliced producer’s columns concatenate, uints widen, nanosecond timestamps rescale to microseconds, and the received value is a Frame, not the producer’s type.\n\n\nParameters\n\n\nobj: Any\n\nAny __arrow_c_stream__ producer: a pyarrow Table or RecordBatchReader, a polars DataFrame, a duckdb relation. A chunked table adopts after Table.combine_chunks().\n\n\n\n\n\nReturns\n\n\n The frame. An adopted column keeps the producer’s buffers alive\n\nfor the frame’s lifetime (numpy-view semantics: a frame from a 4 GB table pins it).\n\n\n\n\n\nRaises\n\n\n MizuError\n\nThe Arrow type has no portable equivalent (the error names the column), or the producer’s export failed.\n\n\n\n\n\nExamples\n&gt;&gt;&gt; import pyarrow as pa\n&gt;&gt;&gt; import pymizu\n&gt;&gt;&gt; with pymizu.Channel.create(\n...     \"\"\"\n... import pymizu\n... while True:\n...     x = ch.recv()\n...     if x is pymizu.CLOSED:\n...         break\n...     ch.send(x)\n... \"\"\"\n... ) as ch:\n...     f = pymizu.Frame.from_arrow(\n...         pa.table({\"x\": pa.array([1.5, None] * 100000)})\n...     )\n...     ch.send(f)\n...     echoed = pa.table(ch.recv(timeout=5))\n&gt;&gt;&gt; echoed.column(\"x\").null_count\n100000\n\n\n\n\n\n\nto_dict()\n\nto_dict() -&gt; dict\n\n\nUsage\nSource\n\n\nto_dict()\n\n\nThe frame as a dict of columns: numpy arrays for numeric columns (or memoryviews without numpy), datetime64 for Date / POSIXct, and list[str | None] for string and factor columns. Complex columns carry complex128 here (the Arrow export has no complex type).",
     "crumbs": [
       "Reference",
       "Cross-language interop",
-      "StringVector"
+      "Frame"
     ]
   },
   {
-    "objectID": "reference/Task.html#methods",
-    "href": "reference/Task.html#methods",
-    "title": "Task",
+    "objectID": "reference/MizuError.html",
+    "href": "reference/MizuError.html",
+    "title": "MizuError",
+    "section": "",
+    "text": "Base class for all pymizu errors.\n\n\nUsage\nSource\n\n\nMizuError()",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "MizuError"
+    ]
+  },
+  {
+    "objectID": "reference/PoolExecutor.html#parameters",
+    "href": "reference/PoolExecutor.html#parameters",
+    "title": "PoolExecutor",
+    "section": "Parameters",
+    "text": "Parameters\n\n\npool: pymizu.Pool\n\nThe pool to wrap. Its lifetime stays with its owner unless stop_pool is set, in which case shutdown() stops it.\n\nstop_pool: bool = False\n\nWhen True, shutdown() stops the wrapped pool.",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "PoolExecutor"
+    ]
+  },
+  {
+    "objectID": "reference/PoolExecutor.html#notes",
+    "href": "reference/PoolExecutor.html#notes",
+    "title": "PoolExecutor",
+    "section": "Notes",
+    "text": "Notes\nsubmit() and the stdlib map() are thread-safe. An internal lock serializes the single-producer pool handle. Use this adapter when several threads submit to one pool.\nTask failures raise pymizu.TaskError. Future.running() always returns False because futures resolve at completion. Cancellation follows Task.cancel() and never interrupts a running task. shutdown(cancel_futures=True) cancels every outstanding future because the pool cannot distinguish queued from running tasks. A running task completes, but its result is discarded.\nAn internal error, such as another caller stopping the wrapped pool, fails every outstanding future. Later submissions raise instead of queueing work.\nFutures resolve, and add_done_callback callbacks run, on pymizu’s listener thread. Keep callbacks short. Never block a callback on the pool itself. If the result table is full, submit() waits for the executor to collect a result. A submission from a listener-thread done callback raises SlotsExhaustedError because waiting there would deadlock the drain.\nmap() honors chunksize and buffersize like ProcessPoolExecutor. For bulk maps, Pool.map is faster.",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "PoolExecutor"
+    ]
+  },
+  {
+    "objectID": "reference/PoolExecutor.html#examples",
+    "href": "reference/PoolExecutor.html#examples",
+    "title": "PoolExecutor",
+    "section": "Examples",
+    "text": "Examples\nUse as a concurrent.futures.Executor:\n\nimport pymizu\n\nwith pymizu.PoolExecutor.create(2) as ex:\n    futures = [ex.submit(pow, 2, i) for i in range(4)]\n    results = [f.result() for f in futures]\nresults\n\n[1, 2, 4, 8]",
+    "crumbs": [
+      "Reference",
+      "Task pools",
+      "PoolExecutor"
+    ]
+  },
+  {
+    "objectID": "reference/PoolExecutor.html#methods",
+    "href": "reference/PoolExecutor.html#methods",
+    "title": "PoolExecutor",
     "section": "Methods",
-    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\n__await__()\nReturn an iterator to be used in await expression.\n\n\ncancel()\ncancel() -&gt; bool\n\n\ncollect()\ncollect(timeout=None) -&gt; value | sentinel\n\n\ncollect_async()\ncollect_async() -&gt; asyncio.Future\n\n\n\n\n\n\n\n__await__()\n\nReturn an iterator to be used in await expression.\n\n\nUsage\n\n\n__await__()\n\n\n\n\n\n\ncancel()\n\ncancel() -&gt; bool\n\n\nUsage\n\n\ncancel()\n\n\nAdvisory only, and never interrupts: a queued task is skipped, and a running one completes with its result dropped. Returns True when this call cancelled the task, False in every other case.\n\n\n\n\n\n\ncollect()\n\ncollect(timeout=None) -&gt; value | sentinel\n\n\nUsage\n\n\ncollect(timeout=None)\n\n\nWait up to timeout seconds (None indefinitely, 0 polls once) for the task to finish and return its result. A task error re-raises as pymizu.TaskError (carrying remote_type and detail), a cancellation as pymizu.CancelledError, a dead worker as pymizu.WorkerDiedError, and a lost result as pymizu.TaskLostError. Returns pymizu.TIMEOUT on expiry. A task is collected exactly once.\n\n\n\n\n\n\ncollect_async()\n\ncollect_async() -&gt; asyncio.Future\n\n\nUsage\n\n\ncollect_async()\n\n\nThe event-driven collect: an asyncio.Future that resolves with the task’s result (or raises the error collect() raises) when the result arrives, without blocking or polling. Cancelling the Future detaches the waiter, so a later blocking collect() works again, and never cancels the task (only cancel() does).",
+    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\ncreate()\nSpawn an owned pool and wrap it.\n\n\nmap()\nReturn an iterator applying fn to every zipped input element.\n\n\nshutdown()\nShut down the executor.\n\n\nsubmit()\nSchedule fn(*args, **kwargs) on the pool.\n\n\n\n\n\n\n\ncreate()\n\nSpawn an owned pool and wrap it.\n\n\nUsage\nSource\n\n\ncreate(\n    n_workers=1,\n    **pool_kwargs,\n)\n\n\nCalls Pool.create() with n_workers and pool_kwargs; shutdown() stops the pool.\n\n\nParameters\n\n\nn_workers: int = 1\n\nNumber of worker processes for the pool.\n\npool_kwargs: _Any = {}\n\nForwarded to Pool.create().\n\n\n\n\n\nReturns\n\n\n A PoolExecutor wrapping the spawned pool.\n\n\n\n\n\n\n\n\n\n\n\nmap()\n\nReturn an iterator applying fn to every zipped input element.\n\n\nUsage\nSource\n\n\nmap(\n    fn,\n    *iterables,\n    timeout=None,\n    chunksize=1,\n    buffersize=None,\n)\n\n\nParameters\n\n\nfn: _Callable[…, T]\n\nThe callable to run.\n\niterables: _Any = ()\n\nOne or more iterables, zipped lazily as for the built-in map.\n\ntimeout: float | None = None\n\nOne overall deadline for generating the result iterator, in seconds; None means no limit.\n\nchunksize: int = 1\n\nElements per submitted task. Values greater than one use chunk tasks; the default submits one task per element.\n\nbuffersize: int | None = None\n\nMaximum submitted tasks whose results have not been yielded. None collects all inputs eagerly; a positive value bounds pending tasks and consumes the input lazily.\n\n\n\n\n\nReturns\n\n\n An iterator of results in input order. An error in a chunk\n\ndiscards that chunk’s earlier results, matching ProcessPoolExecutor.\n\n\n\n\n\n\n\n\n\nshutdown()\n\nShut down the executor.\n\n\nUsage\nSource\n\n\nshutdown(\n    wait=True,\n    *,\n    cancel_futures=False,\n)\n\n\nParameters\n\n\nwait: bool = True\n\nWait for the outstanding futures.\n\ncancel_futures: bool = False\n\nCancel the not-yet-started futures. Stops the pool only when stop_pool was set.\n\n\n\n\n\n\n\n\n\nsubmit()\n\nSchedule fn(*args, **kwargs) on the pool.\n\n\nUsage\nSource\n\n\nsubmit(\n    fn,\n    /,\n    *args,\n    **kwargs,\n)\n\n\nParameters\n\n\nfn: _Callable[P, T]\n\nThe callable to run.\n\nargs: P.args = ()\n\nPositional arguments for fn.\n\nkwargs: P.kwargs = {}\n\nKeyword arguments for fn.\n\n\n\n\n\nReturns\n\n\n A concurrent.futures.Future resolving with the result.\n\n\n\n\n\n\n\nRaises\n\n\n RuntimeError\n\nAfter shutdown.\n\n pymizu.MizuError\n\nThe internal failure that broke the executor (every outstanding future failed with it).",
     "crumbs": [
       "Reference",
       "Task pools",
-      "Task"
+      "PoolExecutor"
     ]
   },
   {
-    "objectID": "reference/TaskLostError.html",
-    "href": "reference/TaskLostError.html",
-    "title": "TaskLostError",
-    "section": "",
-    "text": "The task’s payload region vanished or could not be read before any worker ran it. No worker died.\n\n\nUsage\nSource\n\n\nTaskLostError()",
+    "objectID": "reference/Sentinel.html#methods",
+    "href": "reference/Sentinel.html#methods",
+    "title": "Sentinel",
+    "section": "Methods",
+    "text": "Methods\n\n\n\nName\nDescription\n\n\n\n\n__repr__()\nReturn repr(self).\n\n\n\n\n\n\n\n__repr__()\n\nReturn repr(self).\n\n\nUsage\nSource\n\n\n__repr__()",
     "crumbs": [
       "Reference",
       "Outcomes and errors",
-      "TaskLostError"
+      "Sentinel"
     ]
   },
   {
-    "objectID": "reference/call.html#parameters",
-    "href": "reference/call.html#parameters",
-    "title": "call",
-    "section": "Parameters",
-    "text": "Parameters\n\n\nname: str | None = None\n\nA qualified name: \"mod.fn\" for Python workers, \"pkg::fn\" for R workers.\n\nargs: _Any = ()\n\nConstant positional arguments of the call.\n\nsource: str | None = None\n\nA source string in the workers’ language. Exactly one of name or source must be given.\n\nkwargs: _Any = {}\n\nConstant keyword arguments of the call.",
-    "crumbs": [
-      "Reference",
-      "Cross-language interop",
-      "call"
-    ]
-  },
-  {
-    "objectID": "reference/call.html#details",
-    "href": "reference/call.html#details",
-    "title": "call",
-    "section": "Details",
-    "text": "Details\nUnnamed arguments map to the positional list and keyword arguments to the named dict, matching R’s calling convention. Arguments must be portable values (the portable subset documented under Channel.send()). A non-portable argument raises DeclinedError at submit.\nA source= task evaluates in a fresh namespace with the keyword arguments bound as names and positional arguments bound as _1, _2, … The result is the trailing expression’s value, or None when the source ends with a statement.\nLarge arguments cross to foreign workers by reference rather than by copy. A fresh buffer argument past the zero-copy floor is written to shared memory once, and the worker reads a view over it. An argument that is already a shared view crosses as its name alone, so no bytes move. On a pool whose workers predate this mechanism, such a task fails at submit with an error naming the remedy.",
-    "crumbs": [
-      "Reference",
-      "Cross-language interop",
-      "call"
-    ]
-  },
-  {
-    "objectID": "reference/call.html#examples",
-    "href": "reference/call.html#examples",
-    "title": "call",
-    "section": "Examples",
-    "text": "Examples\nA spec task also runs on a normal (Python-worker) pool:\n&gt;&gt;&gt; import pymizu\n&gt;&gt;&gt; with pymizu.Pool.create(2) as pool:\n...     task = pool.submit(pymizu.call(\"math.sqrt\", 2.0))\n...     results = pool.collect_all([task], timeout=10)\n&gt;&gt;&gt; results\n[1.4142135623730951]",
-    "crumbs": [
-      "Reference",
-      "Cross-language interop",
-      "call"
-    ]
-  },
-  {
-    "objectID": "reference/current_rng.html#returns",
-    "href": "reference/current_rng.html#returns",
-    "title": "current_rng()",
-    "section": "Returns",
-    "text": "Returns\n\n\n The element’s own numpy.random.Generator inside a seeded map\n\nelement. None outside one.",
-    "crumbs": [
-      "Reference",
-      "Housekeeping",
-      "current_rng"
-    ]
-  },
-  {
-    "objectID": "reference/current_rng.html#raises",
-    "href": "reference/current_rng.html#raises",
-    "title": "current_rng()",
-    "section": "Raises",
-    "text": "Raises\n\n\n TypeError\n\nWhen numpy is not installed.",
-    "crumbs": [
-      "Reference",
-      "Housekeeping",
-      "current_rng"
-    ]
-  },
-  {
-    "objectID": "reference/current_rng.html#details",
-    "href": "reference/current_rng.html#details",
-    "title": "current_rng()",
-    "section": "Details",
-    "text": "Details\nThe first call in an element creates the generator from the map seed. Later calls in that element continue the same stream. This derivation is separate from the stdlib random stream. See Pool.map() for the seed format, reproducibility rules, and nested-task restriction.",
-    "crumbs": [
-      "Reference",
-      "Housekeeping",
-      "current_rng"
-    ]
-  },
-  {
-    "objectID": "reference/is_remote_error.html#returns",
-    "href": "reference/is_remote_error.html#returns",
-    "title": "is_remote_error()",
-    "section": "Returns",
-    "text": "Returns\n\n\n True for a received remote error, False otherwise.",
+    "objectID": "reference/SlotsExhaustedError.html",
+    "href": "reference/SlotsExhaustedError.html",
+    "title": "SlotsExhaustedError",
+    "section": "",
+    "text": "Pool.submit() found no free result slot: too many outstanding (uncollected) tasks.\n\n\nUsage\nSource\n\n\nSlotsExhaustedError()",
     "crumbs": [
       "Reference",
       "Outcomes and errors",
-      "is_remote_error"
+      "SlotsExhaustedError"
     ]
   },
   {
-    "objectID": "reference/launcher.html#parameters",
-    "href": "reference/launcher.html#parameters",
-    "title": "launcher()",
-    "section": "Parameters",
-    "text": "Parameters\n\n\npython: str | None = None\n\nPath to the Python interpreter; the default is sys.executable.\n\nstdout: _Any = None\n\nForwarded to subprocess.Popen; the default inherits the console, where the peer’s error messages land.\n\nstderr: _Any = None\n\nForwarded to subprocess.Popen.",
+    "objectID": "reference/StoppedError.html",
+    "href": "reference/StoppedError.html",
+    "title": "StoppedError",
+    "section": "",
+    "text": "The pool is stopped; no further submission is possible.\n\n\nUsage\nSource\n\n\nStoppedError()",
     "crumbs": [
       "Reference",
-      "Cross-language interop",
-      "launcher"
+      "Outcomes and errors",
+      "StoppedError"
     ]
   },
   {
-    "objectID": "reference/launcher.html#returns",
-    "href": "reference/launcher.html#returns",
-    "title": "launcher()",
-    "section": "Returns",
-    "text": "Returns\n\n\n A callable(token, slot=None) launcher for\n\nChannel.create() and Pool.create().",
+    "objectID": "reference/SubmitTimeoutError.html",
+    "href": "reference/SubmitTimeoutError.html",
+    "title": "SubmitTimeoutError",
+    "section": "",
+    "text": "Pool.submit() timed out waiting for injection-ring space. Also a TimeoutError.\n\n\nUsage\nSource\n\n\nSubmitTimeoutError()",
     "crumbs": [
       "Reference",
-      "Cross-language interop",
-      "launcher"
+      "Outcomes and errors",
+      "SubmitTimeoutError"
     ]
   },
   {
-    "objectID": "reference/launcher.html#examples",
-    "href": "reference/launcher.html#examples",
-    "title": "launcher()",
-    "section": "Examples",
-    "text": "Examples\nimport pymizu\n\nwith pymizu.Pool.create(\n    4, launcher=pymizu.launcher(stderr=\"worker.log\")\n) as pool:\n    print(pool.submit(abs, -1).collect())",
+    "objectID": "reference/TaskError.html",
+    "href": "reference/TaskError.html",
+    "title": "TaskError",
+    "section": "",
+    "text": "The task callable raised. Carries ‘remote_type’ and ‘detail’ attributes describing the worker-side exception.\n\n\nUsage\nSource\n\n\nTaskError()",
     "crumbs": [
       "Reference",
-      "Cross-language interop",
-      "launcher"
+      "Outcomes and errors",
+      "TaskError"
     ]
   },
   {
-    "objectID": "reference/pymizu.Channel.__aiter__.html",
-    "href": "reference/pymizu.Channel.__aiter__.html",
-    "title": "Channel.__aiter__()",
+    "objectID": "reference/WorkerDiedError.html",
+    "href": "reference/WorkerDiedError.html",
+    "title": "WorkerDiedError",
     "section": "",
-    "text": "Yield received values until CLOSED or PEER_GONE.\n\n\nUsage\nSource\n\n\nChannel.__aiter__()\n\n\nEach value is awaited through recv_async(). No waiter stays armed between iterations. The next iteration drains any values that arrived in the meantime.\nA ForeignPayloadError ends the async for statement. A try/except inside the loop body cannot catch it. To skip the payload, wrap the whole loop and re-enter on the same channel. The channel remains usable, and the new iterator receives the next message."
+    "text": "The executing worker died mid-task. Carries ‘slot’ and ‘pid’ attributes identifying the worker.\n\n\nUsage\nSource\n\n\nWorkerDiedError()",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "WorkerDiedError"
+    ]
   },
   {
-    "objectID": "reference/pymizu.Channel.alive.html",
-    "href": "reference/pymizu.Channel.alive.html",
-    "title": "Channel.alive()",
-    "section": "",
-    "text": "True while the peer process is alive.\n\n\nUsage\nSource\n\n\nChannel.alive()"
-  },
-  {
-    "objectID": "reference/pymizu.Channel.create.html#parameters",
-    "href": "reference/pymizu.Channel.create.html#parameters",
-    "title": "Channel.create()",
-    "section": "Parameters",
-    "text": "Parameters\n\n\npeer: str\n\nA Python source string, evaluated in the peer process with ch bound to the peer-side handle.\n\ncapacity: int = 16384\n\nRing capacity in slots; a power of two.\n\nslot_size: int = 256\n\nBytes per ring slot; a power of two. A payload of up to slot_size - 16 bytes fits in a slot.\n\narena_size: int = 4 * 1024 * 1024\n\nBytes of shared staging area for larger payloads.\n\nspin: bool = False\n\nBusy-wait rather than sleep while waiting.\n\nstartup_timeout: float = 30.0\n\nSeconds to wait for the peer to attach.\n\nlauncher: _Callable[[str], _Any] | None = None\n\nA callable(token) arranging for a Python process to run python -m pymizu.child &lt;token&gt;; the default is launcher() (spawns sys.executable directly). r_launcher() returns one spawning an R peer (the R package mizu)."
-  },
-  {
-    "objectID": "reference/pymizu.Channel.create.html#returns",
-    "href": "reference/pymizu.Channel.create.html#returns",
-    "title": "Channel.create()",
+    "objectID": "reference/current_pool.html#returns",
+    "href": "reference/current_pool.html#returns",
+    "title": "current_pool()",
     "section": "Returns",
-    "text": "Returns\n\n\n The host-side channel handle."
+    "text": "Returns\n\n\n The worker’s own pool handle inside a task; None outside one.",
+    "crumbs": [
+      "Reference",
+      "Housekeeping",
+      "current_pool"
+    ]
   },
   {
-    "objectID": "reference/pymizu.Channel.create.html#examples",
-    "href": "reference/pymizu.Channel.create.html#examples",
-    "title": "Channel.create()",
-    "section": "Examples",
-    "text": "Examples\n&gt;&gt;&gt; import pymizu\n&gt;&gt;&gt; with pymizu.Channel.create(\n...     \"\"\"\n... import pymizu\n... while True:\n...     x = ch.recv()\n...     if x is pymizu.CLOSED:\n...         break\n...     ch.send(x)\n... \"\"\"\n... ) as ch:\n...     ch.send([1, \"a\", None])\n...     received = ch.recv(timeout=5)\n&gt;&gt;&gt; received\n[1, 'a', None]"
-  },
-  {
-    "objectID": "reference/pymizu.Channel.info.html",
-    "href": "reference/pymizu.Channel.info.html",
-    "title": "Channel.info()",
-    "section": "",
-    "text": "A read-only snapshot of the channel’s state (dict).\n\n\nUsage\nSource\n\n\nChannel.info()"
-  },
-  {
-    "objectID": "reference/pymizu.Channel.recv_async.html#returns",
-    "href": "reference/pymizu.Channel.recv_async.html#returns",
-    "title": "Channel.recv_async()",
-    "section": "Returns",
-    "text": "Returns\n\n\n An asyncio.Future resolving with the same object a blocking\n\nrecv() would return, including zero-copy views. The receive runs on the event-loop thread. Terminal states stay values: the Future resolves with the CLOSED / PEER_GONE sentinel."
-  },
-  {
-    "objectID": "reference/pymizu.Channel.recv_async.html#details",
-    "href": "reference/pymizu.Channel.recv_async.html#details",
-    "title": "Channel.recv_async()",
+    "objectID": "reference/current_pool.html#details",
+    "href": "reference/current_pool.html#details",
+    "title": "current_pool()",
     "section": "Details",
-    "text": "Details\nOutstanding calls on one channel resolve in call order, one message each. Values already in the ring resolve immediately. Values not yet sent wait for the wake-up. Cancelling the Future detaches the waiter, and the next message goes to the next waiter. There is no timeout argument. Use asyncio.timeout or asyncio.wait_for instead. A channel created with spin=True raises instead of arming. While waiters are pending, a blocking recv() on the same side raises ConcurrentUseError.\nA language-private message rejects only the waiter that receives it, with ForeignPayloadError. The message is consumed. Later waiters are unaffected."
+    "text": "Details\nA task uses it for nested submission: a nested submit goes onto the worker’s own queue, with no ring and no wait, and a nested collect runs other work instead of sleeping, so nested fan-outs are cheap and cannot deadlock the pool. The process-wide default set with default_pool() never overrides this binding.",
+    "crumbs": [
+      "Reference",
+      "Housekeeping",
+      "current_pool"
+    ]
   },
   {
-    "objectID": "reference/pymizu.Channel.recv_batch_async.html#parameters",
-    "href": "reference/pymizu.Channel.recv_batch_async.html#parameters",
-    "title": "Channel.recv_batch_async()",
-    "section": "Parameters",
-    "text": "Parameters\n\n\nn: int = 256\n\nThe maximum batch size."
+    "objectID": "reference/default_pool.html",
+    "href": "reference/default_pool.html",
+    "title": "default_pool()",
+    "section": "",
+    "text": "The process-wide default pool, or None when none is set.\n\n\nUsage\nSource\n\n\ndefault_pool()\n\n\nSet with set_default_pool(); scoped use with using_pool(). Package code taking an optional pool resolves it in this order: an explicit pool argument, then current_pool() inside a task (the evaluating worker’s own pool, for nested submission), then default_pool(), then the caller’s own fallback, such as sequential execution or an error.\nSetting a default checks only the type: a stopped pool is accepted and fails at use time with the usual stopped-pool errors. Handles from Pool.attach() are valid defaults; ownership and teardown stay with the pool’s creator.\nThe default is process-global: every thread sees the same pool, and current_pool() remains the thread-local mechanism. After a fork(), a child process reads it as unset, because handles are process-private.",
+    "crumbs": [
+      "Reference",
+      "Housekeeping",
+      "default_pool"
+    ]
   },
   {
-    "objectID": "reference/pymizu.Channel.recv_batch_async.html#returns",
-    "href": "reference/pymizu.Channel.recv_batch_async.html#returns",
-    "title": "Channel.recv_batch_async()",
+    "objectID": "reference/index.html",
+    "href": "reference/index.html",
+    "title": "API Reference",
+    "section": "",
+    "text": "A two-way message link between a Python process and a helper process that it spawns.\n\n\nChannel\n\nA shared-memory channel handle (process-private).",
+    "crumbs": [
+      "Reference",
+      "API Index"
+    ]
+  },
+  {
+    "objectID": "reference/index.html#channels",
+    "href": "reference/index.html#channels",
+    "title": "API Reference",
+    "section": "",
+    "text": "A two-way message link between a Python process and a helper process that it spawns.\n\n\nChannel\n\nA shared-memory channel handle (process-private).",
+    "crumbs": [
+      "Reference",
+      "API Index"
+    ]
+  },
+  {
+    "objectID": "reference/index.html#task-pools",
+    "href": "reference/index.html#task-pools",
+    "title": "API Reference",
+    "section": "Task pools",
+    "text": "Task pools\n\nA set of worker processes that divide submitted tasks among themselves.\n\n\nPool\n\nA shared-memory work-stealing task pool handle (process-private).\n\nTask\n\nA task handle from Pool.submit(). It is collected exactly once, and an uncollected handle releases its slot when garbage collected.\n\nMap\n\nThe handle for one submitted map run.\n\nPreparedMap\n\nA reusable map staged in shared memory.\n\nPoolExecutor\n\nA concurrent.futures.Executor backed by a pymizu pool.",
+    "crumbs": [
+      "Reference",
+      "API Index"
+    ]
+  },
+  {
+    "objectID": "reference/index.html#cross-language-interop",
+    "href": "reference/index.html#cross-language-interop",
+    "title": "API Reference",
+    "section": "Cross-language interop",
+    "text": "Cross-language interop\n\nR peers and workers (the mizu R package), neutral task specifications, and the data.frame’s Python home.\n\n\ncall\n\nA task specification for a pool of another language’s workers.\n\nlauncher()\n\nReturn a launcher spawning Python processes running pymizu.\n\nr_launcher()\n\nReturn a launcher spawning R processes running the mizu package.\n\nFrame\n\nA data.frame’s Python home: named columns with a row count.\n\nDimArray\n\nAn ndarray carrying R labels.\n\nStringVector\n\nA flat string sequence carrying R dimension and element labels.\n\nFactor\n\nAn immutable sequence of category labels: the home of an R factor.",
+    "crumbs": [
+      "Reference",
+      "API Index"
+    ]
+  },
+  {
+    "objectID": "reference/index.html#outcomes-and-errors",
+    "href": "reference/index.html#outcomes-and-errors",
+    "title": "API Reference",
+    "section": "Outcomes and errors",
+    "text": "Outcomes and errors\n\nA full ring, a timeout, a close, or a dead peer returns as a sentinel singleton — FULL / TIMEOUT / CLOSED / PEER_GONE — tested by identity, never raised. Real failures raise exceptions.\n\n\nSentinel\n\nA terminal-state sentinel returned by pymizu verbs. Test by identity against pymizu.FULL / TIMEOUT / CLOSED / PEER_GONE.\n\nis_sentinel()\n\nis_sentinel(x) -&gt; bool\n\nis_remote_error()\n\nTest whether a received channel value is a remote error.\n\nMizuError\n\nBase class for all pymizu errors.\n\nShmError\n\nA shared-memory region operation failed. Also an OSError: the failure is at the OS layer. Carries a ‘bytes’ attribute: the requested size of a region that was not created, None when a region was not opened.\n\nStartupError\n\nA channel peer or pool worker failed to attach within the startup timeout.\n\nSubmitTimeoutError\n\nPool.submit() timed out waiting for injection-ring space. Also a TimeoutError.\n\nSlotsExhaustedError\n\nPool.submit() found no free result slot: too many outstanding (uncollected) tasks.\n\nStoppedError\n\nThe pool is stopped; no further submission is possible.\n\nCancelledError\n\nThe task was cancelled before it ran.\n\nTaskError\n\nThe task callable raised. Carries ‘remote_type’ and ‘detail’ attributes describing the worker-side exception.\n\nWorkerDiedError\n\nThe executing worker died mid-task. Carries ‘slot’ and ‘pid’ attributes identifying the worker.\n\nTaskLostError\n\nThe task’s payload region vanished or could not be read before any worker ran it. No worker died.\n\nDeclinedError\n\nA send on a foreign-language channel of a value outside the portable interchange subset. Carries ‘path’ and ‘reason’ attributes (‘reason’ includes the one-line rewrite guidance for the value).\n\nForeignPayloadError\n\nA received payload in a language-private or unrecognized format: the peer sent a value outside the portable interchange subset. The message is consumed, so the ring is never blocked, and under recv_async() only the Future waiting on that message rejects.\n\nConcurrentUseError\n\nA verb ran concurrently with another verb in the same handle role: each handle role is confined to one thread at a time (libmizu ‘Handle threading’).",
+    "crumbs": [
+      "Reference",
+      "API Index"
+    ]
+  },
+  {
+    "objectID": "reference/index.html#housekeeping",
+    "href": "reference/index.html#housekeeping",
+    "title": "API Reference",
+    "section": "Housekeeping",
+    "text": "Housekeeping\n\nThe process-wide default pool, the current worker’s own pool handle, and cleaning up shared memory left by dead processes.\n\n\ndefault_pool()\n\nThe process-wide default pool, or None when none is set.\n\nset_default_pool()\n\nSet the process-wide default pool; None clears it.\n\nusing_pool()\n\nUse pool as the default for the with block, then restore.\n\ncurrent_pool()\n\nThe pool handle of the worker running the task.\n\ncurrent_rng()\n\nReturn the current element’s numpy Generator inside a seeded map.\n\nprune()\n\nRemove orphaned shared memory regions.",
+    "crumbs": [
+      "Reference",
+      "API Index"
+    ]
+  },
+  {
+    "objectID": "reference/is_sentinel.html",
+    "href": "reference/is_sentinel.html",
+    "title": "is_sentinel()",
+    "section": "",
+    "text": "is_sentinel(x) -&gt; bool\n\n\nUsage\n\n\nis_sentinel(\n    object,\n    /,\n)\n\n\nTrue only for the exact sentinel singletons this process’s verbs return, so a look-alike payload never passes. The test is identity, not class.",
+    "crumbs": [
+      "Reference",
+      "Outcomes and errors",
+      "is_sentinel"
+    ]
+  },
+  {
+    "objectID": "reference/prune.html#returns",
+    "href": "reference/prune.html#returns",
+    "title": "prune()",
     "section": "Returns",
-    "text": "Returns\n\n\n An asyncio.Future resolving with a list of up to n values in\n\narrival order. The list can be short: the Future resolves as soon as one value is available and does not wait for a full batch. Terminal states stay values: the Future resolves with the CLOSED / PEER_GONE sentinel. An n past the drain quantum (2048) resolves with at most one quantum per pass."
+    "text": "Returns\n\n\n The region names removed, or an empty list if none were. On\n\nplatforms whose shared memory namespace cannot be enumerated (Windows, where orphans cannot exist), always an empty list.",
+    "crumbs": [
+      "Reference",
+      "Housekeeping",
+      "prune"
+    ]
   },
   {
-    "objectID": "reference/pymizu.Channel.recv_batch_async.html#raises",
-    "href": "reference/pymizu.Channel.recv_batch_async.html#raises",
-    "title": "Channel.recv_batch_async()",
+    "objectID": "reference/pymizu.Channel.__iter__.html",
+    "href": "reference/pymizu.Channel.__iter__.html",
+    "title": "Channel.__iter__()",
+    "section": "",
+    "text": "Iterate over received payloads until CLOSED or PEER_GONE.\n\n\nUsage\nSource\n\n\nChannel.__iter__()\n\n\nBlocks indefinitely between payloads (recv() with no timeout); use Channel.recv() directly when a bound is needed."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.close.html#raises",
+    "href": "reference/pymizu.Channel.close.html#raises",
+    "title": "Channel.close()",
     "section": "Raises",
-    "text": "Raises\n\n\n ValueError\n\nn is less than 1.\n\n ConcurrentUseError\n\nA blocking receive on this side from another thread races the armed async consumer: a side is confined to one thread and one consumer form at a time."
+    "text": "Raises\n\n\n ConcurrentUseError\n\nA verb is in flight on this side from a second thread: the side is confined to one thread (the class docstring)."
   },
   {
-    "objectID": "reference/pymizu.Channel.recv_batch_async.html#details",
-    "href": "reference/pymizu.Channel.recv_batch_async.html#details",
-    "title": "Channel.recv_batch_async()",
-    "section": "Details",
-    "text": "Details\nSingle and batch waiters on one channel resolve in call order. A batch waiter takes up to its n values from the available burst. It takes at least one value when reached, so a batch reached late in a busy pass can resolve short.\nCancellation, timeouts, spin=True, and consumer exclusion follow recv_async().\nA declined foreign payload ahead of a batch resolves it short with the preceding values. The waiter that reaches the declined message rejects with ForeignPayloadError. Later waiters are unaffected."
-  },
-  {
-    "objectID": "reference/pymizu.Channel.recv_batch_async.html#examples",
-    "href": "reference/pymizu.Channel.recv_batch_async.html#examples",
-    "title": "Channel.recv_batch_async()",
-    "section": "Examples",
-    "text": "Examples\n\nimport pymizu\n\nwith pymizu.Channel.create('''\nimport pymizu\nwhile True:\n    x = ch.recv()\n    if x is pymizu.CLOSED:\n        break\n    ch.send(x)\n''') as ch:\n    ch.send_batch([1, 2, 3])\n    batch = await ch.recv_batch_async()\nbatch\n\n[1, 2, 3]"
-  },
-  {
-    "objectID": "reference/pymizu.Channel.send_batch.html",
-    "href": "reference/pymizu.Channel.send_batch.html",
-    "title": "Channel.send_batch()",
+    "objectID": "reference/pymizu.Channel.destroy.html",
+    "href": "reference/pymizu.Channel.destroy.html",
+    "title": "Channel.destroy()",
     "section": "",
-    "text": "Send several values in one call.\n\n\nUsage\nSource\n\n\nChannel.send_batch(xs)\n\n\nReturns the number accepted, which is fewer than len(xs) when the ring fills or a terminal state is reached."
+    "text": "Tear down the handle immediately, without the close handshake.\n\n\nUsage\nSource\n\n\nChannel.destroy()\n\n\nThe peer sees the channel as closed (PEER_GONE if it died hard). This is the one verb that is safe from any thread. A verb still running on another thread keeps the handle alive, and teardown completes when the last one returns; an indefinite wait (recv, recv_batch, ready_wait, close) wakes promptly so that this can happen. Pending recv futures settle with PEER_GONE. Every other verb stays confined to one thread (see the class docstring)."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.recv.html#parameters",
+    "href": "reference/pymizu.Channel.recv.html#parameters",
+    "title": "Channel.recv()",
+    "section": "Parameters",
+    "text": "Parameters\n\n\ntimeout: float | None = None\n\nSeconds to wait; None waits indefinitely."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.recv.html#returns",
+    "href": "reference/pymizu.Channel.recv.html#returns",
+    "title": "Channel.recv()",
+    "section": "Returns",
+    "text": "Returns\n\n\n The value, or the TIMEOUT / CLOSED / PEER_GONE\n\nsentinel."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.recv.html#raises",
+    "href": "reference/pymizu.Channel.recv.html#raises",
+    "title": "Channel.recv()",
+    "section": "Raises",
+    "text": "Raises\n\n\n ConcurrentUseError\n\nAnother verb is in flight on this side from a second thread, or a recv_async() consumer is armed and this is not its event-loop thread: a side is confined to one thread and one consumer form at a time."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.recv_batch.html",
+    "href": "reference/pymizu.Channel.recv_batch.html",
+    "title": "Channel.recv_batch()",
+    "section": "",
+    "text": "Receive up to n values in one call.\n\n\nUsage\nSource\n\n\nChannel.recv_batch(\n    n=256,\n    timeout=None,\n)\n\n\nReturns a list (possibly short or empty), or a terminal sentinel."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.send.html#parameters",
+    "href": "reference/pymizu.Channel.send.html#parameters",
+    "title": "Channel.send()",
+    "section": "Parameters",
+    "text": "Parameters\n\n\nx: _Any\n\nThe value to send. None is a valid value; bytes and numpy arrays cross without serialization, everything else is pickled (protocol 5)."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.send.html#returns",
+    "href": "reference/pymizu.Channel.send.html#returns",
+    "title": "Channel.send()",
+    "section": "Returns",
+    "text": "Returns\n\n\n None, or the FULL / CLOSED / PEER_GONE sentinel\n\n(identity-tested)."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.send.html#raises",
+    "href": "reference/pymizu.Channel.send.html#raises",
+    "title": "Channel.send()",
+    "section": "Raises",
+    "text": "Raises\n\n\n ConcurrentUseError\n\nAnother verb is in flight on this side from a second thread: a side is confined to one thread at a time."
+  },
+  {
+    "objectID": "reference/pymizu.Channel.token.html",
+    "href": "reference/pymizu.Channel.token.html",
+    "title": "Channel.token",
+    "section": "",
+    "text": "The join token for the peer’s attach.\n\n\nChannel.token: str"
+  },
+  {
+    "objectID": "reference/pymizu.Factor.codes.html",
+    "href": "reference/pymizu.Factor.codes.html",
+    "title": "Factor.codes",
+    "section": "",
+    "text": "Zero-based positions into levels, with -1 for NA.\n\n\nFactor.codes: memoryview\n\n\nA read-only int32 buffer: np.asarray(f.codes) wraps it without a copy, and pd.Categorical.from_codes(f.codes, f.levels) takes it as is."
+  },
+  {
+    "objectID": "reference/pymizu.Factor.from_codes.html#parameters",
+    "href": "reference/pymizu.Factor.from_codes.html#parameters",
+    "title": "Factor.from_codes()",
+    "section": "Parameters",
+    "text": "Parameters\n\n\ncodes: _Any\n\nPositions into levels: an int32 buffer, or an iterable of int or None. -1 and None both mean NA.\n\nlevels: _Iterable[str]\n\nThe categories, in order.\n\nordered: bool = False\n\nWhether the levels are ordered.\n\nnames: _Iterable[str | None] | None = None\n\nElement names: one str or None per element."
+  },
+  {
+    "objectID": "reference/pymizu.Factor.from_codes.html#returns",
+    "href": "reference/pymizu.Factor.from_codes.html#returns",
+    "title": "Factor.from_codes()",
+    "section": "Returns",
+    "text": "Returns\n\n\n The factor."
+  },
+  {
+    "objectID": "reference/pymizu.Factor.from_codes.html#raises",
+    "href": "reference/pymizu.Factor.from_codes.html#raises",
+    "title": "Factor.from_codes()",
+    "section": "Raises",
+    "text": "Raises\n\n\n ValueError\n\nA code is outside the levels."
+  },
+  {
+    "objectID": "reference/pymizu.Factor.levels.html",
+    "href": "reference/pymizu.Factor.levels.html",
+    "title": "Factor.levels",
+    "section": "",
+    "text": "The categories, in order.\n\n\nFactor.levels: tuple[str, …]"
+  },
+  {
+    "objectID": "reference/pymizu.Factor.ordered.html",
+    "href": "reference/pymizu.Factor.ordered.html",
+    "title": "Factor.ordered",
+    "section": "",
+    "text": "Whether the levels are ordered.\n\n\nFactor.ordered: bool"
   },
   {
     "objectID": "reference/pymizu.Pool.attach.html#parameters",

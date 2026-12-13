@@ -450,7 +450,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <pre><code>array([0.69314718, 1.09861229, 1.38629436])</code></pre>
 </div>
 </div>
-<p>With a template, <code>collect="copy"</code> (the default) returns the output as one numpy array of shape <code>(n, m)</code> — <code>(n,)</code> when <code>m == 1</code> — or a memoryview when numpy is not installed. The copy result is independent and writable. <code>collect="view"</code> returns the shared output area itself as a read-only zero-copy view, released when the view is garbage-collected. The view exports <code>__arrow_c_array__</code>, so an Arrow consumer such as pyarrow or polars wraps it without numpy. With numpy, reach the view through the result’s <code>.base</code> (<code>arr.base</code> when <code>m == 1</code>, one link deeper when <code>m &gt; 1</code>); without numpy, it is <code>mv.obj</code> on the memoryview.</p>
+<p>With a template, <code>collect="copy"</code> (the default) returns the output as one numpy array of shape <code>(n, m)</code> — <code>(n,)</code> when <code>m == 1</code> — or a memoryview when numpy is not installed. The copy result is independent and writable. <code>collect="view"</code> returns the shared output area itself as a read-only zero-copy view, released when the view is garbage-collected. The view exports <a href="../reference/pymizu.Factor.__arrow_c_array__.html" class="gdls-link gdls-code">__arrow_c_array__</a>, so an Arrow consumer such as pyarrow or polars wraps it without numpy. With numpy, reach the view through the result’s <code>.base</code> (<code>arr.base</code> when <code>m == 1</code>, one link deeper when <code>m &gt; 1</code>); without numpy, it is <code>mv.obj</code> on the memoryview.</p>
 </section>
 <section id="streaming-maps" class="level1">
 <h1>Streaming maps</h1>
@@ -504,7 +504,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="outcomes" class="level1">
 <h1>Outcomes</h1>
 <ul>
-<li>An error raised by <code>fn</code> re-raises as <a href="../reference/TaskError.html#pymizu.TaskError" class="gdls-link gdls-code">pymizu.TaskError</a> carrying the failing element’s 0-based <code>index</code>. The map fails fast: the workers stop within about one batch.</li>
+<li>An error raised by <code>fn</code> re-raises as <a href="../reference/TaskError.html#pymizu.TaskError" class="gdls-link gdls-code">pymizu.TaskError</a> carrying the failing element’s 0-based <a href="../reference/pymizu.Factor.index.html" class="gdls-link gdls-code">index</a>. The map fails fast: the workers stop within about one batch.</li>
 <li>Worker death raises <a href="../reference/WorkerDiedError.html#pymizu.WorkerDiedError" class="gdls-link gdls-code">pymizu.WorkerDiedError</a> carrying the lost element ranges as <code>lost</code> (0-based half-open <code>(lo, hi)</code> pairs, possibly wider than what was lost).</li>
 <li>On <code>timeout=</code> expiry the outstanding work is cancelled and the <code>pymizu.TIMEOUT</code> sentinel is returned, not raised.</li>
 <li>Ctrl-C during a map cancels its outstanding tasks.</li>

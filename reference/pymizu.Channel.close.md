@@ -4,7 +4,7 @@ Close the channel in an orderly way.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L509-L532)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L510-L533)
 
 ``` python
 Channel.close(timeout=5.0)

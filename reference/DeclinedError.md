@@ -4,7 +4,7 @@ A send on a foreign-language channel of a value outside the portable interchange
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L171-L177)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L172-L178)
 
 ``` python
 DeclinedError()

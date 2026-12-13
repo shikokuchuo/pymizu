@@ -4,7 +4,7 @@ Wait on several tasks.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1034-L1060)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1035-L1061)
 
 ``` python
 Pool.collect_any(
@@ -24,7 +24,7 @@ Seconds to wait; None waits indefinitely.
 ## Returns
 
 `(index, value) of the first task to finish, or the`  
-`TIMEOUT` sentinel. A failure raises with an `index` attribute (0-based).
+`TIMEOUT` sentinel. A failure raises with an [index](../reference/pymizu.Factor.index.md) attribute (0-based).
 
 ## Raises
 

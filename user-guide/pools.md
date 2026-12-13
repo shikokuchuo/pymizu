@@ -72,7 +72,7 @@ rest
 
 For event-driven collects, `await task` (or `task.collect_async()`) returns an `asyncio.Future` that resolves with the result -- or raises the task's error -- when it arrives, with no blocking and no polling. Cancelling the Future only detaches the waiter: a later blocking `collect()` works again, and the task itself is never cancelled (only `task.cancel()` does that). Each result has one consumer: a task with a pending async collect refuses blocking collects.
 
-`pool.collect_any_async(tasks)` and `pool.collect_all_async(tasks)` are the batch forms: one Future per collection, re-checked whenever a task finishes, otherwise behaving like the sync verbs. Collect-all resolves in input order and rejects the first error by position with its `index`; collect-any resolves `(index, value)` for the first task to finish. Neither takes a timeout -- use `asyncio.timeout` or `asyncio.wait_for`.
+`pool.collect_any_async(tasks)` and `pool.collect_all_async(tasks)` are the batch forms: one Future per collection, re-checked whenever a task finishes, otherwise behaving like the sync verbs. Collect-all resolves in input order and rejects the first error by position with its [index](../reference/pymizu.Factor.index.md); collect-any resolves `(index, value)` for the first task to finish. Neither takes a timeout -- use `asyncio.timeout` or `asyncio.wait_for`.
 
 ``` python
 with pymizu.Pool.create(2) as pool:

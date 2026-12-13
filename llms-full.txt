@@ -1964,6 +1964,168 @@ new sequence drop all labels. A rebuilt sequence never inherits labels
 that no longer match its data.
 :::
 
+Factor(values: _Iterable[str | None], levels: _Iterable[str] | None = None, *, ordered: bool = False, names: _Iterable[str | None] | None = None)
+
+An immutable sequence of category labels: the home of an R factor.
+
+::: {.doc-text}
+
+A standalone R factor arrives as a `Factor`, and a `Factor` sent to R
+arrives as a factor. An unmodified echo is `identical()` in R, including
+the level order, unused levels, an ordered factor's ordering and element
+names.
+
+It behaves as a read-only sequence of `str | None`, with `None` for
+`NA`: `len()`, indexing, iteration and `list()` all yield labels. A slice
+is a `Factor` with the same levels and the matching names.
+[`codes`](`pymizu.Factor.codes`) holds zero-based positions into
+[`levels`](`pymizu.Factor.levels`), with `-1` for `NA`.
+
+Any Arrow consumer takes one as a dictionary array: `pa.array(f)` or
+`pl.Series(f)`. Names do not cross that export, since Arrow has no
+element labels. For pandas, use
+`pd.Categorical.from_codes(f.codes, f.levels, ordered=f.ordered)`.
+:::
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[values]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[str | None]]{.doc-parameter-annotation}</code>
+
+:   The labels: an iterable of `str` or `None`.
+
+<code>[levels]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[str] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   The categories, in order. Defaults to the sorted unique labels. A
+    label that is not a level raises `ValueError`.
+
+<code>[ordered]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[False]{.va}]{.doc-parameter-default}</code>
+
+:   Whether the levels are ordered, as R's `ordered()`.
+
+<code>[names]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[str | None] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Element names: one `str` or `None` per element.
+:::
+
+## Examples {.doc-examples}
+
+```{python}
+import pymizu
+
+f = pymizu.Factor(["lo", "hi", None, "lo"], levels=["lo", "mid", "hi"])
+list(f)
+```
+
+```{python}
+list(f.codes), f.levels
+```
+
+__arrow_c_array__(self, requested_schema: _Any = None) -> tuple[_Any, _Any]
+
+Export as an Arrow dictionary array.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[requested_schema]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Ignored: the export is always `dictionary<int32, string>`.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The Arrow C Data Interface schema and array capsules.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+codes: memoryview
+
+Zero-based positions into `levels`, with `-1` for `NA`.
+
+::: {.doc-text}
+
+A read-only int32 buffer: `np.asarray(f.codes)` wraps it without a
+copy, and `pd.Categorical.from_codes(f.codes, f.levels)` takes it
+as is.
+:::
+
+count(self, value: str | None) -> int
+
+The number of elements equal to `value`.
+
+from_codes(cls, codes: _Any, levels: _Iterable[str], *, ordered: bool = False, names: _Iterable[str | None] | None = None) -> Factor
+
+Build a factor from zero-based codes.
+
+## Parameters {.doc-parameters}
+
+::: {.doc-definition-items}
+<code>[codes]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Any]{.doc-parameter-annotation}</code>
+
+:   Positions into `levels`: an int32 buffer, or an iterable of
+    `int` or `None`. `-1` and `None` both mean `NA`.
+
+<code>[levels]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[str]]{.doc-parameter-annotation}</code>
+
+:   The categories, in order.
+
+<code>[ordered]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [bool]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [[False]{.va}]{.doc-parameter-default}</code>
+
+:   Whether the levels are ordered.
+
+<code>[names]{.doc-parameter-name}[:]{.doc-parameter-annotation-sep} [\_Iterable[str | None] | None]{.doc-parameter-annotation} [=]{.doc-parameter-default-sep .op} [None]{.doc-parameter-default}</code>
+
+:   Element names: one `str` or `None` per element.
+:::
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    The factor.]{.doc-parameter-annotation}</code>
+
+:   
+:::
+
+## Raises {.doc-raises}
+
+::: {.doc-definition-items}
+<code> [ValueError]{.doc-parameter-annotation}</code>
+
+:   A code is outside the levels.
+:::
+
+index(self, value: str | None) -> int
+
+The position of the first element equal to `value`.
+
+levels: tuple[str, ...]
+
+The categories, in order.
+
+names: tuple[str | None, ...] | None
+
+The element names, or `None`.
+
+ordered: bool
+
+Whether the levels are ordered.
+
+to_list(self) -> list[str | None]
+
+The labels as a list.
+
+## Returns {.doc-returns}
+
+::: {.doc-definition-items}
+<code> [    A `list` of `str` or `None`, or a]{.doc-parameter-annotation}</code>
+
+:   [`StringVector`](`pymizu.StringVector`) carrying the names when
+    the factor has them.
+:::
+
 
 ## Outcomes and errors
 
@@ -3104,7 +3266,7 @@ A polars or pyarrow object that wraps a received frame keeps the frame's region 
 
 [^byvalue]: Below the floor, a value crosses as one quick copy.
     At any size, these types cross: Python scalars (`bool`, `int`, `float`, `complex`, `str`, `None`), lists, dicts with `str` keys (a tuple arrives as a `list` in R), `bytes` (an R raw vector), and `datetime.date` / `datetime.datetime` scalars (length-1 dates and times in R).
-    A few round trips change the container but not the values: a standalone R factor comes back as strings, a length-1 `NA` arrives as `None` and sent back is R's `NULL`, and a standalone `POSIXct` normalizes to UTC (the instant is exact).
+    A few round trips change the container but not the values: a length-1 `NA` arrives as `None` and sent back is R's `NULL`, and a standalone `POSIXct` normalizes to UTC (the instant is exact).
 
 ## What crosses
 
@@ -3147,7 +3309,9 @@ An Arrow array arrives as an R vector, with Arrow nulls as R missing values: `ch
 An ordered categorical — an R ordered factor, a polars `Enum`, an ordered pyarrow dictionary — crosses with its ordering intact.
 Labels cross with the values they name: a named R vector arrives as a [`DimArray`](`pymizu.DimArray`) carrying its names, and labels you attach in Python cross to R as `names` or `dimnames`.
 Named character vectors and character matrices use the numpy-free [`StringVector`](`pymizu.StringVector`) list type instead.
-It carries `names`, `dim`, `dimnames`, and `axis_names`; a matrix or n-D array stays a flat list in column-major order.
+A standalone R factor arrives as a [`Factor`](`pymizu.Factor`): a read-only sequence of labels that keeps the levels, their order, an ordered factor's ordering, and element names.
+Sent back unchanged, it is `identical()` in R, and a `Factor` you build in Python arrives in R as a factor.
+A [`StringVector`](`pymizu.StringVector`) carries `names`, `dim`, `dimnames`, and `axis_names`; a matrix or n-D array stays a flat list in column-major order.
 For example:
 
 ```python
@@ -3184,7 +3348,7 @@ From Python, also declined: Arrow nested, `time`, and `interval` columns.
 An Arrow `uint8` column *with nulls* is a `TypeError`: an R raw vector has no `NA`.
 
 From R: a `POSIXlt` time and S4 objects stay on R's side.
-So does a named classed vector (a named factor, `Date`, or `POSIXct`), since names travel only on plain atomic vectors and character vectors.
+So does a named `Date` or `POSIXct`, since names travel only on plain atomic vectors, character vectors, and factors.
 Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.
 
 Live objects are deliberately outside the transport: callables, generators, modules, object proxies, and attribute access would require an RPC dispatcher with liveness and reentrancy rules.
@@ -3290,6 +3454,7 @@ The exact-match rows (float64, int32, int64, complex128, uint8) are a plain memo
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
+| `Factor` | factor | levels, ordering, and names preserved |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | — | `DeclinedError` |
 

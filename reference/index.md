@@ -48,6 +48,9 @@ An `ndarray` carrying R labels.
 [StringVector](StringVector.md#pymizu.StringVector)  
 A flat string sequence carrying R dimension and element labels.
 
+[Factor](Factor.md#pymizu.Factor)  
+An immutable sequence of category labels: the home of an R factor.
+
 ## Outcomes and errors
 
 A full ring, a timeout, a close, or a dead peer returns as a sentinel singleton -- FULL / TIMEOUT / CLOSED / PEER_GONE -- tested by identity, never raised. Real failures raise exceptions.

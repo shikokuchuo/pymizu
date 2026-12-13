@@ -4,7 +4,7 @@ Return a launcher spawning Python processes running pymizu.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L85-L140)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L86-L141)
 
 ``` python
 launcher(

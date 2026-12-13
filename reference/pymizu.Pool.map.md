@@ -4,7 +4,7 @@ Map `fn` over `x` on the pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1135-L1359)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1136-L1360)
 
 ``` python
 Pool.map(
@@ -62,7 +62,7 @@ Stream slices of `x` to workers instead of writing the whole of `x` to shared me
 ## Raises
 
 `TaskError`  
-A task error re-raises from the collect as TaskError carrying the failing element's 0-based `index`; the map fails fast (workers stop within about one batch).
+A task error re-raises from the collect as TaskError carrying the failing element's 0-based [index](../reference/pymizu.Factor.index.md); the map fails fast (workers stop within about one batch).
 
 `WorkerDiedError`  
 Worker death carries the lost element ranges as `lost` (0-based half-open `(lo, hi)` pairs, possibly wider than what was lost; mizu's `mizu_error_worker_died$lost` carries the same set as a two-column matrix of inclusive 1-based ranges).

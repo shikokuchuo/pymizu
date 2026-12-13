@@ -92,7 +92,7 @@ back = ch.recv(timeout=5)
 back.names         # ('total_bill', 'day')
 ```
 
-R sees the natural equivalent throughout: a vector for an array, a factor for a category column, a named list for a dict, a `Date` or `POSIXct` for a `datetime64` array. An Arrow array arrives as an R vector, with Arrow nulls as R missing values: `ch.send(pa.array([1, None, 3]))`. An ordered categorical -- an R ordered factor, a polars `Enum`, an ordered pyarrow dictionary -- crosses with its ordering intact. Labels cross with the values they name: a named R vector arrives as a [`DimArray`](../reference/DimArray.md#pymizu.DimArray) carrying its names, and labels you attach in Python cross to R as `names` or `dimnames`. Named character vectors and character matrices use the numpy-free [`StringVector`](../reference/StringVector.md#pymizu.StringVector) list type instead. It carries `names`, `dim`, `dimnames`, and `axis_names`; a matrix or n-D array stays a flat list in column-major order. For example:
+R sees the natural equivalent throughout: a vector for an array, a factor for a category column, a named list for a dict, a `Date` or `POSIXct` for a `datetime64` array. An Arrow array arrives as an R vector, with Arrow nulls as R missing values: `ch.send(pa.array([1, None, 3]))`. An ordered categorical -- an R ordered factor, a polars `Enum`, an ordered pyarrow dictionary -- crosses with its ordering intact. Labels cross with the values they name: a named R vector arrives as a [`DimArray`](../reference/DimArray.md#pymizu.DimArray) carrying its names, and labels you attach in Python cross to R as [names](../reference/pymizu.Factor.names.md) or `dimnames`. Named character vectors and character matrices use the numpy-free [`StringVector`](../reference/StringVector.md#pymizu.StringVector) list type instead. A standalone R factor arrives as a [`Factor`](../reference/Factor.md#pymizu.Factor): a read-only sequence of labels that keeps the levels, their order, an ordered factor's ordering, and element names. Sent back unchanged, it is `identical()` in R, and a [Factor](../reference/Factor.md#pymizu.Factor) you build in Python arrives in R as a factor. A [`StringVector`](../reference/StringVector.md#pymizu.StringVector) carries [names](../reference/pymizu.Factor.names.md), `dim`, `dimnames`, and `axis_names`; a matrix or n-D array stays a flat list in column-major order. For example:
 
 ``` python
 sv = pymizu.StringVector(["a", "b", "c", "d", "e", "f"])
@@ -124,7 +124,7 @@ ch.close()
 
 From Python, also declined: Arrow nested, `time`, and `interval` columns. An Arrow `uint8` column *with nulls* is a `TypeError`: an R raw vector has no `NA`.
 
-From R: a `POSIXlt` time and S4 objects stay on R's side. So does a named classed vector (a named factor, `Date`, or `POSIXct`), since names travel only on plain atomic vectors and character vectors. Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.
+From R: a `POSIXlt` time and S4 objects stay on R's side. So does a named `Date` or `POSIXct`, since names travel only on plain atomic vectors, character vectors, and factors. Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.
 
 Live objects are deliberately outside the transport: callables, generators, modules, object proxies, and attribute access would require an RPC dispatcher with liveness and reentrancy rules. For remote computation, use [`pymizu.call()`](../reference/call.md#pymizu.call) or `mizu_call()` specs, including `.source =` tasks; use channels to stream values.
 
@@ -183,7 +183,7 @@ pool.map(pymizu.call(source="summary(lm(y ~ x, as.data.frame(x)))$r.squared"),
 pool.stop()
 ```
 
-Each element becomes the spec's first positional argument (or binds as `x` for a `source=` spec). Put constant arguments in the spec itself; the map's own `args=` and `kwargs=` stay empty. `template=` and `collect=` work unchanged, and a per-element error crosses with its `index`. Seeds must be integers in R's 32-bit range. Each worker language derives its own random streams from the seed, so results are reproducible per worker language but not identical across languages.
+Each element becomes the spec's first positional argument (or binds as `x` for a `source=` spec). Put constant arguments in the spec itself; the map's own `args=` and `kwargs=` stay empty. `template=` and `collect=` work unchanged, and a per-element error crosses with its [index](../reference/pymizu.Factor.index.md). Seeds must be integers in R's 32-bit range. Each worker language derives its own random streams from the seed, so results are reproducible per worker language but not identical across languages.
 
 ## The dtype matrix
 
@@ -202,12 +202,13 @@ The exact correspondence between Python and R dtypes. Conversion happens once, a
 | complex64 / complex128 | complex | buffer protocol only |
 | Arrow bool / numeric with nulls | logical / numeric with `NA` | validity bitmap honored |
 | Arrow strings (utf8 / large_utf8 / string_view) | character | Series as a string list |
-| [StringVector](../reference/StringVector.md#pymizu.StringVector) | named character / character matrix | flat column-major values; `names`, `dim`, `dimnames`, and `axis_names` preserved |
+| [StringVector](../reference/StringVector.md#pymizu.StringVector) | named character / character matrix | flat column-major values; [names](../reference/pymizu.Factor.names.md), `dim`, `dimnames`, and `axis_names` preserved |
 | Arrow `date32` / `date64` | `Date` | `date64` accepts whole-day values only |
 | Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata |
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
+| [Factor](../reference/Factor.md#pymizu.Factor) | factor | levels, ordering, and names preserved |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | -- | [DeclinedError](../reference/DeclinedError.md#pymizu.DeclinedError) |
 
@@ -243,7 +244,7 @@ Round trips are stable after the first hop, and a pass-through echo is bit-exact
 
 Between two Python processes none of this applies: the exact-match dtypes cross unchanged and everything else pickles.
 
-[^1]: Below the floor, a value crosses as one quick copy. At any size, these types cross: Python scalars (`bool`, `int`, `float`, `complex`, `str`, `None`), lists, dicts with `str` keys (a tuple arrives as a `list` in R), `bytes` (an R raw vector), and `datetime.date` / `datetime.datetime` scalars (length-1 dates and times in R). A few round trips change the container but not the values: a standalone R factor comes back as strings, a length-1 `NA` arrives as `None` and sent back is R's `NULL`, and a standalone `POSIXct` normalizes to UTC (the instant is exact).
+[^1]: Below the floor, a value crosses as one quick copy. At any size, these types cross: Python scalars (`bool`, `int`, `float`, `complex`, `str`, `None`), lists, dicts with `str` keys (a tuple arrives as a `list` in R), `bytes` (an R raw vector), and `datetime.date` / `datetime.datetime` scalars (length-1 dates and times in R). A few round trips change the container but not the values: a length-1 `NA` arrives as `None` and sent back is R's `NULL`, and a standalone `POSIXct` normalizes to UTC (the instant is exact).
 
 [^2]: R marks missing values with sentinels inside the data: `INT_MIN` for integer and logical, `INT64_MIN` for integer64, and a special NaN value (`NA_real_`) for double; Arrow nulls convert to these sentinels, so R sees correct `NA`s. Read from Python, the result depends on the accessor:
 

@@ -232,7 +232,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </div>
 <div class="doc-usage-source">
 <p>Usage</p>
-<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1115-L1133" target="_blank" rel="noopener">Source</a></p>
+<p><a href="https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1116-L1134" target="_blank" rel="noopener">Source</a></p>
 </div>
 <div class="doc-signature doc-function">
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Pool</span><span class="op">.</span><span class="fu">collect_all_async</span>(<span class="va">tasks</span>)</span></code></pre></div>
@@ -257,7 +257,7 @@ The <a href="../reference/Task.html#pymizu.Task" class="gdls-link"><code>Task</c
 <dl>
 <dt><code> <span class="doc-parameter-annotation">An <code>asyncio.Future</code> resolving with all values in input order. The</span></code></dt>
 <dd>
-first failure by position rejects with the exception <a href="../reference/pymizu.Pool.collect_all.html" class="gdls-link gdls-code">collect_all()</a> raises, including its <code>index</code> attribute. Only that handle is consumed, and the rest stay collectible. Cancelling the Future detaches every task without cancelling it.
+first failure by position rejects with the exception <a href="../reference/pymizu.Pool.collect_all.html" class="gdls-link gdls-code">collect_all()</a> raises, including its <a href="../reference/pymizu.Factor.index.html" class="gdls-link gdls-code">index</a> attribute. Only that handle is consumed, and the rest stay collectible. Cancelling the Future detaches every task without cancelling it.
 </dd>
 </dl>
 </div>

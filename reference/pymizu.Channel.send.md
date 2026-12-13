@@ -4,7 +4,7 @@ Send one value.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L327-L348)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L328-L349)
 
 ``` python
 Channel.send(x)

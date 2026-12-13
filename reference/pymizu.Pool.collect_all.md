@@ -4,7 +4,7 @@ Wait until every task is terminal.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1062-L1091)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1063-L1092)
 
 ``` python
 Pool.collect_all(
@@ -24,7 +24,7 @@ Seconds to wait; None waits indefinitely.
 ## Returns
 
 `All values in input order. On the first failure by position, raises`  
-with an `index` attribute (0-based). Only the reported handle is consumed, and every other handle, including the results ahead of it, stays collectible. A result that fails to read raises with `index` and a `values` attribute carrying the consumed prefix. The `TIMEOUT` sentinel consumes nothing.
+with an [index](../reference/pymizu.Factor.index.md) attribute (0-based). Only the reported handle is consumed, and every other handle, including the results ahead of it, stays collectible. A result that fails to read raises with [index](../reference/pymizu.Factor.index.md) and a `values` attribute carrying the consumed prefix. The `TIMEOUT` sentinel consumes nothing.
 
 ## Raises
 

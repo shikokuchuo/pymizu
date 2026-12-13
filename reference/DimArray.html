@@ -255,8 +255,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <div class="sourceCode" id="cb1"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">DimArray</span>()</span></code></pre></div>
 </div>
 <div class="doc-text">
-<p>A received labeled vector or array arrives as a DimArray. An unmodified echo restores every label in R (<code>identical()</code>). The labels are <code>names</code>, <code>dimnames</code>, <code>axis_names</code>, and <code>r_class</code>.</p>
-<p>To send a labeled value, set <code>names</code> on a 1-D array. Set <code>dimnames</code> on a matrix or n-D array, with optional <code>axis_names</code> for R’s <code>names(dimnames(x))</code>. For R’s table class, set <code>r_class = "table"</code>. Use either <code>names</code> or <code>dimnames</code>, not both. <code>axis_names</code> requires <code>dimnames</code> and has one entry per axis.</p>
+<p>A received labeled vector or array arrives as a DimArray. An unmodified echo restores every label in R (<code>identical()</code>). The labels are <a href="../reference/pymizu.Factor.names.html" class="gdls-link gdls-code">names</a>, <code>dimnames</code>, <code>axis_names</code>, and <code>r_class</code>.</p>
+<p>To send a labeled value, set <a href="../reference/pymizu.Factor.names.html" class="gdls-link gdls-code">names</a> on a 1-D array. Set <code>dimnames</code> on a matrix or n-D array, with optional <code>axis_names</code> for R’s <code>names(dimnames(x))</code>. For R’s table class, set <code>r_class = "table"</code>. Use either <a href="../reference/pymizu.Factor.names.html" class="gdls-link gdls-code">names</a> or <code>dimnames</code>, not both. <code>axis_names</code> requires <code>dimnames</code> and has one entry per axis.</p>
 <p>Numpy operations that build a new array drop all labels. This includes transposes, arithmetic, slices, and copies. A new array never inherits labels that no longer match its data.</p>
 </div>
 

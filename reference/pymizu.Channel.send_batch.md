@@ -4,7 +4,7 @@ Send several values in one call.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L358-L364)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L359-L365)
 
 ``` python
 Channel.send_batch(xs)

@@ -4,7 +4,7 @@ Return an `asyncio.Future` that resolves with the next value.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L390-L417)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L391-L418)
 
 ``` python
 Channel.recv_async()
