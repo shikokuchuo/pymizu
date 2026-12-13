@@ -122,7 +122,7 @@ except pymizu.DeclinedError as e:
 ch.close()
 ```
 
-From Python, also declined: Arrow nested, `date64`, `time`, and `interval` columns. An Arrow `uint8` column *with nulls* is a `TypeError`: an R raw vector has no `NA`.
+From Python, also declined: Arrow nested, `time`, and `interval` columns. An Arrow `uint8` column *with nulls* is a `TypeError`: an R raw vector has no `NA`.
 
 From R: a `POSIXlt` time and S4 objects stay on R's side. So does a named classed vector (a named factor, `Date`, or `POSIXct`), since names travel only on plain atomic vectors and character vectors. Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.
 
@@ -134,7 +134,7 @@ The counterpart of the send-time decline is a value that arrives in a language-p
 
 A [pymizu.Frame](../reference/Frame.md#pymizu.Frame) is Python's home for an R `data.frame`: named columns with a row count. `frame.to_dict()` returns the columns as a dict: numpy arrays when numpy is installed, memoryviews otherwise, strings and factors as `list[str | None]`. `frame.names` and `frame.row_names` carry the metadata.
 
-Any Arrow consumer takes a frame in one line: `pl.from_arrow(f)`, `pa.table(f)`, or `pd.DataFrame.from_arrow(f)`. (With polars \>= 2.0, a streaming producer gives a struct Series; `.struct.unnest()` restores the columns.) Factors become dictionary columns, logicals Arrow `bool`, `Date` `date32`, and `POSIXct` `timestamp[us]`.
+Any Arrow consumer takes a frame in one line: `pl.from_arrow(f)`, `pa.table(f)`, or `pd.DataFrame.from_arrow(f)`. (With polars \>= 2.0, a streaming producer gives a struct Series; `.struct.unnest()` restores the columns.) Factors become dictionary columns, logicals Arrow `bool`, and `POSIXct` `timestamp[us]`. R `Date` columns export as `date32`; [Frame.from_arrow()](../reference/Frame.md#pymizu.Frame.from_arrow) also preserves whole-day `date64` columns, and Dates outside the ordinary `date32` range export as `date64`.
 
 A [Frame](../reference/Frame.md#pymizu.Frame) pickles, so it crosses Python-to-Python channels. Sent to R, it becomes a `data.frame` again.
 
@@ -203,7 +203,8 @@ The exact correspondence between Python and R dtypes. Conversion happens once, a
 | Arrow bool / numeric with nulls | logical / numeric with `NA` | validity bitmap honored |
 | Arrow strings (utf8 / large_utf8 / string_view) | character | Series as a string list |
 | [StringVector](../reference/StringVector.md#pymizu.StringVector) | named character / character matrix | flat column-major values; `names`, `dim`, `dimnames`, and `axis_names` preserved |
-| Arrow `date32` / `timestamp[u]` | `Date` / `POSIXct` | zone name rides frame metadata |
+| Arrow `date32` / `date64` | `Date` | `date64` accepts whole-day values only |
+| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata |
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |

@@ -386,7 +386,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>    <span class="co"># pymizu: value is not portable to the peer (column 'price': an Arrow type</span></span>
 <span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a>    <span class="co"># with no portable home (format 'd:2,1'))</span></span>
 <span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>ch.close()</span></code></pre></div>
-<p>From Python, also declined: Arrow nested, <code>date64</code>, <code>time</code>, and <code>interval</code> columns. An Arrow <code>uint8</code> column <em>with nulls</em> is a <code>TypeError</code>: an R raw vector has no <code>NA</code>.</p>
+<p>From Python, also declined: Arrow nested, <code>time</code>, and <code>interval</code> columns. An Arrow <code>uint8</code> column <em>with nulls</em> is a <code>TypeError</code>: an R raw vector has no <code>NA</code>.</p>
 <p>From R: a <code>POSIXlt</code> time and S4 objects stay on R’s side. So does a named classed vector (a named factor, <code>Date</code>, or <code>POSIXct</code>), since names travel only on plain atomic vectors and character vectors. Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.</p>
 <p>Live objects are deliberately outside the transport: callables, generators, modules, object proxies, and attribute access would require an RPC dispatcher with liveness and reentrancy rules. For remote computation, use <a href="../reference/call.html#pymizu.call" class="gdls-link"><code>pymizu.call()</code></a> or <code>mizu_call()</code> specs, including <code>.source =</code> tasks; use channels to stream values.</p>
 <p>The counterpart of the send-time decline is a value that arrives in a language-private format no send gate caught (an attach race, or a misbehaving or version-skewed peer). The read raises <a href="../reference/ForeignPayloadError.html#pymizu.ForeignPayloadError" class="gdls-link"><code>ForeignPayloadError</code></a> and the message is consumed, so one bad payload never blocks the channel; under <a href="../reference/pymizu.Channel.recv_async.html" class="gdls-link gdls-code">recv_async()</a>, only that message’s waiter rejects.</p>
@@ -394,7 +394,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="pymizu.frame" class="level1">
 <h1>pymizu.Frame</h1>
 <p>A <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link gdls-code">pymizu.Frame</a> is Python’s home for an R <code>data.frame</code>: named columns with a row count. <code>frame.to_dict()</code> returns the columns as a dict: numpy arrays when numpy is installed, memoryviews otherwise, strings and factors as <code>list[str | None]</code>. <code>frame.names</code> and <code>frame.row_names</code> carry the metadata.</p>
-<p>Any Arrow consumer takes a frame in one line: <code>pl.from_arrow(f)</code>, <code>pa.table(f)</code>, or <code>pd.DataFrame.from_arrow(f)</code>. (With polars &gt;= 2.0, a streaming producer gives a struct Series; <code>.struct.unnest()</code> restores the columns.) Factors become dictionary columns, logicals Arrow <code>bool</code>, <code>Date</code> <code>date32</code>, and <code>POSIXct</code> <code>timestamp[us]</code>.</p>
+<p>Any Arrow consumer takes a frame in one line: <code>pl.from_arrow(f)</code>, <code>pa.table(f)</code>, or <code>pd.DataFrame.from_arrow(f)</code>. (With polars &gt;= 2.0, a streaming producer gives a struct Series; <code>.struct.unnest()</code> restores the columns.) Factors become dictionary columns, logicals Arrow <code>bool</code>, and <code>POSIXct</code> <code>timestamp[us]</code>. R <code>Date</code> columns export as <code>date32</code>; <a href="../reference/Frame.html#pymizu.Frame.from_arrow" class="gdls-link gdls-code">Frame.from_arrow()</a> also preserves whole-day <code>date64</code> columns, and Dates outside the ordinary <code>date32</code> range export as <code>date64</code>.</p>
 <p>A <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link gdls-code">Frame</a> pickles, so it crosses Python-to-Python channels. Sent to R, it becomes a <code>data.frame</code> again.</p>
 <p>Frame metadata crosses unchanged: a data.frame’s full class vector (a tibble’s <code>c("tbl_df", "tbl", "data.frame")</code>, any class ending in <code>"data.frame"</code>) and extra attributes travel as-is, stored on the <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link gdls-code">Frame</a> uninterpreted. An unmodified echo restores them in R; a frame rebuilt through pyarrow, polars, pandas, or <a href="../reference/Frame.html#pymizu.Frame.from_arrow" class="gdls-link gdls-code">from_arrow</a> arrives in R as a plain <code>data.frame</code>.</p>
 </section>
@@ -507,31 +507,36 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <td>flat column-major values; <code>names</code>, <code>dim</code>, <code>dimnames</code>, and <code>axis_names</code> preserved</td>
 </tr>
 <tr class="odd">
-<td>Arrow <code>date32</code> / <code>timestamp[u]</code></td>
-<td><code>Date</code> / <code>POSIXct</code></td>
-<td>zone name rides frame metadata</td>
+<td>Arrow <code>date32</code> / <code>date64</code></td>
+<td><code>Date</code></td>
+<td><code>date64</code> accepts whole-day values only</td>
 </tr>
 <tr class="even">
+<td>Arrow <code>timestamp[u]</code></td>
+<td><code>POSIXct</code></td>
+<td>zone name rides frame metadata</td>
+</tr>
+<tr class="odd">
 <td>Arrow <code>duration[u]</code></td>
 <td><code>difftime</code> (secs)</td>
 <td>exports back as <code>duration[us]</code></td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>timedelta64 (any non-calendar unit)</td>
 <td><code>difftime</code> (secs)</td>
 <td><code>NaT</code> reads as <code>NA</code></td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>Arrow dictionary-encoded</td>
 <td>factor</td>
 <td>ordered dictionary → ordered factor</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td>Arrow ChunkedArray / Table / Series</td>
 <td>vector / <code>data.frame</code></td>
 <td>chunks concatenated</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>Arrow nested, decimal, time32/64, interval</td>
 <td>—</td>
 <td><a href="../reference/DeclinedError.html#pymizu.DeclinedError" class="gdls-link gdls-code">DeclinedError</a></td>

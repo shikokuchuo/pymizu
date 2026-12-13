@@ -2557,12 +2557,14 @@ A column whose type forces a copy is copied rather than declined:
 | int8 / int16 / uint16 | int32 (copies) |
 | uint32 / half_float / float32 | float64 (copies) |
 | uint64 | uint64 (adopts) |
+| date64[ms] | date64[ms] (adopts; whole-day values only) |
 | timestamp[s / ms / us / ns] | timestamp[s / ms / us / ns] (adopts) |
 | duration[s / ms / us / ns] | duration[s / ms / us / ns] (adopts) |
 | dictionary\<i32, utf8\> | dictionary\<i32, string\> (adopts; other index widths copy) |
 | chunked or sliced columns | concatenated or rebased (copies) |
 
 Chunked pyarrow tables adopt after `table.combine_chunks()`.
+A `date64` column must contain only whole-day values at midnight; a valid non-midnight value is rejected rather than rounded.
 Timestamps and durations keep their counts and unit: a `timestamp[ns]` round trip is exact to the nanosecond, timezone included.
 Nanosecond precision needs this pymizu version on both ends; an older peer (or R) receives the microsecond form instead, values rounded to the wire format's microsecond precision, with no error.
 
@@ -3178,7 +3180,7 @@ except pymizu.DeclinedError as e:
 ch.close()
 ```
 
-From Python, also declined: Arrow nested, `date64`, `time`, and `interval` columns.
+From Python, also declined: Arrow nested, `time`, and `interval` columns.
 An Arrow `uint8` column *with nulls* is a `TypeError`: an R raw vector has no `NA`.
 
 From R: a `POSIXlt` time and S4 objects stay on R's side.
@@ -3199,7 +3201,8 @@ A `pymizu.Frame` is Python's home for an R `data.frame`: named columns with a ro
 
 Any Arrow consumer takes a frame in one line: `pl.from_arrow(f)`, `pa.table(f)`, or `pd.DataFrame.from_arrow(f)`.
 (With polars >= 2.0, a streaming producer gives a struct Series; `.struct.unnest()` restores the columns.)
-Factors become dictionary columns, logicals Arrow `bool`, `Date` `date32`, and `POSIXct` `timestamp[us]`.
+Factors become dictionary columns, logicals Arrow `bool`, and `POSIXct` `timestamp[us]`.
+R `Date` columns export as `date32`; `Frame.from_arrow()` also preserves whole-day `date64` columns, and Dates outside the ordinary `date32` range export as `date64`.
 
 A `Frame` pickles, so it crosses Python-to-Python channels.
 Sent to R, it becomes a `data.frame` again.
@@ -3282,7 +3285,8 @@ The exact-match rows (float64, int32, int64, complex128, uint8) are a plain memo
 | Arrow bool / numeric with nulls | logical / numeric with `NA` | validity bitmap honored |
 | Arrow strings (utf8 / large_utf8 / string_view) | character | Series as a string list |
 | `StringVector` | named character / character matrix | flat column-major values; `names`, `dim`, `dimnames`, and `axis_names` preserved |
-| Arrow `date32` / `timestamp[u]` | `Date` / `POSIXct` | zone name rides frame metadata |
+| Arrow `date32` / `date64` | `Date` | `date64` accepts whole-day values only |
+| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata |
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |

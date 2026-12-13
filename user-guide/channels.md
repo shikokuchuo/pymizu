@@ -160,12 +160,13 @@ Values cross exactly, but types normalize. A column whose type forces a copy is 
 | int8 / int16 / uint16 | int32 (copies) |
 | uint32 / half_float / float32 | float64 (copies) |
 | uint64 | uint64 (adopts) |
+| date64\[ms\] | date64\[ms\] (adopts; whole-day values only) |
 | timestamp\[s / ms / us / ns\] | timestamp\[s / ms / us / ns\] (adopts) |
 | duration\[s / ms / us / ns\] | duration\[s / ms / us / ns\] (adopts) |
 | dictionary\<i32, utf8\> | dictionary\<i32, string\> (adopts; other index widths copy) |
 | chunked or sliced columns | concatenated or rebased (copies) |
 
-Chunked pyarrow tables adopt after `table.combine_chunks()`. Timestamps and durations keep their counts and unit: a `timestamp[ns]` round trip is exact to the nanosecond, timezone included. Nanosecond precision needs this pymizu version on both ends; an older peer (or R) receives the microsecond form instead, values rounded to the wire format's microsecond precision, with no error.
+Chunked pyarrow tables adopt after `table.combine_chunks()`. A `date64` column must contain only whole-day values at midnight; a valid non-midnight value is rejected rather than rounded. Timestamps and durations keep their counts and unit: a `timestamp[ns]` round trip is exact to the nanosecond, timezone included. Nanosecond precision needs this pymizu version on both ends; an older peer (or R) receives the microsecond form instead, values rounded to the wire format's microsecond precision, with no error.
 
 Adopted buffers stay alive for the frame's lifetime: a frame built from a 4 GB table keeps the whole table in memory, like a numpy view. [to_dict()](../reference/Frame.md#pymizu.Frame.to_dict)'s masked reads copy where the Arrow export does not. When you want the exact producer type back, keep the default: a plain pyarrow or polars object pickles and comes back type-exact. On a pool, a [Frame](../reference/Frame.md#pymizu.Frame) task argument and a frame returned from a task both ride the shared-memory region as on a channel (see [the pools guide](pools.md#frames-as-task-arguments)). [Pool.map](../reference/pymizu.Pool.map.md) maps over a frame's columns (see [the map guide](map.md#mapping-over-a-frame)).
 
