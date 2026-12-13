@@ -58,12 +58,14 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    Arrow front-end (`__arrow_c_array__` first, a struct pair crossing as
    a one-batch frame, then `__arrow_c_stream__` for stream-only
    producers), then the layout tiers past the zc floor
-   (`pymizu_stage_layout`, `src/layout.c`): a `list[str | None]` as
-   one MIZS region, a buffer (any strides, identity dtypes) or a
+   (`pymizu_stage_layout`, `src/layout.c`): a `list[str | None]` or
+   `StringVector` as one MIZS region, with the labeled string's exact
+   attribute blob when present, a buffer (any strides, identity dtypes) or a
    temporal array as one MIZH region plus the attrs blob (`dim`,
    `POSIXct`, `Date`, `difftime`), a `list` / `tuple` / `dict` tree
    as one MIZL region — buffers and temporals as attributed MIZH
-   leaves, string lists and bare strings as MIZS leaves, scalars in
+   leaves, string lists, `StringVector`s and bare strings as MIZS leaves
+   (labels included), scalars in
    the 'I' codec's wire types, and a re-sendable view element as a
    remote leaf (directory tag 33: the identifier span, REFHELD OR'd,
    the referenced column's length / attrs_size / NA claim resolved
@@ -162,6 +164,29 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    Exported bytes are copied into the carrier after the dump, so a reducer
    that mutates an earlier export during the same dump has protocol-5
    out-of-band snapshot semantics.
+
+## Labeled strings
+
+`StringVector` is the numpy-free Python-origin and inline carrier: a list
+subclass with `names`, `dim`, `dimnames` and `axis_names`, flat column-major
+values, and labels dropped by slices, copies, pickle and other rebuilds. Only
+that type receives the subclass exemption; ordinary list subclasses keep
+their existing behavior. Send-time validation admits exactly `{names}`,
+`{dim}`, or `{dim,dimnames}`, with names lengths, non-negative int32 dim
+extents and their product, per-axis dimnames lengths, and axis-names length
+all checked. Values are exact `str` or `None`; unlike an ordinary list, an
+empty or all-`None` `StringVector` is explicitly a character vector.
+
+The inline writer, attributed MIZS root writer and generic MIZL string-leaf
+writer share one complete `'I'` attribute-blob emitter. Every labeled
+emission requires `MIZU_CAP_LABELED_STR` and declines at send without it —
+never a label strip or an unlabeled layout fallback. Attributed MIZS also
+requires `MIZS | ATTRS`; a labeled MIZL leaf adds those bits to the tree's
+conjunction. A capable peer short of MIZS or ATTRS, a below-floor value, and
+a send under churn use the labeled inline form. MIZS sizing and publication
+include the attribute blob, and the MIZL leaf's `data_size` is body plus blob
+with `attrs_size` recording the blob. Attributed string frame columns stay
+declined; generic tree elements alone get the labeled string view home.
 
 The core's `mizu_stage_bytes` owns INLINE/ARENA/SHM_RAW reservation;
 `mizu_py_stage_reserve` adds only Python overflow/error translation, and

@@ -399,8 +399,9 @@ typedef enum {
 } mizu_py_stage_rc;
 
 /* The top-level layout dispatch (stage_impl's foreign order, after the
-   Arrow front-ends, before the 'I' writer): a list[str | None] past the
-   zc floor as one MIZS region, a buffer (any strides) or temporal array
+   Arrow front-ends, before the 'I' writer): a list[str | None] or
+   StringVector past the zc floor as one MIZS region (labels included), a
+   buffer (any strides) or temporal array
    past the zc floor as one MIZH region plus the attrs blob, any other
    list, a tuple or a dict past the zc floor as one MIZL tree region.
    0 staged, -1 decline to the 'I' writer (the copy tier is the
@@ -427,7 +428,7 @@ mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
 #define MIZU_PY_CAPS \
   (MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL | MIZU_CAP_TASKREF | \
    MIZU_CAP_MIZL_REF | MIZU_CAP_MIZL_TSN | MIZU_CAP_MIZL_U64V | \
-   MIZU_CAP_LABELED | MIZU_CAP_ORDERED)
+   MIZU_CAP_LABELED | MIZU_CAP_ORDERED | MIZU_CAP_LABELED_STR)
 #define MIZU_PY_IDENT MIZU_IDENT(MIZU_LANG_PYTHON, MIZU_PY_CAPS)
 
 /* The task stream (0x12) writer: the header fields then the
@@ -536,6 +537,9 @@ mizu_py_stage_rc mizu_py_ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr,
 int mizu_py_view_ref_probe(PyObject *obj, mizu_shm **out_shm,
                            PyObject **out_view, uint32_t *out_caps);
 
+/* A string view's by-value form, NULL without error for any other type. */
+PyObject *mizu_py_strview_materialize(PyObject *obj);
+
 /* The DimArray type check alone (the buffer gates' exemption from the
    subclass reject — its buffer export is the plain ndarray one). */
 int mizu_py_dimarray_check(PyObject *obj);
@@ -572,6 +576,28 @@ size_t mizu_py_ix_labels_strv(uint8_t *dst, size_t cap, PyObject *seq,
                               Py_ssize_t n);
 size_t mizu_py_ix_dimnames(uint8_t *dst, size_t cap, PyObject *dimnames,
                            PyObject *axis_names, int nd);
+
+/* The numpy-free string carrier's validated labels. The four objects are
+   owned references; shape is the checked dim form's column-major geometry. */
+typedef struct {
+  PyObject *names;
+  PyObject *dim;
+  PyObject *dimnames;
+  PyObject *axis_names;
+  int nd;
+  int64_t shape[IX_NDIM_MAX];
+} ix_string_labels;
+
+int mizu_py_string_vector_check(PyObject *obj);
+int mizu_py_string_labels_of(PyObject *obj, uint64_t count,
+                             ix_string_labels *out);
+void mizu_py_string_labels_clear(ix_string_labels *lb);
+size_t mizu_py_ix_string_blob(uint8_t *dst, size_t cap,
+                              const ix_string_labels *lb);
+PyObject *mizu_py_string_labels_read(const uint8_t *blob, size_t blob_size,
+                                     uint64_t count);
+int mizu_py_string_labels_validate(const uint8_t *blob, size_t blob_size,
+                                   uint64_t count);
 
 /* The REF gates' label compare: the MIZH root blob's labels against the
    candidate's stash — a by-reference send requires them equal, else the
@@ -678,7 +704,8 @@ PyObject *mizu_py_view_borrow(PyObject *owner, PyObject *loan,
                               mizu_py_validity validity);
 PyObject *mizu_py_strview_borrow(PyObject *owner, PyObject *loan,
                                  const uint8_t *block, int64_t n,
-                                 int64_t str_bytes);
+                                 int64_t str_bytes, const uint8_t *attrs,
+                                 size_t attrs_size);
 mizu_shm *mizu_py_loan_shm(PyObject *loan);
 PyObject *mizu_py_loan_owner_borrowed(PyObject *loan);   /* borrowed ref */
 

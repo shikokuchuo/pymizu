@@ -17,9 +17,20 @@ the user object (a numpy array via `np.frombuffer`, or a memoryview)
 pins the mapping through the buffer protocol. `.refcount` / `.flags`
 read the region's zc words (introspection; flags bit 0 is REFHELD).
 MIZS roots wrap as string views, MIZL trees as lists or dicts of views,
-and REF paths resolve through the tree walk. Supported R attribute
-shapes take their documented Python homes; unsupported shapes remain
-informative errors, never silent drops. A per-handle view cache
+and REF paths resolve through the tree walk. An attributed MIZS root or
+string leaf keeps its blob pointer and wraps in O(1): `names`, `dim`,
+`dimnames` and `axis_names` decode and cache on first access. The shared
+reader admits exactly `{names}`, `{dim}`, or `{dim,dimnames}` and validates
+names lengths, dim product and extents, dimnames lengths and axis-names
+length. Unsupported or stale blobs fail informatively, never silently drop.
+`to_list()` materializes a label-preserving `StringVector` when attributes
+are present. A pristine whole string view can REF re-send; an attributed
+one additionally requires the peer's `MIZU_CAP_LABELED_STR` and `ATTRS`
+bits, and a tree-borrowed leaf still goes by value. REF validation scans
+the complete blob with the core cursor without decoding labels into Python
+objects; the materializing reader remains the informative error path.
+Supported R attribute shapes take their documented Python homes; unsupported
+shapes remain informative errors, never silent drops. A per-handle view cache
 (`MizuViewCache`, LRU,
 `MIZU_OPEN_CACHE_MAX` entries, hung off `binding.ctx`, mirrored on the
 handle for teardown after destroy) maps region name to owner: a hit

@@ -73,7 +73,8 @@ static mizu_py_stage_rc stage_ref(PyObject *obj, const Py_buffer *v,
                                   mizu_slot_hdr *hdr, uint8_t *payload,
                                   uint32_t inline_max);
 static mizu_py_stage_rc stage_ref_str(PyObject *obj, mizu_slot_hdr *hdr,
-                                      uint8_t *payload, uint32_t inline_max);
+                                      uint8_t *payload, uint32_t inline_max,
+                                      uint32_t peer_caps, int foreign);
 static int buf_f_contig(const Py_buffer *v);
 static PyObject *strview_to_list(PyObject *obj, PyObject *dummy);
 static PyObject *view_to_object_steal(PyObject *view, int type);
@@ -2589,9 +2590,10 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
        zero payload bytes — the string view admits no buffer, so whole is
        the only case); the name-fits gate's fallback is the by-value list.
        Foreign: only when the peer wraps MIZS */
-    if (!foreign || (peer_caps & MIZU_CAP_MIZS)) {
-      if (stage_ref_str(obj, hdr, payload, inline_max) == 0) return 0;
-    }
+    const mizu_py_stage_rc src = stage_ref_str(
+      obj, hdr, payload, inline_max, peer_caps, foreign);
+    if (src == 0) return 0;
+    if (src > 0) return 1;
     PyObject *list = strview_to_list(obj, NULL);
     if (list == NULL) return 1;
     int rc = stage_impl(list, hdr, payload, inline_max, h, peer_lang,
@@ -3189,6 +3191,10 @@ typedef struct {
   const uint8_t *data;       /* the packed string bytes */
   int64_t n;
   int64_t str_bytes;         /* the packed area's size; bounds each span */
+  const uint8_t *attrs;      /* the lazy labeled-string blob, or NULL */
+  size_t attrs_size;
+  PyObject *labels;          /* (names, dim, dimnames, axis_names), cached */
+  int labels_valid;          /* the blob passed the allocation-free scan */
   PyObject *loan;            /* the tree-borrow anchor, as MizuShmView */
   long pid;
 } MizuShmStrView;
@@ -3447,14 +3453,28 @@ mizu_py_stage_rc mizu_py_ref_emit(mizu_shm *shm, mizu_slot_hdr *hdr,
   return ref_emit(shm, hdr, payload, inline_max);
 }
 
+static PyObject *strview_get_labels(MizuShmStrView *sv);
+
 /* The string view's REF half: an exact _ShmStrView re-sent whole. The view
    admits no buffer, so whole is the only case — the fallback (the name
    does not fit) is the caller's by-value list. 0 staged, -1 not
    stageable. */
 static mizu_py_stage_rc stage_ref_str(PyObject *obj, mizu_slot_hdr *hdr,
-                                      uint8_t *payload, uint32_t inline_max) {
+                                      uint8_t *payload, uint32_t inline_max,
+                                      uint32_t peer_caps, int foreign) {
   MizuShmStrView *sv = (MizuShmStrView *) obj;
   if (sv->loan != NULL) return PY_STAGE_DECLINE; /* a tree leaf goes by value */
+  const uint32_t need = MIZU_CAP_MIZS |
+    (sv->attrs_size != 0 ? MIZU_CAP_ATTRS | MIZU_CAP_LABELED_STR : 0u);
+  if (foreign && (peer_caps & need) != need) return PY_STAGE_DECLINE;
+  if (sv->attrs_size != 0 && sv->labels == NULL && !sv->labels_valid) {
+    if (!mizu_py_string_labels_validate(sv->attrs, sv->attrs_size,
+                                        (uint64_t) sv->n)) {
+      if (strview_get_labels(sv) == NULL) return PY_STAGE_RAISED;
+    } else {
+      sv->labels_valid = 1;
+    }
+  }
   return ref_emit(sv->owner != NULL ? sv->owner->shm : NULL, hdr, payload,
                   inline_max);
 }
@@ -4054,8 +4074,42 @@ static PyTypeObject MizuShmViewType = {
 // Region-backed string views (MIZS) ----------------------------------------------
 
 static void strview_dealloc(MizuShmStrView *self) {
+  Py_XDECREF(self->labels);
   view_owner_release(self->owner, self->loan, self->pid);
   MizuShmStrViewType.tp_free((PyObject *) self);
+}
+
+static PyObject *strview_get_labels(MizuShmStrView *sv) {
+  if (sv->labels == NULL) {
+    sv->labels = mizu_py_string_labels_read(sv->attrs, sv->attrs_size,
+                                            (uint64_t) sv->n);
+    if (sv->labels == NULL) return NULL;
+    sv->labels_valid = 1;
+  }
+  return sv->labels;
+}
+
+static PyObject *strview_label(PyObject *obj, int index) {
+  MizuShmStrView *sv = (MizuShmStrView *) obj;
+  PyObject *labels = strview_get_labels(sv);
+  if (labels == NULL) return NULL;
+  return Py_NewRef(PyTuple_GET_ITEM(labels, index));
+}
+
+static PyObject *strview_names(PyObject *obj, void *Py_UNUSED(closure)) {
+  return strview_label(obj, 0);
+}
+
+static PyObject *strview_dim(PyObject *obj, void *Py_UNUSED(closure)) {
+  return strview_label(obj, 1);
+}
+
+static PyObject *strview_dimnames(PyObject *obj, void *Py_UNUSED(closure)) {
+  return strview_label(obj, 2);
+}
+
+static PyObject *strview_axis_names(PyObject *obj, void *Py_UNUSED(closure)) {
+  return strview_label(obj, 3);
 }
 
 /* The per-element span check, fused into every read loop. */
@@ -4069,7 +4123,8 @@ static int strview_span(const MizuShmStrView *sv, int64_t i, int64_t *lo,
 PyDoc_STRVAR(strview_to_list_doc,
 "to_list() -> list[str | None]\n\n\
 Materialize the strings: the one copy the view makes, an explicit one.\n\
-NA elements read as None. A latin1/bytes-marked element declines (the\n\
+Labeled views return a StringVector carrying every label; other views return\n\
+a plain list. NA elements read as None. A latin1/bytes-marked element declines (the\n\
 sender's MIZS filter keeps one off this path — a defense), as does an\n\
 element that is not valid UTF-8.");
 
@@ -4106,7 +4161,52 @@ static PyObject *strview_to_list(PyObject *obj, PyObject *Py_UNUSED(dummy)) {
     }
     PyList_SET_ITEM(out, (Py_ssize_t) i, s);
   }
-  return out;
+  if (sv->attrs_size == 0) return out;
+  PyObject *labels = strview_get_labels(sv);
+  if (labels == NULL) {
+    Py_DECREF(out);
+    return NULL;
+  }
+  PyTypeObject *t;
+  PyObject *mod = PyImport_ImportModule("pymizu._stringvector");
+  if (mod == NULL) {
+    Py_DECREF(out);
+    return NULL;
+  }
+  PyObject *cls = PyObject_GetAttrString(mod, "StringVector");
+  Py_DECREF(mod);
+  if (cls == NULL || !PyType_Check(cls)) {
+    Py_XDECREF(cls);
+    Py_DECREF(out);
+    if (!PyErr_Occurred())
+      PyErr_SetString(MizuError, "pymizu: invalid StringVector type");
+    return NULL;
+  }
+  t = (PyTypeObject *) cls;
+  PyObject *wrapped = PyObject_CallFunctionObjArgs((PyObject *) t, out, NULL);
+  Py_DECREF(cls);
+  if (wrapped == NULL) {
+    Py_DECREF(out);
+    return NULL;
+  }
+  static const char *const slots[4] = {
+    "names", "dim", "dimnames", "axis_names"
+  };
+  for (int i = 0; i < 4; i++) {
+    PyObject *v = PyTuple_GET_ITEM(labels, i);
+    if (v != Py_None && PyObject_SetAttrString(wrapped, slots[i], v) < 0) {
+      Py_DECREF(wrapped);
+      Py_DECREF(out);
+      return NULL;
+    }
+  }
+  Py_DECREF(out);
+  return wrapped;
+}
+
+PyObject *mizu_py_strview_materialize(PyObject *obj) {
+  if (Py_TYPE(obj) != &MizuShmStrViewType) return NULL;
+  return strview_to_list(obj, NULL);
 }
 
 PyDoc_STRVAR(strview_arrow_c_array_doc,
@@ -4246,6 +4346,10 @@ static PyGetSetDef strview_getset[] = {
   {"flags", strview_flags, NULL,
    "The region's zero-copy flags word (bit 0: REFHELD; introspection).",
    NULL},
+  {"names", strview_names, NULL, "Element names, or None.", NULL},
+  {"dim", strview_dim, NULL, "Column-major dimensions, or None.", NULL},
+  {"dimnames", strview_dimnames, NULL, "Axis labels, or None.", NULL},
+  {"axis_names", strview_axis_names, NULL, "Dimnames names, or None.", NULL},
   {NULL, NULL, NULL, NULL, NULL}
 };
 
@@ -4267,7 +4371,8 @@ static PyTypeObject MizuShmStrViewType = {
    the region loan itself). NULL with an exception set. */
 static PyObject *strview_new(MizuShmOwner *owner, PyObject *loan,
                              const uint8_t *block, int64_t n,
-                             int64_t str_bytes) {
+                             int64_t str_bytes, const uint8_t *attrs,
+                             size_t attrs_size) {
   mizu_mizs_geom g = mizu_mizs_geometry(n);
   const uint8_t *offs = block + g.offsets;
   int64_t first, last;
@@ -4289,6 +4394,10 @@ static PyObject *strview_new(MizuShmOwner *owner, PyObject *loan,
   sv->data = block + g.data;
   sv->n = n;
   sv->str_bytes = str_bytes;
+  sv->attrs = attrs_size != 0 ? attrs : NULL;
+  sv->attrs_size = attrs_size;
+  sv->labels = NULL;
+  sv->labels_valid = 0;
   sv->loan = NULL;
   if (loan != NULL) {
     Py_INCREF(loan);
@@ -4300,10 +4409,9 @@ static PyObject *strview_new(MizuShmOwner *owner, PyObject *loan,
 
 /* Validate the MIZS header at the region base and wrap it as a string
    view. aux != 0 (the SHM_VEC wire form) cross-checks the staged type and
-   exact byte count against the header. Attributes (names/class) decline —
-   the sender's foreign filter keeps an attributed string vector off this
-   path. On failure the exception is set here and the caller subs the
-   loan. */
+   exact byte count against the header. The attribute blob stays borrowed
+   for lazy label validation and decode. On failure the exception is set
+   here and the caller subs the loan. */
 static PyObject *strview_wrap(MizuShmOwner *owner, uint64_t aux) {
   mizu_shm *shm = owner->shm;
   const uint8_t *base = (const uint8_t *) mizu_shm_addr(shm);
@@ -4316,14 +4424,9 @@ static PyObject *strview_wrap(MizuShmOwner *owner, uint64_t aux) {
        mizu_aux_hi(aux) !=
          (uint64_t) ((int64_t) MIZU_HEADER_SIZE + block + attrs)))
     goto corrupt;
-  if (attrs != 0) {
-    PyErr_SetString(MizuError,
-                    "pymizu: R shared-string payload carries attributes "
-                    "(names/class), which do not cross the view tier");
-    return NULL;
-  }
   return strview_new(owner, NULL, base + MIZU_HEADER_SIZE, n,
-                     block - mizu_mizs_geometry(n).data);
+                     block - mizu_mizs_geometry(n).data,
+                     base + MIZU_HEADER_SIZE + block, (size_t) attrs);
 corrupt:
   PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
   return NULL;
@@ -4355,8 +4458,10 @@ PyObject *mizu_py_view_borrow(PyObject *owner_obj, PyObject *loan,
 
 PyObject *mizu_py_strview_borrow(PyObject *owner_obj, PyObject *loan,
                                  const uint8_t *block, int64_t n,
-                                 int64_t str_bytes) {
-  return strview_new((MizuShmOwner *) owner_obj, loan, block, n, str_bytes);
+                                 int64_t str_bytes, const uint8_t *attrs,
+                                 size_t attrs_size) {
+  return strview_new((MizuShmOwner *) owner_obj, loan, block, n, str_bytes,
+                     attrs, attrs_size);
 }
 
 /* A remote column's to_dict wrap (pyinterop.h): the frame's anchor covers
@@ -4676,10 +4781,19 @@ int mizu_py_view_ref_probe(PyObject *obj, mizu_shm **out_shm,
   if (Py_TYPE(obj) == &MizuShmStrViewType) {
     MizuShmStrView *sv = (MizuShmStrView *) obj;
     if (sv->loan == NULL && sv->owner != NULL) {
+      if (sv->attrs_size != 0 && sv->labels == NULL && !sv->labels_valid) {
+        if (!mizu_py_string_labels_validate(sv->attrs, sv->attrs_size,
+                                            (uint64_t) sv->n)) {
+          PyErr_Clear();
+          return 0;
+        }
+        sv->labels_valid = 1;
+      }
       *out_shm = sv->owner->shm;
       *out_view = obj;
       Py_INCREF(obj);
-      *out_caps = MIZU_CAP_MIZS;
+      *out_caps = MIZU_CAP_MIZS |
+        (sv->attrs_size != 0 ? MIZU_CAP_ATTRS | MIZU_CAP_LABELED_STR : 0u);
       return 1;
     }
     return 0;
@@ -11701,6 +11815,7 @@ static int add_constants(PyObject *m) {
   PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_MIZL_U64V);
   PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_LABELED);
   PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_ORDERED);
+  PYMIZU_ADD_INT_CONSTANT(MIZU_CAP_LABELED_STR);
   PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_NONE);
   PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_BYTES);
   PYMIZU_ADD_INT_CONSTANT(MIZU_LANG_R);

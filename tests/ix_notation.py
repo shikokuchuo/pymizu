@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from pymizu import StringVector
+
 NA_REAL = 0x7FF00000000007A2  # R's verbatim NA_real_ bits
 IX_HDR = 2
 IX_ATTR_TAG = 1
@@ -41,6 +43,21 @@ class ExpectedDimArray:
     dimnames: object = None
     axis_names: object = None
     r_class: object = None
+
+
+@dataclass
+class ExpectedStringVector:
+    """A labeled string home: flat column-major values and R labels."""
+
+    values: list
+    names: object = None
+    dim: object = None
+    dimnames: object = None
+    axis_names: object = None
+
+
+class ParsedStringVector(StringVector):
+    """The strv notation, distinct from an R list for attr_home()."""
 
 
 @dataclass
@@ -373,7 +390,7 @@ class _Parser:
             if self.peek() == ",":
                 self.i += 1
         self.expect("]")
-        return elts
+        return ParsedStringVector(elts)
 
     def v_lglv(self):
         self.expect("[")
@@ -512,6 +529,37 @@ def attr_home(x, attrs):
     if klass == ["data.frame"]:
         cols = x if isinstance(x, list) else [x]
         return _frame_home(cols, attrs)
+    if isinstance(x, ParsedStringVector) and set(attrs) in (
+        {"names"},
+        {"dim"},
+        {"dim", "dimnames"},
+    ):
+        names = None
+        dims = None
+        dn = None
+        axis_names = None
+        if "names" in attrs:
+            names = tuple(_str_list(attrs["names"]))
+        if "dim" in attrs:
+            dims = attrs["dim"]
+            if isinstance(dims, int):
+                dims = [dims]
+            else:
+                dims = dims.view(np.int32).tolist()
+            dims = tuple(dims)
+        if "dimnames" in attrs:
+            dn = attrs["dimnames"]
+            if isinstance(dn, NamedList):
+                axis_names = tuple(dn.names)
+                dn = dn.entries
+            dn = tuple(None if e is None else tuple(e) for e in dn)
+        return ExpectedStringVector(
+            list(x),
+            names=names,
+            dim=dims,
+            dimnames=dn,
+            axis_names=axis_names,
+        )
     if set(attrs) == {"dim"}:
         dims = attrs["dim"]
         if isinstance(dims, int):
@@ -636,6 +684,8 @@ def ix_same(a, b):
         return frame_same(a, b)
     if isinstance(b, ExpectedDimArray):
         return dimarray_same(a, b)
+    if isinstance(b, ExpectedStringVector):
+        return stringvector_same(a, b)
     if isinstance(b, NamedList):
         return False  # never a top-level home: the dimnames carrier
     if isinstance(b, ExpectedError):
@@ -661,6 +711,19 @@ def _col_same(a, b):
     if isinstance(b, np.ndarray):
         return _array_same(a, b)
     return ix_same(a, b)
+
+
+def stringvector_same(a, b):
+    """The StringVector comparison: flat values exact, labels equal."""
+    if type(a).__name__ != "StringVector":
+        return False
+    return (
+        ix_same(list(a), b.values)
+        and a.names == b.names
+        and a.dim == b.dim
+        and a.dimnames == b.dimnames
+        and a.axis_names == b.axis_names
+    )
 
 
 def dimarray_same(a, b):

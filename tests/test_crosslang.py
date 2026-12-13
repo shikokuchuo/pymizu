@@ -477,6 +477,129 @@ def test_py_peer_str_list_below_floor_copies(r_mizu):
         ch.close()
 
 
+def _assert_labeled_string(got, want):
+    if type(want).__name__ == "_ShmStrView":
+        want = want.to_list()
+    assert type(got) is pymizu.StringVector
+    assert got == list(want)
+    assert got.names == want.names
+    assert got.dim == want.dim
+    assert got.dimnames == want.dimnames
+    assert got.axis_names == want.axis_names
+
+
+def test_r_labeled_string_echo_below_and_past_floor(r_mizu):
+    small = pymizu.StringVector(["a", None, "c"])
+    small.names = ("first", None, "third")
+    large = pymizu.StringVector(f"s{i}" for i in range(12000))
+    large.dim = (2, 6000)
+    large.dimnames = (("r1", None), tuple(f"c{i}" for i in range(6000)))
+    large.axis_names = ("row", "column")
+    ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
+    try:
+        for value in (small, large):
+            assert ch.send(value) is None
+            back = ch.recv(30)
+            if type(back).__name__ == "_ShmStrView":
+                back = back.to_list()
+            _assert_labeled_string(back, value)
+    finally:
+        ch.close()
+
+
+def test_r_labeled_string_nested_leaf_and_ref(r_mizu):
+    value = pymizu.StringVector(f"s{i}" for i in range(12000))
+    value.names = tuple(f"n{i}" for i in range(12000))
+    ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
+    try:
+        nested = {"payload": [1, value], "pad": list(range(20000))}
+        assert ch.send(nested) is None
+        back = ch.recv(30)["payload"][1]
+        assert type(back).__name__ == "_ShmStrView"
+        assert back.names == value.names
+        assert ch.send(back) is None
+        back = ch.recv(30)
+        assert type(back).__name__ == "_ShmStrView"
+        assert back.names == value.names
+        assert back.to_list() == list(value)
+    finally:
+        ch.close()
+
+
+R_NAMED_STR_IDENTICAL = r"""
+x <- setNames(c("a", NA_character_, "c"), c("first", NA_character_, "third"))
+mizu::mizu_send(ch, x)
+y <- mizu::mizu_recv(ch, timeout = 30)
+mizu::mizu_send(ch, identical(y, x))
+"""
+
+
+def test_r_origin_named_string_identical_echo(r_mizu):
+    ch = pymizu.Channel.create(R_NAMED_STR_IDENTICAL, launcher=r_mizu)
+    try:
+        got = ch.recv(30)
+        assert got.names == ("first", None, "third")
+        assert got == ["a", None, "c"]
+        assert ch.send(got) is None
+        assert ch.recv(30) is True
+    finally:
+        ch.close()
+
+
+R_STR_MATRIX_IDENTICAL = r"""
+x <- matrix(paste0("s", seq_len(12000L) - 1L), nrow = 2L)
+dimnames(x) <- list(c("r1", NA_character_), paste0("c", seq_len(6000L)))
+names(dimnames(x)) <- c("row", "column")
+mizu::mizu_send(ch, x)
+y <- mizu::mizu_recv(ch, timeout = 30)
+mizu::mizu_send(ch, identical(y, x))
+"""
+
+
+def test_r_origin_string_matrix_identical_ref_echo(r_mizu):
+    ch = pymizu.Channel.create(R_STR_MATRIX_IDENTICAL, launcher=r_mizu)
+    try:
+        got = ch.recv(30)
+        assert type(got).__name__ == "_ShmStrView"
+        assert got.dim == (2, 6000)
+        assert got.dimnames[0] == ("r1", None)
+        assert got.axis_names == ("row", "column")
+        assert ch.send(got) is None
+        assert ch.recv(30) is True
+    finally:
+        ch.close()
+
+
+def _stale_string_stream(attrs):
+    out = bytearray(b"I\x01\x0f\x0b" + (2).to_bytes(8, "little"))
+    for value in ("a", "b"):
+        out += (1).to_bytes(4, "little") + value.encode()
+    out += b"\x0d" + (len(attrs)).to_bytes(8, "little")
+    for key, value in attrs:
+        out += len(key).to_bytes(4, "little") + key.encode() + value
+    return bytes(out)
+
+
+def test_labeled_string_malformed_stale_streams():
+    one_name = (
+        b"\x0b" + (1).to_bytes(8, "little") + (1).to_bytes(4, "little") + b"x"
+    )
+    bad_dim = (
+        b"\x07" + (2).to_bytes(8, "little") + (2).to_bytes(4, "little") * 2
+    )
+    two_names = b"\x0b" + (2).to_bytes(8, "little")
+    two_names += (1).to_bytes(4, "little") + b"x"
+    two_names += (1).to_bytes(4, "little") + b"y"
+    classed = b"\x04" + (9).to_bytes(4, "little") + b"character"
+    for attrs in (
+        (("names", one_name),),
+        (("dim", bad_dim),),
+        (("names", two_names), ("class", classed)),
+    ):
+        with pytest.raises(pymizu.MizuError):
+            _pymizu._read_stream(_stale_string_stream(attrs))
+
+
 def test_py_peer_str_list_same_language():
     # the MIZS tier is foreign-only: a same-language list[str] keeps its
     # pickle identity round-trip, arriving as an exact list
@@ -540,13 +663,15 @@ mizu::mizu_recv(ch, timeout = 60)   # stay alive while the consumer reads
 """
 
 
-def test_r_peer_attributed_strings_error(r_mizu):
+def test_r_peer_attributed_strings_labels(r_mizu):
     # an attributed string vector crosses as MIZS with the attrs blob:
-    # the view tier declines it informatively, never a silent drop
+    # labels decode lazily and materialize with the string values
     ch = pymizu.Channel.create(R_MIZS_ATTRS, launcher=r_mizu)
     try:
-        with pytest.raises(pymizu.MizuError, match="do not cross"):
-            ch.recv(60)
+        got = ch.recv(60)
+        assert type(got).__name__ == "_ShmStrView"
+        assert got.names == tuple(f"n{i}" for i in range(1, 30001))
+        assert got.to_list() == [f"s{i}" for i in range(1, 30001)]
     finally:
         ch.close()
 
@@ -1625,6 +1750,8 @@ R_TREE_ELEMENT_VIEWS = r"""
 mizu::mizu_send(ch, list(v = rep(1.5, 100000), s = rep(c("x", "y"), 50000)))
 v <- mizu::mizu_recv(ch, timeout = 60)
 mizu::mizu_send(ch, identical(v, rep(1.5, 100000)))
+x <- mizu::mizu_recv(ch, timeout = 60)
+mizu::mizu_send(ch, identical(x$a, rep(c("x", "y"), 50000)))
 mizu::mizu_recv(ch, timeout = 60)
 """
 
@@ -1633,7 +1760,7 @@ def test_r_peer_tree_element_views_resend(r_mizu):
     # a tree-borrowed element view is not REF-able (its loan anchors it
     # to the tree's region): the numeric view re-sends by value, not by
     # reference; the borrowed string leaf exports to Arrow, and nested
-    # in a foreign tree it declines rather than copy silently
+    # in a foreign tree it materializes into the labeled-string copy form
     np = pytest.importorskip("numpy")
     pa = pytest.importorskip("pyarrow")
     ch = pymizu.Channel.create(R_TREE_ELEMENT_VIEWS, launcher=r_mizu)
@@ -1648,8 +1775,8 @@ def test_r_peer_tree_element_views_resend(r_mizu):
         assert ch.send(view) is None
         assert ch.recv(60) is True
         big = np.arange(200000, dtype=np.float64)
-        with pytest.raises(pymizu.DeclinedError, match="no portable home"):
-            ch.send({"a": sview, "b": big})
+        assert ch.send({"a": sview, "b": big}) is None
+        assert ch.recv(60) is True
         ch.send(b"")
     finally:
         ch.close()

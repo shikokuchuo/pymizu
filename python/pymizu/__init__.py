@@ -67,6 +67,7 @@ if TYPE_CHECKING:
     from pymizu._executor import PoolExecutor
     from pymizu._map import Map, PreparedMap
     from pymizu._r import r_launcher
+    from pymizu._stringvector import StringVector
 
 _DROP_SOURCE = _pymizu.MIZU_DROP_SOURCE
 _TOKEN_RE = _re.compile(r"[0-9a-f]+_[0-9a-f]+\Z")
@@ -1776,6 +1777,7 @@ _LAZY = {
     "PoolExecutor": "pymizu._executor",
     "r_launcher": "pymizu._r",
     "DimArray": "pymizu._dimarray",
+    "StringVector": "pymizu._stringvector",
 }
 
 
@@ -1825,6 +1827,7 @@ __all__ = [
     "SlotsExhaustedError",
     "StartupError",
     "StoppedError",
+    "StringVector",
     "SubmitTimeoutError",
     "Task",
     "TaskError",

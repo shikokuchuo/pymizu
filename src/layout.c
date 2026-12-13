@@ -106,14 +106,37 @@ static int mizs_geometry(Py_ssize_t n, mizu_mizs_geom *g) {
 /* The probe's byte sum plus the block geometry: the whole block gates
    the tier, not str_bytes alone (1M empty strings are a ~9 MB block of
    offsets). 1 the probe hit, 0 decline. */
-static int mizs_leaf_size(PyObject *obj, uint64_t *size) {
+static int mizs_leaf_size(PyObject *obj, ix_string_labels *lb,
+                          uint64_t *size, uint64_t *blob) {
+  memset(lb, 0, sizeof(*lb));
+  *blob = 0;
   int64_t str_bytes = 0;
   mizu_mizs_geom g;
   if (!mizu_py_strlist_probe(obj, &str_bytes) || str_bytes < 0 ||
       !mizs_geometry(PyList_GET_SIZE(obj), &g) ||
       !layout_add((uint64_t) g.data, (uint64_t) str_bytes, size))
     return 0;
+  if (mizu_py_string_labels_of(obj, (uint64_t) PyList_GET_SIZE(obj), lb) < 0) {
+    PyErr_Clear();
+    return 0;
+  }
+  if (lb->names != NULL || lb->dim != NULL) {
+    const size_t n = mizu_py_ix_string_blob(NULL, 0, lb);
+    if (n == 0) {
+      mizu_py_string_labels_clear(lb);
+      return 0;
+    }
+    *blob = (uint64_t) n;
+  }
   return 1;
+}
+
+static int mizs_blob_write(uint8_t *dst, size_t cap,
+                           const ix_string_labels *lb, uint64_t expected) {
+  if (expected == 0) return 0;
+  if (expected > (uint64_t) SIZE_MAX) return layout_fail();
+  const size_t wrote = mizu_py_ix_string_blob(dst, cap, lb);
+  return wrote == (size_t) expected ? 0 : layout_fail();
 }
 
 /* The four-section fill at dst (validity, offsets, encoding, data). The
@@ -171,22 +194,27 @@ static int mizs_leaf_write(uint8_t *dst, size_t cap, PyObject *obj,
    into a spill region, the region name as the payload. -1 declines to
    the 'I' writer's 0x0b copy; 0 staged; 1 the defensive raise past the
    checkout (the abandoned checkout rolls back at the next verb entry). */
-static mizu_py_stage_rc mizs_root(PyObject *obj, uint64_t block,
+static mizu_py_stage_rc mizs_root(PyObject *obj, uint64_t block, uint64_t blob,
+                                  const ix_string_labels *lb,
                                   mizu_slot_hdr *hdr, uint8_t *payload,
                                   uint32_t inline_max, mizu_handle *h) {
   const Py_ssize_t n = PyList_GET_SIZE(obj);
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
-  uint64_t total;
-  if (!layout_add(MIZU_HEADER_SIZE, block, &total)) return PY_STAGE_DECLINE;
+  uint64_t extent, total;
+  if (!layout_add(block, blob, &extent) ||
+      !layout_add(MIZU_HEADER_SIZE, extent, &total))
+    return PY_STAGE_DECLINE;
   /* the churn read behind the size gate (the single-read discipline) */
-  if (block < zc_gate || mizu_handle_churn(h)) return PY_STAGE_DECLINE;
+  if (extent < zc_gate || mizu_handle_churn(h)) return PY_STAGE_DECLINE;
   mizu_shm *shm;
   if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
     return PY_STAGE_DECLINE;
   uint8_t *base = (uint8_t *) shm->addr;
   size_t used = 0;
   if (mizs_leaf_write(base + MIZU_HEADER_SIZE, (size_t) block, obj, block,
-                      &used) != 0) {
+                      &used) != 0 ||
+      mizs_blob_write(base + MIZU_HEADER_SIZE + block, (size_t) blob, lb,
+                      blob) != 0) {
     mizu_stage_rollback(h);
     return PY_STAGE_RAISED;
   }
@@ -204,8 +232,10 @@ static mizu_py_stage_rc mizs_root(PyObject *obj, uint64_t block,
   const uint32_t magic = MIZU_MAGIC_STR;
   const int64_t n64 = (int64_t) n;
   const int64_t sd = (int64_t) block;
+  const int32_t asz = (int32_t) blob;
   if (!layout_memset(base, MIZU_HEADER_SIZE, 0, 0, MIZU_ZC_REFCOUNT_OFF) ||
       !layout_memcpy(base, MIZU_HEADER_SIZE, 0, &magic, 4) ||
+      !layout_memcpy(base, MIZU_HEADER_SIZE, MIZU_MIZS_ATTRS_OFF, &asz, 4) ||
       !layout_memcpy(base, MIZU_HEADER_SIZE, MIZU_MIZS_COUNT_OFF, &n64, 8) ||
       !layout_memcpy(base, MIZU_HEADER_SIZE, MIZU_MIZS_STR_SIZE_OFF, &sd, 8)) {
     mizu_stage_rollback(h);
@@ -854,14 +884,19 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
     *size = (uint64_t) PyBytes_GET_SIZE(elt);
     return 1;
   }
-  if (PyList_CheckExact(elt)) {
-    uint64_t block = 0;
-    if (mizs_leaf_size(elt, &block)) {
-      *size = block;
+  if (PyList_CheckExact(elt) || mizu_py_string_vector_check(elt)) {
+    uint64_t block = 0, blob = 0;
+    ix_string_labels lb;
+    if (mizs_leaf_size(elt, &lb, &block, &blob)) {
+      const int ok = blob <= INT32_MAX && layout_add(block, blob, size);
       *caps |= MIZU_CAP_MIZS;
-      return 1;
+      if (blob != 0) *caps |= MIZU_CAP_ATTRS | MIZU_CAP_LABELED_STR;
+      mizu_py_string_labels_clear(&lb);
+      return ok;
     }
-    return tree_node_size(elt, depth + 1, size, caps);
+    if (PyList_CheckExact(elt))
+      return tree_node_size(elt, depth + 1, size, caps);
+    return 0;
   }
   if (PyTuple_CheckExact(elt) || PyDict_CheckExact(elt))
     return tree_node_size(elt, depth + 1, size, caps);
@@ -1078,17 +1113,21 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
     ent->data_size = (int64_t) n;
     return 0;
   }
-  if (PyList_CheckExact(elt)) {
-    uint64_t block = 0;
-    if (mizs_leaf_size(elt, &block)) {
+  if (PyList_CheckExact(elt) || mizu_py_string_vector_check(elt)) {
+    uint64_t block = 0, blob = 0, extent = 0;
+    ix_string_labels lb;
+    if (mizs_leaf_size(elt, &lb, &block, &blob)) {
       size_t used = 0;
-      if (block > (uint64_t) cap - off ||
-          mizs_leaf_write(dst, (size_t) block, elt, block, &used) != 0)
-        return PyErr_Occurred() ? 1 : layout_fail();
+      const int rc = !layout_add(block, blob, &extent) ||
+        extent > (uint64_t) cap - off || blob > INT32_MAX ||
+        mizs_leaf_write(dst, (size_t) block, elt, block, &used) != 0 ||
+        mizs_blob_write(dst + block, (size_t) blob, &lb, blob) != 0;
+      mizu_py_string_labels_clear(&lb);
+      if (rc) return PyErr_Occurred() ? 1 : layout_fail();
       ent->sexptype = MIZU_TYPE_STR;
-      ent->attrs_size = 0;
+      ent->attrs_size = (int32_t) blob;
       ent->length = PyList_GET_SIZE(elt);
-      ent->data_size = (int64_t) block;
+      ent->data_size = (int64_t) extent;
       return 0;
     }
   }
@@ -1326,14 +1365,21 @@ static mizu_py_stage_rc mizl_root(PyObject *obj, mizu_slot_hdr *hdr,
 mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
                                      uint8_t *payload, uint32_t inline_max,
                                      mizu_handle *h, uint32_t peer_caps) {
-  if (PyList_CheckExact(obj)) {
-    uint64_t block = 0;
-    if (mizs_leaf_size(obj, &block)) {
-      if ((peer_caps & MIZU_CAP_MIZS) != 0)
-        return mizs_root(obj, block, hdr, payload, inline_max, h);
-      return PY_STAGE_DECLINE;
+  if (PyList_CheckExact(obj) || mizu_py_string_vector_check(obj)) {
+    uint64_t block = 0, blob = 0;
+    ix_string_labels lb;
+    if (mizs_leaf_size(obj, &lb, &block, &blob)) {
+      mizu_py_stage_rc rc = PY_STAGE_DECLINE;
+      const uint32_t need = MIZU_CAP_MIZS |
+        (blob != 0 ? MIZU_CAP_ATTRS | MIZU_CAP_LABELED_STR : 0u);
+      if ((peer_caps & need) == need && blob <= INT32_MAX)
+        rc = mizs_root(obj, block, blob, &lb, hdr, payload, inline_max, h);
+      mizu_py_string_labels_clear(&lb);
+      return rc;
     }
-    return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
+    if (PyList_CheckExact(obj))
+      return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
+    return PY_STAGE_DECLINE;
   }
   if (PyTuple_CheckExact(obj) || PyDict_CheckExact(obj))
     return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
@@ -1362,15 +1408,17 @@ mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
 PyDoc_STRVAR(layout_leaf_doc,
 "_layout_leaf(obj) -> (bytes, bytes) | None\n\n\
 Test-only: the leaf emitters' (body, blob) bytes for a value — an\n\
-MIZS block for a list[str | None], an MIZH body plus attrs blob for a\n\
-buffer or temporal array — None on a decline.");
+MIZS block and optional labeled blob for a list[str | None] or StringVector,\n\
+an MIZH body plus attrs blob for a buffer or temporal array — None on a decline.");
 
 static int layout_canary_failed(void) {
   PyErr_SetString(MizuErr, "pymizu: layout capacity canary failed");
   return 0;
 }
 
-static int layout_test_mizs_short(PyObject *obj, uint64_t block, size_t cap) {
+static int layout_test_mizs_short(PyObject *obj, uint64_t block,
+                                  const ix_string_labels *lb, uint64_t blob,
+                                  size_t cap) {
   uint8_t *buf = (uint8_t *) malloc(cap + 1);
   if (buf == NULL) {
     PyErr_NoMemory();
@@ -1382,7 +1430,27 @@ static int layout_test_mizs_short(PyObject *obj, uint64_t block, size_t cap) {
   const int ok = rc != 0 && buf[cap] == 0xA5;
   PyErr_Clear();
   free(buf);
-  return ok ? 1 : layout_canary_failed();
+  if (!ok) return layout_canary_failed();
+  if (blob != 0) {
+    const size_t bcap = (size_t) blob - 1;
+    buf = (uint8_t *) malloc((size_t) blob);
+    if (buf == NULL) {
+      PyErr_NoMemory();
+      return 0;
+    }
+    buf[bcap] = 0xA5;
+    const int brc = mizs_blob_write(buf, bcap, lb, blob);
+    const int bok = brc != 0 && buf[bcap] == 0xA5;
+    PyErr_Clear();
+    free(buf);
+    if (!bok) return layout_canary_failed();
+    uint8_t zero = 0xA5;
+    const int zrc = mizs_blob_write(&zero, 0, lb, blob);
+    const int zok = zrc != 0 && zero == 0xA5;
+    PyErr_Clear();
+    if (!zok) return layout_canary_failed();
+  }
+  return 1;
 }
 
 static int layout_test_mizh_short(pymizu_leaf *lf, uint64_t body,
@@ -1430,46 +1498,54 @@ static int layout_test_mizh_short(pymizu_leaf *lf, uint64_t body,
 
 static PyObject *pymizu_layout_leaf_meth(PyObject *Py_UNUSED(m),
                                          PyObject *obj) {
-  uint64_t block = 0;
-  if (mizs_leaf_size(obj, &block)) {
-    if (!layout_test_mizs_short(obj, block, (size_t) block - 1) ||
-        !layout_test_mizs_short(obj, block, 0))
-      return NULL;
-    uint8_t *buf = (uint8_t *) malloc((size_t) block);
-    if (buf == NULL) return PyErr_NoMemory();
+  uint64_t block = 0, blob = 0;
+  ix_string_labels lb;
+  if (mizs_leaf_size(obj, &lb, &block, &blob)) {
+    PyObject *out = NULL;
+    uint8_t *buf = NULL;
+    if (!layout_test_mizs_short(obj, block, &lb, blob, (size_t) block - 1) ||
+        !layout_test_mizs_short(obj, block, &lb, blob, 0))
+      goto mizs_out;
+    buf = (uint8_t *) malloc((size_t) (block + blob));
+    if (buf == NULL) {
+      PyErr_NoMemory();
+      goto mizs_out;
+    }
     size_t used = 0;
     if (mizs_leaf_write(buf, (size_t) block, obj, block, &used) != 0 ||
-        used != (size_t) block) {
-      free(buf);
+        used != (size_t) block ||
+        mizs_blob_write(buf + block, (size_t) blob, &lb, blob) != 0) {
       if (!PyErr_Occurred()) (void) layout_fail();
-      return NULL;
+      goto mizs_out;
     }
     PyObject *body = PyBytes_FromStringAndSize((const char *) buf,
                                                (Py_ssize_t) block);
+    PyObject *attrs = PyBytes_FromStringAndSize((const char *) buf + block,
+                                                (Py_ssize_t) blob);
+    if (body != NULL && attrs != NULL) out = PyTuple_Pack(2, body, attrs);
+    Py_XDECREF(body);
+    Py_XDECREF(attrs);
+mizs_out:
     free(buf);
-    if (body == NULL) return NULL;
-    PyObject *empty = PyBytes_FromStringAndSize("", 0);
-    PyObject *out = empty != NULL ? PyTuple_Pack(2, body, empty) : NULL;
-    Py_XDECREF(empty);
-    Py_DECREF(body);
+    mizu_py_string_labels_clear(&lb);
     return out;
   }
   pymizu_leaf lf;
   if (!leaf_classify(obj, &lf)) Py_RETURN_NONE;
   const uint64_t body = mizh_leaf_body_size(&lf);
-  uint64_t blob = 0, total;
+  uint64_t ablob = 0, total;
   PyObject *out = NULL;
-  if (!mizh_leaf_blob_size(&lf, &blob) || !layout_add(body, blob, &total)) {
+  if (!mizh_leaf_blob_size(&lf, &ablob) || !layout_add(body, ablob, &total)) {
     (void) layout_fail();
     goto out;
   }
-  if (!layout_test_mizh_short(&lf, body, blob)) goto out;
+  if (!layout_test_mizh_short(&lf, body, ablob)) goto out;
   uint8_t *buf = (uint8_t *) malloc(total != 0 ? (size_t) total : 1);
   if (buf == NULL) {
     PyErr_NoMemory();
     goto out;
   }
-  if (mizh_leaf_write(buf, (size_t) total, &lf, body, blob) != 0) {
+  if (mizh_leaf_write(buf, (size_t) total, &lf, body, ablob) != 0) {
     free(buf);
     goto out;
   }
@@ -1477,7 +1553,7 @@ static PyObject *pymizu_layout_leaf_meth(PyObject *Py_UNUSED(m),
     PyObject *b = PyBytes_FromStringAndSize((const char *) buf,
                                             (Py_ssize_t) body);
     PyObject *a = PyBytes_FromStringAndSize((const char *) buf + body,
-                                            (Py_ssize_t) blob);
+                                            (Py_ssize_t) ablob);
     if (b != NULL && a != NULL) out = PyTuple_Pack(2, b, a);
     Py_XDECREF(b);
     Py_XDECREF(a);
