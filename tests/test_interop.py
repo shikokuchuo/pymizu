@@ -19,6 +19,8 @@ from tests import ix_notation as ixn
 from tests.helpers import (
     FOREIGN_ARENA,
     FOREIGN_SLOT,
+    INT_BOUNDARY_VALUES,
+    PAST_INT64_VALUES,
     BufferFailAfterFirst,
     foreign_pair,
     kill_and_reap,
@@ -53,6 +55,17 @@ def _read(data):
 
 def _write(x):
     return _pymizu._write_stream(x).hex()
+
+
+def test_int_scalar_boundaries():
+    for value in INT_BOUNDARY_VALUES:
+        got = _read(_write(value))
+        expected = None if value == -(1 << 63) else value
+        assert got == expected
+        assert type(got) is type(expected)
+    for value in PAST_INT64_VALUES:
+        with pytest.raises(pymizu.DeclinedError, match="int64"):
+            _write(value)
 
 
 def test_golden_corpus():

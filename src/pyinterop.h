@@ -45,6 +45,17 @@ static inline int mizu_py_u32_arg(PyObject *obj, const char *field,
   return 0;
 }
 
+static inline int mizu_py_long_as_long_long(PyObject *obj, long long *out) {
+  const PyLongObject *lng = (const PyLongObject *) obj;
+  PYMIZU_ASSERT(PyLong_CheckExact(obj));
+  if (PyUnstable_Long_IsCompact(lng)) {
+    *out = (long long) PyUnstable_Long_CompactValue(lng);
+    return 0;
+  }
+  *out = PyLong_AsLongLong(obj);
+  return *out == -1 && PyErr_Occurred() ? -1 : 0;
+}
+
 #define PYMIZU_IX_HEADER_SIZE ((size_t) 2)
 #define PYMIZU_IX_TAG_SIZE ((size_t) 1)
 #define PYMIZU_IX_ATTR_TAG_SIZE PYMIZU_IX_TAG_SIZE

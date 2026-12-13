@@ -26,6 +26,19 @@ CAPS_R_TASKREF = CAPS_R_REF | _pymizu.MIZU_CAP_TASKREF
 FOREIGN_SLOT = 1024
 FOREIGN_ARENA = 1 << 16
 CHURN_FALLBACK = sys.platform == "linux"
+INT_BOUNDARY_VALUES = (
+    -(1 << 63),
+    -(1 << 31) - 1,
+    -(1 << 31),
+    -(1 << 30),
+    -((1 << 30) - 1),
+    (1 << 30) - 1,
+    1 << 30,
+    (1 << 31) - 1,
+    1 << 31,
+    (1 << 63) - 1,
+)
+PAST_INT64_VALUES = (1 << 63, -(1 << 63) - 1)
 
 
 def region_name(suffix):

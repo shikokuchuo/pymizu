@@ -16,6 +16,7 @@ from functools import partial
 
 import pytest
 from tests.helpers import (
+    INT_BOUNDARY_VALUES,
     BadCallable,
     big_array,
     busy,
@@ -266,6 +267,8 @@ def test_submit_container_args(pool):
     assert pool.submit(sum, (1, 2, 3)).collect(timeout=5) == 6
     t = pool.submit(sorted, {"b": 1, "a": 2})
     assert t.collect(timeout=5) == ["a", "b"]
+    values = list(INT_BOUNDARY_VALUES)
+    assert pool.submit(identity, values).collect(timeout=5) == values
 
 
 def test_submit_large_by_value_args(pool):

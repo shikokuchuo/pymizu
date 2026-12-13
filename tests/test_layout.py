@@ -11,6 +11,7 @@ import textwrap
 
 import numpy as np
 import pytest
+from tests.helpers import INT_BOUNDARY_VALUES, PAST_INT64_VALUES
 from tests.ix_notation import IX_ATTR_TAG, IX_HDR, IX_VEC_HDR
 
 import pymizu
@@ -181,6 +182,23 @@ def test_top_level_scalars():
         h.destroy()
 
 
+def test_top_level_scalar_int_boundaries():
+    h, p = foreign_pair()
+    try:
+        for value in INT_BOUNDARY_VALUES:
+            assert h.send(value) is None
+            got = p.recv(5)
+            expected = None if value == -(1 << 63) else value
+            assert got == expected
+            assert type(got) is type(expected)
+        for value in PAST_INT64_VALUES:
+            with pytest.raises(pymizu.DeclinedError, match="int64"):
+                h.send(value)
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 def test_mizl_tree_roundtrip():
     # a nested tree crosses as one MIZL region: string leaves wrap as
     # views, scalars read as the 'I' codec's values
@@ -259,13 +277,16 @@ def test_mizl_tree_scalar_wire_types():
     # int32-range ints land INT, wider INT64; -2^63 keeps its int64 value
     # here (R reads the sentinel as NA_integer64_ — the crosslang pin)
     h, p = foreign_pair()
+    values = [2**40, *INT_BOUNDARY_VALUES, 5]
     try:
-        assert h.send([2**40, -(2**31), 5, -(2**63)] + big_ints()) is None
+        assert h.send(values + big_ints()) is None
         got = p.recv(5)
-        assert got[0].item() == 2**40
-        assert got[1].item() == -(2**31)
-        assert got[2].item() == 5
-        assert got[3].item() == -(2**63)
+        for i, value in enumerate(values):
+            expected_dtype = (
+                np.int32 if -(1 << 31) < value <= (1 << 31) - 1 else np.int64
+            )
+            assert got[i].dtype == np.dtype(expected_dtype)
+            assert got[i].item() == value
     finally:
         p.destroy()
         h.destroy()
@@ -314,8 +335,9 @@ def test_mizl_tree_vetoes():
         # a past-int64 int has no home in either tier: DeclinedError
         import pytest
 
-        with pytest.raises(pymizu.DeclinedError, match="int64"):
-            h.send([2**90] + big_ints())
+        for value in PAST_INT64_VALUES:
+            with pytest.raises(pymizu.DeclinedError, match="int64"):
+                h.send([value] + big_ints())
         with pytest.raises(pymizu.DeclinedError, match="non-str dict key"):
             h.send({1: big_ints()})
         # a lone-surrogate str has no home in either tier
