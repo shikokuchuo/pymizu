@@ -4130,6 +4130,11 @@ element that is not valid UTF-8.");
 
 static PyObject *strview_to_list(PyObject *obj, PyObject *Py_UNUSED(dummy)) {
   MizuShmStrView *sv = (MizuShmStrView *) obj;
+  PyObject *labels = NULL;
+  if (sv->attrs_size != 0) {
+    labels = strview_get_labels(sv);
+    if (labels == NULL) return NULL;
+  }
   PyObject *out = PyList_New((Py_ssize_t) sv->n);
   if (out == NULL) return NULL;
   for (int64_t i = 0; i < sv->n; i++) {
@@ -4161,45 +4166,8 @@ static PyObject *strview_to_list(PyObject *obj, PyObject *Py_UNUSED(dummy)) {
     }
     PyList_SET_ITEM(out, (Py_ssize_t) i, s);
   }
-  if (sv->attrs_size == 0) return out;
-  PyObject *labels = strview_get_labels(sv);
-  if (labels == NULL) {
-    Py_DECREF(out);
-    return NULL;
-  }
-  PyTypeObject *t;
-  PyObject *mod = PyImport_ImportModule("pymizu._stringvector");
-  if (mod == NULL) {
-    Py_DECREF(out);
-    return NULL;
-  }
-  PyObject *cls = PyObject_GetAttrString(mod, "StringVector");
-  Py_DECREF(mod);
-  if (cls == NULL || !PyType_Check(cls)) {
-    Py_XDECREF(cls);
-    Py_DECREF(out);
-    if (!PyErr_Occurred())
-      PyErr_SetString(MizuError, "pymizu: invalid StringVector type");
-    return NULL;
-  }
-  t = (PyTypeObject *) cls;
-  PyObject *wrapped = PyObject_CallFunctionObjArgs((PyObject *) t, out, NULL);
-  Py_DECREF(cls);
-  if (wrapped == NULL) {
-    Py_DECREF(out);
-    return NULL;
-  }
-  static const char *const slots[4] = {
-    "names", "dim", "dimnames", "axis_names"
-  };
-  for (int i = 0; i < 4; i++) {
-    PyObject *v = PyTuple_GET_ITEM(labels, i);
-    if (v != Py_None && PyObject_SetAttrString(wrapped, slots[i], v) < 0) {
-      Py_DECREF(wrapped);
-      Py_DECREF(out);
-      return NULL;
-    }
-  }
+  if (labels == NULL) return out;
+  PyObject *wrapped = mizu_py_stringvector_attach(out, labels);
   Py_DECREF(out);
   return wrapped;
 }

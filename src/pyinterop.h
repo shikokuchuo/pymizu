@@ -589,6 +589,7 @@ typedef struct {
 } ix_string_labels;
 
 int mizu_py_string_vector_check(PyObject *obj);
+PyObject *mizu_py_stringvector_attach(PyObject *values, PyObject *labels);
 int mizu_py_string_labels_of(PyObject *obj, uint64_t count,
                              ix_string_labels *out);
 void mizu_py_string_labels_clear(ix_string_labels *lb);

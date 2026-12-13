@@ -158,9 +158,14 @@ jobs:
         env:
           GITHUB_PAT: ${{ secrets.CROSSLANG_PAT }}
         run: |
-          install.packages(c("bit64", "pak", "arrow", "nanoarrow"))
-          pak::pak("shikokuchuo/mizu")
-        shell: Rscript {0}
+          ref=main
+          if [ -n "${GITHUB_HEAD_REF}" ] && git ls-remote --exit-code --heads "https://x-access-token:${CROSSLANG_PAT}@github.com/shikokuchuo/mizu.git" "refs/heads/${GITHUB_HEAD_REF}" >/dev/null 2>&1; then
+            ref="${GITHUB_HEAD_REF}"
+          fi
+          MIZU_REF="${ref}" Rscript -e '
+            install.packages(c("bit64", "pak", "arrow", "nanoarrow"))
+            pak::pak(paste0("shikokuchuo/mizu@", Sys.getenv("MIZU_REF")))
+          '
 
       - name: Import smoke
         run: python -c "import pymizu; print(pymizu.__version__, pymizu._core_version, pymizu._abi_version())"
@@ -224,9 +229,14 @@ jobs:
         env:
           GITHUB_PAT: ${{ secrets.CROSSLANG_PAT }}
         run: |
-          install.packages(c("bit64", "pak", "arrow", "nanoarrow"))
-          pak::pak("shikokuchuo/mizu")
-        shell: Rscript {0}
+          ref=main
+          if [ -n "${GITHUB_HEAD_REF}" ] && git ls-remote --exit-code --heads "https://x-access-token:${CROSSLANG_PAT}@github.com/shikokuchuo/mizu.git" "refs/heads/${GITHUB_HEAD_REF}" >/dev/null 2>&1; then
+            ref="${GITHUB_HEAD_REF}"
+          fi
+          MIZU_REF="${ref}" Rscript -e '
+            install.packages(c("bit64", "pak", "arrow", "nanoarrow"))
+            pak::pak(paste0("shikokuchuo/mizu@", Sys.getenv("MIZU_REF")))
+          '
       - name: Test
         # %p keeps each process's profraw distinct; the profile runtime
         # creates no directories.

@@ -244,6 +244,50 @@ def test_layout_string_label_change_between_size_and_write_rolls_back():
         h.destroy()
 
 
+class OwnerClearingLabels(list):
+    def __init__(self, owner, clear_at=None):
+        super().__init__(f"n{i}" for i in range(len(owner)))
+        self.owner = owner
+        self.clear_at = clear_at
+        self.calls = 0
+
+    def __getitem__(self, index):
+        self.calls += 1
+        if self.calls == self.clear_at:
+            self.owner.clear()
+        return super().__getitem__(index)
+
+
+def test_layout_nested_string_owner_change_during_labels_stays_consistent():
+    h, p = foreign_pair()
+    value = pymizu.StringVector(f"s{i}" for i in range(40000))
+    labels = OwnerClearingLabels(value)
+    value.names = labels
+    try:
+        assert (
+            h.send({"payload": [1, value], "pad": list(range(20000))}) is None
+        )
+        assert p.recv(10)["payload"][1].to_list() == value
+
+        value = pymizu.StringVector(f"s{i}" for i in range(40000))
+        expected = list(value)
+        labels = OwnerClearingLabels(value, labels.calls - len(value) + 1)
+        value.names = labels
+        expected_names = tuple(labels)
+        assert (
+            h.send({"payload": [1, value], "pad": list(range(20000))}) is None
+        )
+        assert len(value) == 0
+        got = p.recv(10)["payload"][1]
+        assert got.to_list() == expected
+        assert got.names == expected_names
+        assert h.send({"after": 1}) is None
+        assert p.recv(timeout=5) == {"after": 1}
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 class FailOnceAfterValidation(list):
     def __init__(self, values, validation_calls):
         super().__init__(values)

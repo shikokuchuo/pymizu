@@ -1749,7 +1749,7 @@ static PyTypeObject *stringvector_type_soft(void) {
 
 static PyTypeObject *stringvector_type(void) {
   PyTypeObject *t = stringvector_type_soft();
-  if (t != NULL) return t;
+  if (t != NULL) return (PyTypeObject *) Py_NewRef(t);
   PyObject *mod = PyImport_ImportModule("pymizu._stringvector");
   if (mod == NULL) return NULL;
   PyObject *o = PyObject_GetAttrString(mod, "StringVector");
@@ -1768,10 +1768,11 @@ int mizu_py_string_vector_check(PyObject *obj) {
   return t != NULL && PyObject_TypeCheck(obj, t);
 }
 
-static PyObject *stringvector_attach(PyObject *values, PyObject *labels) {
+PyObject *mizu_py_stringvector_attach(PyObject *values, PyObject *labels) {
   PyTypeObject *t = stringvector_type();
   if (t == NULL) return NULL;
   PyObject *out = PyObject_CallFunctionObjArgs((PyObject *) t, values, NULL);
+  Py_DECREF(t);
   if (out == NULL) return NULL;
   static const char *const slots[4] = {
     "names", "dim", "dimnames", "axis_names"
@@ -2977,7 +2978,7 @@ static PyObject *ixr_attr(mizu_ix *cur, const ixr_mode *mode) {
       Py_DECREF(values);
       return NULL;
     }
-    PyObject *out = stringvector_attach(values, labels);
+    PyObject *out = mizu_py_stringvector_attach(values, labels);
     Py_DECREF(labels);
     Py_DECREF(values);
     return out;
@@ -5939,7 +5940,7 @@ static void ixw_node(ixw *w, PyObject *obj) {
         return;
       }
       if ((need & MIZU_CAP_MIZS) != 0) {
-        PyObject *plain = PyObject_CallMethod(save, "to_list", NULL);
+        PyObject *plain = mizu_py_strview_materialize(save);
         Py_DECREF(save);
         if (plain == NULL) {
           PyObject *exc = PyErr_GetRaisedException();

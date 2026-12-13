@@ -1118,15 +1118,20 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
     ix_string_labels lb;
     if (mizs_leaf_size(elt, &lb, &block, &blob)) {
       size_t used = 0;
-      const int rc = !layout_add(block, blob, &extent) ||
+      int rc = !layout_add(block, blob, &extent) ||
         extent > (uint64_t) cap - off || blob > INT32_MAX ||
-        mizs_leaf_write(dst, (size_t) block, elt, block, &used) != 0 ||
-        mizs_blob_write(dst + block, (size_t) blob, &lb, blob) != 0;
+        mizs_leaf_write(dst, (size_t) block, elt, block, &used) != 0;
+      Py_ssize_t n = 0;
+      if (rc == 0) {
+        /* label callbacks may mutate the owner; keep the body's count */
+        n = PyList_GET_SIZE(elt);
+        rc = mizs_blob_write(dst + block, (size_t) blob, &lb, blob) != 0;
+      }
       mizu_py_string_labels_clear(&lb);
       if (rc) return PyErr_Occurred() ? 1 : layout_fail();
       ent->sexptype = MIZU_TYPE_STR;
       ent->attrs_size = (int32_t) blob;
-      ent->length = PyList_GET_SIZE(elt);
+      ent->length = n;
       ent->data_size = (int64_t) extent;
       return 0;
     }
