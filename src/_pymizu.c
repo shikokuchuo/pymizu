@@ -941,8 +941,8 @@ static int codec_scalar_size(PyObject *o, uint64_t *sz) {
   switch (codec_tag_of(o)) {
   case PYMIZU_TAG_BOOL: *sz += 2; return 0;
   case PYMIZU_TAG_INT: {
-    long long v = PyLong_AsLongLong(o);
-    if (v == -1 && PyErr_Occurred()) {
+    long long v;
+    if (mizu_py_long_as_long_long(o, &v) < 0) {
       PyErr_Clear();   /* OverflowError: an exotic int rides pickle */
       return -1;
     }
@@ -1008,8 +1008,8 @@ static int codec_put_scalar(uint8_t **p, const uint8_t *end, PyObject *o) {
     *(*p)++ = (uint8_t) (o == Py_True);
     return 0;
   case PYMIZU_TAG_INT: {
-    long long v = PyLong_AsLongLong(o);
-    if (v == -1 && PyErr_Occurred()) {
+    long long v;
+    if (mizu_py_long_as_long_long(o, &v) < 0) {
       PyErr_Clear();
       return -1;
     }
@@ -1097,8 +1097,8 @@ static int codec_walk_scalar(PyObject *o, uint8_t **pp, const uint8_t *end,
     return 0;
   }
   case PYMIZU_TAG_INT: {
-    long long v = PyLong_AsLongLong(o);
-    if (v == -1 && PyErr_Occurred()) {
+    long long v;
+    if (mizu_py_long_as_long_long(o, &v) < 0) {
       PyErr_Clear();
       return -1;
     }
@@ -1359,8 +1359,8 @@ static mizu_py_stage_rc stage_scalar_fast(PyObject *obj, mizu_slot_hdr *hdr,
       hdr->len = PYMIZU_CODEC_SCALAR_BOOL_LEN;
     }
   } else if (PyLong_CheckExact(obj)) {
-    long long v = PyLong_AsLongLong(obj);
-    if (v == -1 && PyErr_Occurred()) {
+    long long v;
+    if (mizu_py_long_as_long_long(obj, &v) < 0) {
       PyErr_Clear();   /* OverflowError: pickle / the 'I' decline decides */
       return PY_STAGE_DECLINE;
     }
@@ -2062,8 +2062,8 @@ static int mapres_item_class(PyObject *it, int *type, mapres_np *np) {
 /* An exact-int range check, folded into classification: an int outside
    int64 declines the leaf to the pickled form. Never sets an error. */
 static int mapres_int_ok(PyObject *it) {
-  long long v = PyLong_AsLongLong(it);
-  if (v == -1 && PyErr_Occurred()) {
+  long long v;
+  if (mizu_py_long_as_long_long(it, &v) < 0) {
     PyErr_Clear();
     return 0;
   }
@@ -2169,9 +2169,10 @@ static int mapres_put_item(uint8_t **p, PyObject *it,
     } else {
       ix = it;   /* an exact int already */
     }
-    long long v = PyLong_AsLongLong(ix);
+    long long v;
+    int rc = mizu_py_long_as_long_long(ix, &v);
     if (lp->np == MAPRES_NP) Py_DECREF(ix);
-    if (v == -1 && PyErr_Occurred()) {
+    if (rc < 0) {
       PyErr_Clear();
       return -1;
     }

@@ -5389,8 +5389,8 @@ static void ixw_value(ixw *w, PyObject *obj) {
     return;
   }
   if (PyLong_CheckExact(obj)) {
-    long long v = PyLong_AsLongLong(obj);
-    if (v == -1 && PyErr_Occurred()) {
+    long long v;
+    if (mizu_py_long_as_long_long(obj, &v) < 0) {
       PyErr_Clear();
       ixw_decline(w, "an int past int64 has no portable home");
       return;
