@@ -930,16 +930,15 @@ def test_from_arrow_date64_rejects_non_midnight(value):
 def test_date64_interop_real_days_and_range_validation():
     day = 86400000
     max_day = (2**63 - 1) // day
+    values = [0, None, day, 2000000001 * day, max_day * day]
     f = pymizu.Frame.from_arrow(
-        pa.table({"d": pa.array([max_day * day], type=pa.date64())})
+        pa.table({"d": pa.array(values, type=pa.date64())})
     )
     stream = _pymizu._write_stream(f)
     needle = struct.pack("<d", float(max_day))
     assert stream.count(needle) == 1
     got = _pymizu._read_stream(stream)
-    assert pa.table(got).column("d").cast(pa.int64()).to_pylist() == [
-        max_day * day
-    ]
+    assert pa.table(got).column("d").cast(pa.int64()).to_pylist() == values
     for bad in (max_day + 1, 0.5, float("inf"), float("nan")):
         damaged = stream.replace(needle, struct.pack("<d", bad), 1)
         with pytest.raises(pymizu.MizuError, match="Date"):

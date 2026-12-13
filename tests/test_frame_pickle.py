@@ -970,6 +970,9 @@ def test_zero_row_and_one_row_frames():
 # The randomized pass: a model of the packed format decides each state --------
 
 
+DATE64_DAY_MS = 86400000
+
+
 def model(names, columns, rn):
     """None when the packed numeric state is malformed, else the state the
     rebuilt frame pickles to."""
@@ -995,6 +998,11 @@ def model(names, columns, rn):
             v not in (0, 1, NA32) for v in struct.unpack(f"<{n}i", payload)
         ):
             return None
+        if kind == "M" and any(
+            v != NA64 and v % DATE64_DAY_MS != 0
+            for v in struct.unpack(f"<{n}q", payload)
+        ):
+            return None
         if validity is not None:
             if len(validity) != (n + 7) // 8:
                 return None
@@ -1018,11 +1026,27 @@ def random_state(rng):
     ncols = rng.randint(1, 4)
     columns = []
     for _ in range(ncols):
-        kind = rng.choice("giLlCZbDtT")
+        kind = rng.choice("giLlCZbDMtT")
         if kind == "b":
             lanes = struct.pack(
                 f"<{n}i", *(rng.choice([0, 1, NA32]) for _ in range(n))
             )
+        elif kind == "M":
+            whole_day = rng.random() < 0.8
+            values = []
+            for _ in range(n):
+                if whole_day:
+                    value = rng.choice(
+                        [
+                            NA64,
+                            rng.randint(-2_000_000_001, 2_000_000_001)
+                            * DATE64_DAY_MS,
+                        ]
+                    )
+                else:
+                    value = rng.choice([1, -1, DATE64_DAY_MS + 1])
+                values.append(value)
+            lanes = struct.pack(f"<{n}q", *values)
         else:
             lanes = rng.randbytes(n * ELT[kind])
         payload = lanes
