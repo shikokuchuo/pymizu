@@ -30,6 +30,12 @@ str_form only; the column bodies and dicts are the core's per-column
 writers `mizu_arrow_col_body` / `_col_blob` over the open handle, and
 the dict levels are read off batch 0's borrowed dictionary — the
 from_arrow path packs its own where a build needs them).
+- A date64 column (`tdm`) validates every valid lane as whole-day milliseconds
+  at the core open, then writes the existing REAL-days Date form. pymizu keeps
+  it as `FCOL_DATE64` (owned or adopted i64 milliseconds, `MIZU_NA_INT64`
+  null), preserving exact Arrow export and pickle; R Date reads outside the
+  ordinary i32-day range promote to it with checked day-to-millisecond
+  conversion. Non-midnight valid lanes decline; null payloads are ignored.
 
 ## Standalone map input
 
@@ -75,7 +81,7 @@ column (`Frame_reduce` and `frame_rebuild` in `src/interop_frame.c`). The
 state needs no numpy on either end, and each column picks its payload form
 on its own.
 
-- A numeric column (`g`, `i`, `l`, `C`, `Z`, `b`, `D`, `t`, `T`) is one
+- A numeric column (`g`, `i`, `l`, `C`, `Z`, `b`, `D`, `M`, `t`, `T`) is one
   `bytes` of its lanes in the in-memory little-endian layout. A null is the
   kind's sentinel: `MIZU_NA_REAL_R_BITS` (both parts of a complex),
   `MIZU_NA_INT32` or `MIZU_NA_INT64`. A valid lane is verbatim, NaN payloads
@@ -86,6 +92,9 @@ on its own.
   with clear padding bits, and the value lanes at nulls are zero.
 - Integer row names are `bytes` of `nrow * 4`. String row names are a list
   and automatic ones `None`.
+- A date64 column (`M`) holds whole-day int64 milliseconds with
+  `MIZU_NA_INT64` nulls. Packed and legacy-list rebuilds validate every
+  non-null lane's day divisibility.
 - A string (`s`) is `(offsets, data, validity)`: int32 offsets into compacted
   UTF-8 `data`, with `validity` either `None` or a bitmap when nulls exist. Every
   null has a zero-length span, so all `data` belongs to valid strings and must

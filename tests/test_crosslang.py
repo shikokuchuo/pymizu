@@ -2544,14 +2544,23 @@ report(structure(1e13, class = "difftime", units = "secs"))
             ack=True,
         )
         # the read errors (each payload consumed, the channel unharmed)
-        for msg in [
-            "attributed list",
-            "POSIXct value",
-            "difftime value",
-            "fractional Date",
-            "frame column of this form",
-            "difftime value",
-        ]:
+        for msg in ["attributed list", "POSIXct value", "difftime value"]:
+            with pytest.raises(pymizu.MizuError, match=msg):
+                ch.recv(60)
+            ch.send(True)
+
+        def check_date64(col):
+            assert col.dtype == np.dtype("datetime64[D]")
+            assert col.view(np.int64).tolist() == [3_000_000_000] * 40000
+
+        export_then_ack(
+            ch,
+            ch.recv(60),
+            lambda frame: frame.to_dict()["d"],
+            check_date64,
+            ack=True,
+        )
+        for msg in ["frame column of this form", "difftime value"]:
             with pytest.raises(pymizu.MizuError, match=msg):
                 ch.recv(60)
             ch.send(True)
