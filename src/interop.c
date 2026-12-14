@@ -33,9 +33,19 @@ static void ixr_cursor_err(void) {
   PyErr_Format(MizuError, "pymizu: %s", mizu_last_error_message());
 }
 
+/* Apple's fortified memcpy wrapper otherwise survives until after the loop
+   vectorizer has run. */
+static inline void ix_store(void *dst, const void *src, size_t n) {
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_memcpy(dst, src, n);
+#else
+  memcpy(dst, src, n);
+#endif
+}
+
 static void store_na_r(uint8_t *dst) {
   const uint64_t bits = MIZU_NA_REAL_R_BITS;
-  memcpy(dst, &bits, 8);
+  ix_store(dst, &bits, 8);
 }
 
 /* Days-from-civil (Howard Hinnant's algorithm): days since 1970-01-01. */
@@ -890,7 +900,7 @@ void conv_days_i64(uint8_t *dst, const void *ctx) {
   for (uint64_t i = 0; i < s->n; i++) {
     const int32_t x = mizu_py_i32_at(s->p, i);
     const int64_t v = x == MIZU_NA_INT32 ? INT64_MIN : (int64_t) x;
-    memcpy(dst + 8 * i, &v, 8);
+    ix_store(dst + 8 * i, &v, 8);
   }
 }
 
@@ -902,7 +912,7 @@ static void conv_int_f64(uint8_t *dst, const void *ctx) {
       store_na_r(dst + 8 * i);
     } else {
       const double v = (double) x;
-      memcpy(dst + 8 * i, &v, 8);
+      ix_store(dst + 8 * i, &v, 8);
     }
   }
 }
@@ -1049,7 +1059,7 @@ static void masked_fill_f64(uint8_t *dst, const uint8_t *values,
       double x = elt == 4 ? (double) ((const int32_t *) values)[i] :
         is_signed ? (double) ((const int64_t *) values)[i] :
                     (double) ((const uint64_t *) values)[i];
-      memcpy(dst + 8 * i, &x, 8);
+      ix_store(dst + 8 * i, &x, 8);
     } else {
       store_na_r(dst + 8 * i);
     }
@@ -1184,7 +1194,7 @@ static void conv_date64_days(uint8_t *dst, const void *ctx) {
         days = ms / PYMIZU_DATE64_DAY_MS;
       }
     }
-    memcpy(dst + 8 * i, &days, 8);
+    ix_store(dst + 8 * i, &days, 8);
   }
 }
 
@@ -5165,15 +5175,15 @@ static void ixe_vec_masked(ixw *w, int wire, const uint8_t *src,
     for (uint64_t i = 0; i < n; i++) {
       uint8_t *d = dst + (size_t) i * elt;
       if (bitmap_at(valid, i)) {
-        memcpy(d, src + (size_t) i * elt, elt);
+        ix_store(d, src + (size_t) i * elt, elt);
       } else if (wire == MIZU_TYPE_REAL) {
         store_na_r(d);
       } else if (wire == MIZU_TYPE_INT64) {
         const int64_t na = MIZU_NA_INT64;
-        memcpy(d, &na, 8);
+        ix_store(d, &na, 8);
       } else {
         const int32_t na = MIZU_NA_INT32;
-        memcpy(d, &na, 4);
+        ix_store(d, &na, 4);
       }
     }
   }
@@ -5238,17 +5248,16 @@ static void ixe_fcol(ixw *w, const fcol *c) {
     if (w->decline || !ixe_body_size(w, (uint64_t) c->n, 8, &bytes)) return;
     uint8_t *dst = ixe_body_reserve(w, bytes);
     if (dst != NULL) {
+      uint64_t range = 0;
       for (int64_t i = 0; i < c->n; i++) {
         const int na = c->valid != NULL && !bitmap_at(c->valid, i);
-        int64_t v;
-        if (na || us[i] > (uint64_t) INT64_MAX) {
-          v = MIZU_NA_INT64;
-          w->warn.n_range += !na;
-        } else {
-          v = (int64_t) us[i];
-        }
-        memcpy(dst + 8 * i, &v, 8);
+        const uint64_t u = us[i];
+        const int bad = !na && u > (uint64_t) INT64_MAX;
+        const int64_t v = na || bad ? MIZU_NA_INT64 : (int64_t) u;
+        range += (uint64_t) bad;
+        ix_store(dst + 8 * i, &v, 8);
       }
+      w->warn.n_range += range;
     }
     ixe_body_done(w, bytes);
     break;
@@ -5359,7 +5368,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
           int32_t v = (c->valid != NULL && !bitmap_at(c->valid, i)) ||
                       codes[i] == MIZU_NA_INT32 ? MIZU_NA_INT32 :
                       c->codes1 ? codes[i] : codes[i] + 1;
-          memcpy(dst + 4 * i, &v, 4);
+          ix_store(dst + 4 * i, &v, 4);
         }
       }
       ixe_body_done(w, bytes);
@@ -5397,7 +5406,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
           } else {
             PYMIZU_ASSERT(ms % PYMIZU_DATE64_DAY_MS == 0);
             const double v = (double) (ms / PYMIZU_DATE64_DAY_MS);
-            memcpy(dst + 8 * i, &v, 8);
+            ix_store(dst + 8 * i, &v, 8);
           }
         } else {
           const int32_t days = mizu_py_i32_at(c->values, (uint64_t) i);
@@ -5405,7 +5414,7 @@ static void ixe_fcol(ixw *w, const fcol *c) {
             store_na_r(dst + 8 * i);
           } else {
             const double v = (double) days;
-            memcpy(dst + 8 * i, &v, 8);
+            ix_store(dst + 8 * i, &v, 8);
           }
         }
       }
