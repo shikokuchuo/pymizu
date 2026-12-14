@@ -196,7 +196,6 @@ A column whose type forces a copy is copied rather than declined:
 Chunked pyarrow tables adopt after `table.combine_chunks()`.
 A `date64` column must contain only whole-day values at midnight; a valid non-midnight value is rejected rather than rounded.
 Timestamps and durations keep their counts and unit: a `timestamp[ns]` round trip is exact to the nanosecond, timezone included.
-Nanosecond precision needs this pymizu version on both ends; an older peer (or R) receives the microsecond form instead, values rounded to the wire format's microsecond precision, with no error.
 
 Adopted buffers stay alive for the frame's lifetime: a frame built from a 4 GB table keeps the whole table in memory, like a numpy view.
 `to_dict()`'s masked reads copy where the Arrow export does not.

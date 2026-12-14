@@ -259,13 +259,15 @@ The exact-match rows (float64, int32, int64, complex128, uint8) are a plain memo
 | Arrow strings (utf8 / large_utf8 / string_view) | character | Series as a string list |
 | `StringVector` | named character / character matrix | flat column-major values; `names`, `dim`, `dimnames`, and `axis_names` preserved |
 | Arrow `date32` / `date64` | `Date` | `date64` accepts whole-day values only |
-| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata |
+| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata[^temporal] |
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
 | `Factor` | factor | levels, ordering, and names preserved |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | — | `DeclinedError` |
+
+[^temporal]: For Arrow `timestamp[ns]` and `duration[ns]`, R lands double-second POSIXct/difftime values with binary64 rounding. `mizu_as_arrow()` exports them as `timestamp[us]` / `duration[us]`, so an R relay does not preserve the original nanosecond counts.
 
 Missing values cross as sentinels inside the data, and the read rules depend on the accessor.[^missing]
 
