@@ -190,3 +190,27 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
   element's stream by `offset`. On a spec map the (seed, offset) pair
   crosses as i64s and the worker rebuilds `str(seed).encode("ascii")`
   — identical draws to a native int-seeded run.
+- Generation selects the kind-2 worker-context policy: a one-shot chunk
+  submits generation 0, so its one-morsel miss is private and released at
+  runner exit; a prepared slot is reset before every submission, including
+  its initial prime, and its generation > 0 miss uses the existing 8-entry
+  name-keyed cache. Overflow still clears the whole cache, and
+  `_sweep_ctx_cache()` still drops every cached mapping at idle, so a parked
+  worker retains no map regions or view-x loans; a later run re-attaches.
+  `_source_cache` is independent of region lifetime. Native runner policy is
+  unchanged.
+- A prepared streaming spec map requires a raw-buffer x and stages W slot
+  regions with the first window at prepare time, W fixed from the same caps
+  snapshot as the chunk ranges. Its x-free descriptor is built once and kept
+  across replacements. An empty prepared handle stages nothing and latches W
+  at its first non-empty staging instead. Each same-shape refill uses
+  `_map_reset_swap_x` to re-arm the freed slot and replace its raw section in
+  one call; a shorter chunk restages that slot under a fresh monotonic name
+  and resets it before submission. The per-run window only narrows from W
+  against current caps. Clean runs retain the slots but drop their own alias
+  of the slot list, so a later replacement unlinks old regions even while
+  collected handles remain live. Cancellation, unclean runs and replacement
+  with a different wire type or length drop them. One-shot chunks keep their
+  per-turn close, and list x remains one-shot only because its
+  descriptor-carried slice cannot be replaced independently of the cached
+  context.

@@ -847,6 +847,36 @@ def map_prepared(p, xs):
     return run, pm.close
 
 
+SPEC_STREAM_K = 16
+
+
+def map_spec_stream_prepared(state):
+    p, _ = state
+    fn = pymizu.call("builtins.abs")
+    x = np.arange(2048, dtype=np.float64)
+    try:
+        pm = p.map_prepare(fn, x, stream=True, n_chunks=256)
+    except TypeError as e:
+        if "cannot stream" not in str(e):
+            raise
+        pm = None
+    if pm is None:
+        p.map(fn, x, stream=True, n_chunks=256).collect()
+
+        def run():
+            for _ in range(SPEC_STREAM_K):
+                p.map(fn, x, stream=True, n_chunks=256).collect()
+
+        return run, lambda: None
+    pm.run().collect()
+
+    def run():
+        for _ in range(SPEC_STREAM_K):
+            pm.run().collect()
+
+    return run, pm.close
+
+
 def map_open():
     p = pymizu.Pool.create(4, max_submitters=2, launcher=worker_launcher)
     return p, np.arange(MAP_N, dtype=np.float64)
@@ -917,6 +947,25 @@ def map_skew(p):
 
     return run
 
+
+MAP_SPEC_STREAM = Group(
+    "mapspecstream",
+    [
+        Row(
+            "map.spec_stream_prepared",
+            "map spec stream 256",
+            "pymizu prepared / one-shot",
+            "us/map",
+            SPEC_STREAM_K,
+            map_spec_stream_prepared,
+            "four workers, repeated raw-x spec streams; prepared when "
+            "supported, one-shot on older bases",
+            ["map", "spec", "stream"],
+        )
+    ],
+    open=map_open,
+    close=map_close,
+)
 
 MAP_SKEW = Group(
     "mapskew",
@@ -1696,6 +1745,7 @@ GROUPS = [
     STRING_LIST,
     NAMED_STRING,
     MAP,
+    MAP_SPEC_STREAM,
     MAP_SKEW,
     NATIVE_MAP,
     FRAME,
@@ -1834,6 +1884,7 @@ def report_registered():
         "us/elt",
     )
     report_group(MAP, after={"map.prepared": map_extras})
+    report_group(MAP_SPEC_STREAM)
     report_group(MAP_SKEW)
 
     report_string_list()

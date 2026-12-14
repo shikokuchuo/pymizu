@@ -1058,23 +1058,16 @@ type and length converts in place instead. Safe because a raw-buffer x\n\
 is sliced from the mapping per batch and never cached worker-side. Errors\n\
 on any mismatch — the Python side restages instead of swapping.");
 
-static PyObject *py_map_swap_x(PyObject *Py_UNUSED(module), PyObject *args) {
-  PyObject *caps, *x_obj;
-  int convert;
-  unsigned int lang;
-  if (!PyArg_ParseTuple(args, "OOiI:_map_swap_x", &caps, &x_obj, &convert,
-                        &lang))
-    return NULL;
-  mizu_pymap *mh = pymap_get(caps);
-  if (mh == NULL) return NULL;
+static int pymap_swap_x(mizu_pymap *mh, PyObject *x_obj, int convert,
+                        unsigned int lang) {
   if (mh->h.x_kind != MIZU_MORSEL_X_RAW) {
     PyErr_SetString(MizuErr, "pymizu: map region has no x section");
-    return NULL;
+    return -1;
   }
   Py_buffer xbuf;
   if (PyObject_GetBuffer(x_obj, &xbuf,
                          PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) < 0)
-    return NULL;
+    return -1;
   /* C_CONTIGUOUS certifies the layout and forces the strides report —
      normalize to the gate's unstrided form */
   xbuf.strides = NULL;
@@ -1086,7 +1079,7 @@ static PyObject *py_map_swap_x(PyObject *Py_UNUSED(module), PyObject *args) {
     memcpy((unsigned char *) mh->shm->addr + mh->h.x_off, xbuf.buf,
            (size_t) mh->h.x_len);
     PyBuffer_Release(&xbuf);
-    Py_RETURN_NONE;
+    return 0;
   }
   if (row != NULL && (uint32_t) row->wire == mh->h.x_type &&
       (uint64_t) xbuf.len == mh->h.n * (uint64_t) row->w_in) {
@@ -1095,14 +1088,67 @@ static PyObject *py_map_swap_x(PyObject *Py_UNUSED(module), PyObject *args) {
     int rc = pymap_convert_x((uint8_t *) mh->shm->addr + mh->h.x_off, &xbuf,
                              mh->h.n, row, (uint32_t) lang);
     PyBuffer_Release(&xbuf);
-    if (rc) return NULL;
-    Py_RETURN_NONE;
+    return rc;
   }
   PyBuffer_Release(&xbuf);
   PyErr_SetString(MizuErr,
                   "pymizu: replacement x must match the staged type and "
                   "length");
-  return NULL;
+  return -1;
+}
+
+PyDoc_STRVAR(map_reset_swap_x_doc,
+"_map_reset_swap_x(capsule, x, convert, lang) -> int\n\n\
+Re-arm a prepared map region and replace its raw x section in one call.\n\
+Returns the new generation for the runner payloads.");
+
+static PyObject *pymap_swap_impl(PyObject *const *args, Py_ssize_t nargs,
+                                 bool reset, const char *fname) {
+  if (nargs != 4) {
+    PyErr_Format(PyExc_TypeError, "%s() takes exactly 4 arguments (%zd given)",
+                 fname, nargs);
+    return NULL;
+  }
+  long c = PyLong_AsLong(args[2]);
+  if (c == -1 && PyErr_Occurred()) return NULL;
+  if (c > INT_MAX) {
+    PyErr_SetString(PyExc_OverflowError,
+                    "signed integer is greater than maximum");
+    return NULL;
+  }
+  if (c < INT_MIN) {
+    PyErr_SetString(PyExc_OverflowError,
+                    "signed integer is less than minimum");
+    return NULL;
+  }
+  unsigned int lang = (unsigned int) PyLong_AsUnsignedLongMask(args[3]);
+  if (PyErr_Occurred()) return NULL;
+  mizu_pymap *mh = pymap_get(args[0]);
+  if (mh == NULL) return NULL;
+  PyObject *out = NULL;
+  if (reset) {
+    unsigned long generation =
+      (unsigned long) mizu_morsel_reset(mh->shm->addr, &mh->h);
+    out = PyLong_FromUnsignedLong(generation);
+    if (out == NULL) return NULL;
+  }
+  if (pymap_swap_x(mh, args[1], (int) c, lang)) {
+    Py_XDECREF(out);
+    return NULL;
+  }
+  if (reset) return out;
+  Py_RETURN_NONE;
+}
+
+static PyObject *py_map_swap_x(PyObject *Py_UNUSED(module),
+                               PyObject *const *args, Py_ssize_t nargs) {
+  return pymap_swap_impl(args, nargs, false, "_map_swap_x");
+}
+
+static PyObject *py_map_reset_swap_x(PyObject *Py_UNUSED(module),
+                                     PyObject *const *args,
+                                     Py_ssize_t nargs) {
+  return pymap_swap_impl(args, nargs, true, "_map_reset_swap_x");
 }
 
 typedef mizu_morsel_span mizu_pyrange;
@@ -1265,7 +1311,10 @@ static PyMethodDef pymap_methods[] = {
   {"_map_cancel_get", (PyCFunction) py_map_cancel_get, METH_O,
    map_cancel_get_doc},
   {"_map_reset", (PyCFunction) py_map_reset, METH_O, map_reset_doc},
-  {"_map_swap_x", (PyCFunction) py_map_swap_x, METH_VARARGS, map_swap_x_doc},
+  {"_map_swap_x", (PyCFunction)(void (*)(void)) py_map_swap_x, METH_FASTCALL,
+   map_swap_x_doc},
+  {"_map_reset_swap_x", (PyCFunction)(void (*)(void)) py_map_reset_swap_x,
+   METH_FASTCALL, map_reset_swap_x_doc},
   {"_map_lost", (PyCFunction) py_map_lost, METH_VARARGS, map_lost_doc},
   {"_map_probe_x", (PyCFunction) py_map_probe_x, METH_VARARGS,
    map_probe_x_doc},

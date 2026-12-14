@@ -327,7 +327,7 @@ def _runner_ix(
     always same-language as the worker: run the native loop, rebuilding
     this language's own seed spec from the neutral pair (an int seed's
     bytes are its ascii form, exactly as `_seed_spec` builds them)."""
-    ctx = _map_ctx(region_name, private_single=True)
+    ctx = _map_ctx(region_name, private_single=generation == 0)
     if ordinal >= ctx.claim_n:
         raise pymizu.MizuError(
             "pymizu: malformed runner stream: the runner ordinal is out "
@@ -1102,17 +1102,23 @@ def _stream_geometry(n: int, c: int) -> list:
     return ranges
 
 
-def _stream_window_params(
+def _stream_window_shape(
     plan: _Plan, n: int, live: int, free_rs: int
-) -> tuple[int, list]:
-    """The streaming window's geometry, single-homed: the chunk count c
-    (`n_chunks` or 32 per live worker) and the window width w (2 per live
-    worker, bounded by the chunks and the free result slots), with c's
-    fixed ranges. `live` is 0-clamped by the callers."""
+) -> tuple[int, int]:
+    """The chunk count c (`n_chunks` or 32 per live worker) and window
+    width w (2 per live worker, bounded by chunks and free result slots).
+    `live` is 0-clamped by the callers."""
     live = max(1, live)
     c = min(n, plan.n_chunks if plan.n_chunks is not None else 32 * live)
     c = max(1, c)
-    w = max(1, min(c, 2 * live, free_rs))
+    return c, max(1, min(c, 2 * live, free_rs))
+
+
+def _stream_window_params(
+    plan: _Plan, n: int, live: int, free_rs: int
+) -> tuple[int, list]:
+    """The window width and fixed chunk ranges from the shared shape."""
+    c, w = _stream_window_shape(plan, n, live, free_rs)
     return w, _stream_geometry(n, c)
 
 
@@ -1323,10 +1329,11 @@ class _StreamWindowSpec:
     """The spec streaming window: a foreign worker cannot run a
     same-language chunk task, so each in-flight chunk stages its own
     small map region ('I' descriptor, one-morsel geometry) with exactly
-    one kind-2 runner (ordinal 0, generation 0). Parallelism is
-    unchanged: W chunks in flight, one worker each. Each chunk's region
-    unlinks at its own turn, so submitter residency stays at W regions.
-    The runner result arrives in the worker language's shape: R workers'
+    one kind-2 runner (ordinal 0). One-shot chunks carry generation 0 and
+    unlink at their turn; prepared chunks reset, refill and retain one of
+    W persistent slots, carrying its generation. Parallelism is unchanged:
+    W chunks in flight, one worker each. The runner result arrives in the
+    worker language's shape: R workers'
     triples normalize through `_runs_to_spans` (chunk-local ms = n_k),
     Python workers' (ranges, values) pairs splice as they are — spans
     offset by the chunk base either way. Template chunks gather their
@@ -1347,6 +1354,9 @@ class _StreamWindowSpec:
         "capsules",
         "desc0",
         "slicer",
+        "slots",
+        "free_slots",
+        "chunk_slots",
         "handles",
         "oi",
         "next_k",
@@ -1365,9 +1375,14 @@ class _StreamWindowSpec:
         probe: tuple | None,
         template: _Any,
         seed: tuple[int, int] | None,
+        slots: list | None = None,
+        desc: bytes | None = None,
     ) -> None:
         self.pool = pool
         self.ranges = ranges
+        self.slots = slots
+        if slots is not None:
+            w = min(w, len(slots))
         self.w = w
         self.plan = plan
         self.fn = fn
@@ -1378,14 +1393,20 @@ class _StreamWindowSpec:
         self.capsules: list = [None] * len(ranges)
         # x-free when the slices ride the raw section: build the 'I'
         # descriptor once; a descriptor-riding x rebuilds it per chunk
-        self.desc0 = (
-            None
-            if probe is None
-            else _write_desc(
-                True, fn, plan.args, plan.kwargs, None, probe, plan.lang
+        if slots is not None:
+            assert desc is not None
+            self.desc0 = desc
+        else:
+            self.desc0 = (
+                None
+                if probe is None
+                else _write_desc(
+                    True, fn, plan.args, plan.kwargs, None, probe, plan.lang
+                )
             )
-        )
         self.slicer = _stream_slicer(x, probe)
+        self.free_slots = [] if slots is None else list(range(w - 1, -1, -1))
+        self.chunk_slots: list = [] if slots is None else [None] * len(ranges)
         self.handles: list = [None] * len(ranges)
         self.oi: list[int] = []
         self.next_k = 0
@@ -1400,26 +1421,62 @@ class _StreamWindowSpec:
         while self.next_k < c and len(self.oi) < self.w:
             if expired():
                 return False
-            lo, hi = self.ranges[self.next_k]
+            k = self.next_k
+            lo, hi = self.ranges[k]
             n_k = hi - lo
-            if self.probe is not None:
-                desc = self.desc0
+            generation = 0
+            if self.slots is not None:
+                slot = self.free_slots.pop()
+                self.chunk_slots[k] = slot
+                staged = self.slots[slot]
+                assert staged is not None
+                name, capsule, n_staged = staged
                 x_sec = self.slicer(lo, hi)
+                if n_staged == n_k:
+                    generation = _pymizu._map_reset_swap_x(
+                        capsule, x_sec, plan.convert, plan.lang
+                    )
+                else:
+                    _pymizu._map_close(capsule)
+                    self.slots[slot] = None
+                    desc = self.desc0
+                    assert desc is not None
+                    name, capsule = _pymizu._map_stage(
+                        desc,
+                        x_sec,
+                        n_k,
+                        n_k,
+                        self.template,
+                        plan.convert,
+                        plan.lang,
+                    )
+                    self.slots[slot] = (name, capsule, n_k)
+                    generation = _pymizu._map_reset(capsule)
             else:
-                desc = _write_desc(
-                    True,
-                    self.fn,
-                    plan.args,
-                    plan.kwargs,
-                    self.x[lo:hi],
-                    None,
+                if self.probe is not None:
+                    desc = self.desc0
+                    x_sec = self.slicer(lo, hi)
+                else:
+                    desc = _write_desc(
+                        True,
+                        self.fn,
+                        plan.args,
+                        plan.kwargs,
+                        self.x[lo:hi],
+                        None,
+                        plan.lang,
+                    )
+                    x_sec = None
+                assert desc is not None  # the x-less branch keeps desc0
+                name, capsule = _pymizu._map_stage(
+                    desc,
+                    x_sec,
+                    n_k,
+                    n_k,
+                    self.template,
+                    plan.convert,
                     plan.lang,
                 )
-                x_sec = None
-            assert desc is not None  # the x-less branch keeps desc0
-            name, capsule = _pymizu._map_stage(
-                desc, x_sec, n_k, n_k, self.template, plan.convert, plan.lang
-            )
             # the chunk's element streams offset by its base, exactly
             # the same-language slice's global-index seeding
             seed_pair = (
@@ -1427,24 +1484,23 @@ class _StreamWindowSpec:
                 if self.seed is None
                 else (self.seed[0], self.seed[1] + lo)
             )
-            scratch: list = []
-            if _submit_runners(
-                self.pool,
-                name,
-                1,
-                0,
-                seed_pair,
-                remaining,
-                expired,
-                scratch,
-                True,
-            ):
+            self.capsules[k] = capsule
+            try:
+                timed_out = expired()
+                if not timed_out:
+                    self.handles[k] = self.pool._h._submit_runner(
+                        _pymizu._runner_frame(name, 0, generation, seed_pair),
+                        remaining(),
+                    )
+            except pymizu.SubmitTimeoutError:
+                timed_out = True
+            if timed_out:
                 _pymizu._map_cancel_set(capsule)
-                _pymizu._map_close(capsule)
+                if self.slots is None:
+                    _pymizu._map_close(capsule)
+                    self.capsules[k] = None
                 return False
-            self.capsules[self.next_k] = capsule
-            self.handles[self.next_k] = scratch[0]
-            self.oi.append(self.next_k)
+            self.oi.append(k)
             self.next_k += 1
         return True
 
@@ -1498,9 +1554,16 @@ class _StreamWindowSpec:
                 hist, vals = run
                 for (blo, bhi), batch in zip(hist, vals, strict=True):
                     out[lo + blo : lo + bhi] = batch
-            _pymizu._map_close(capsule)
+            if self.slots is None:
+                _pymizu._map_close(capsule)
+            else:
+                slot = self.chunk_slots[k]
+                assert slot is not None
+                self.free_slots.append(slot)
+                self.chunk_slots[k] = None
             if not self.refill(remaining, expired):
                 return pymizu.TIMEOUT
+        self.slots = None
         return out
 
 
@@ -1972,28 +2035,36 @@ class Map:
     def _cancel_capsules(self, close: bool) -> None:
         """Set the fail-fast word on the run's own region (or the
         prepared map's staged one) and the spec window's chunk regions,
-        unlinking them too when `close` (explicit cancellation keeps every
-        region mapped; an unclean cleanup closes all except a transferred
-        view region)."""
+        unlinking them too when `close` (mid-collect cancellation defers
+        that to the collecting thread's unclean cleanup; a transferred view
+        region stays owned by its view)."""
         if self.prepared is None:
             if self.capsule is not None:
                 _pymizu._map_cancel_set(self.capsule)
                 if close and not self._transferred:
                     _pymizu._map_close(self.capsule)
                     self.capsule = None
-        elif self.prepared._capsule is not None:
-            _pymizu._map_cancel_set(self.prepared._capsule)
-            if close and not self._transferred:
-                self.prepared._capsule = None
-                self.prepared._name = None
+        else:
+            if self.prepared._capsule is not None:
+                _pymizu._map_cancel_set(self.prepared._capsule)
+                if close and not self._transferred:
+                    self.prepared._capsule = None
+                    self.prepared._name = None
         run = self.window
         if isinstance(run, _StreamWindowSpec):
             for i, cap in enumerate(run.capsules):
                 if cap is not None:
                     _pymizu._map_cancel_set(cap)
-                    if close:
+                    if close and self.prepared is None:
                         _pymizu._map_close(cap)
                         run.capsules[i] = None
+        if (
+            close
+            and self.prepared is not None
+            and self.plan.spec
+            and self.plan.stream
+        ):
+            self.prepared._drop_slots(close=True)
 
     def _cancel_tasks(self) -> None:
         """Cancel every outstanding task of the run."""
@@ -2237,6 +2308,13 @@ class Map:
             return
         self._cancelled = True
         self._cancel_capsules(False)
+        if (
+            not self._done
+            and self.prepared is not None
+            and self.plan.spec
+            and self.plan.stream
+        ):
+            self.prepared._drop_slots(close=True)
         self._cancel_tasks()
         self.xframe = None
 
@@ -2246,7 +2324,11 @@ class Map:
         # batch, and the region's unlink rides the capsule's own
         # destructor. A collected handle is inert — a prepared map's
         # stage lives on for the next run.
-        if getattr(self, "_done", True):
+        if getattr(self, "_done", True) or (
+            getattr(self, "_cancelled", False)
+            and self.plan.spec
+            and self.plan.stream
+        ):
             return
         try:
             self.cancel()
@@ -2255,6 +2337,7 @@ class Map:
                 # next run restages into a fresh region
                 self.prepared._capsule = None
                 self.prepared._name = None
+                self.prepared._slots = None
         except Exception:
             pass
 
@@ -2324,28 +2407,25 @@ class PreparedMap:
         if not isinstance(pool, pymizu.Pool):
             raise TypeError("pymizu: pool must be a pymizu.Pool")
         plan = _Plan(pool, fn, args, kwargs, n_chunks, template, stream)
-        if plan.spec and plan.stream:
-            raise TypeError(
-                "pymizu: a prepared map with a pymizu.call() spec as 'fn' "
-                "cannot stream — a spec stream stages its chunk regions at "
-                "run time, so there is nothing to prepare"
-            )
         self._pool = pool
         self._plan = plan
         self._fn = fn
         self._template = template
-        self._set_x(x)
         self._capsule = None
         self._name = None
+        self._desc = None
+        self._slots = None
+        self._w = None
         self._gen = 0
         self._ran = False
         self._closed = False
+        self._set_x(x)
         if self._n:
             self._stage()
 
     def _set_x(self, x: _Any) -> None:
-        """(Re)target the map at x: probe for the raw section, rebuild
-        the descriptor, and recompute the geometry from the pool's
+        """(Re)target the map at x: probe for the raw section, initialize
+        the descriptor as needed, and recompute the geometry from the pool's
         current caps (the morsel geometry, or a streaming map's fixed
         chunk ranges — whose descriptor is x-independent: fn, args,
         kwargs)."""
@@ -2358,13 +2438,33 @@ class PreparedMap:
         """`_set_x` past the probe, which writes a fresh frame input
         region: a caller that already probed must not probe again."""
         plan = self._plan
+        if plan.stream and plan.spec and probe is None:
+            raise TypeError(
+                "pymizu: a prepared streaming spec map needs a raw-buffer x "
+                "— a descriptor-carried list slice cannot refill a persistent "
+                "slot"
+            )
         self._probe = probe
         self._x = x
         self._n = n
         live, free_rs, inj_cap, _ = self._pool._h._map_caps()
         if plan.stream:
-            self._desc = _native_desc(self._fn, plan.args, plan.kwargs)
-            _, self._ranges = _stream_window_params(plan, n, live, free_rs)
+            if plan.spec:
+                if self._desc is None:
+                    self._desc = _write_desc(
+                        True,
+                        self._fn,
+                        plan.args,
+                        plan.kwargs,
+                        None,
+                        probe,
+                        plan.lang,
+                    )
+            else:
+                self._desc = _native_desc(self._fn, plan.args, plan.kwargs)
+            w, self._ranges = _stream_window_params(plan, n, live, free_rs)
+            if plan.spec and self._w is None and n:
+                self._w = w
             return
         self._desc = _write_desc(
             plan.spec,
@@ -2386,6 +2486,15 @@ class PreparedMap:
             n, plan.n_chunks, live, free_rs, inj_cap
         )
 
+    def _drop_slots(self, close: bool = False) -> None:
+        slots = self._slots
+        self._slots = None
+        self._name = None
+        if close and slots is not None:
+            for slot in slots:
+                if slot is not None:
+                    _pymizu._map_close(slot[1])
+
     def _swap_x(self, x: _Any) -> None:
         """Replace the staged x: an in-place memcpy over the region's x
         section when both the staged and the replacement x are raw-buffer
@@ -2394,9 +2503,11 @@ class PreparedMap:
         the swap is invisible to the workers) — anything else drops the
         staged state and the next run restages (a descriptor-carried x IS
         cached worker-side, so a shape or kind change must re-key the
-        region). A streaming map's region is x-independent, so any shape
-        re-slices — only a length change under a template restages (the
-        output area sizes off the staged n).
+        region). A native streaming map's region is x-independent, so any
+        shape re-slices — only a length change under a template restages.
+        A prepared spec stream keeps its slots only for a replacement of
+        the same wire type and length; each refill swaps or restages the
+        chunk-sized raw section.
 
         A Frame replacing a native frame input at the same column count
         keeps the staged map region and swaps only the input Frame: the
@@ -2420,6 +2531,17 @@ class PreparedMap:
             self._retarget(probe, xin, n)
             self._capsule = None
             self._name = None
+            return
+        if plan.stream and plan.spec:
+            old_probe, old_n = self._probe, self._n
+            self._set_x(x)
+            if self._slots is not None and not (
+                old_probe is not None
+                and self._probe is not None
+                and self._probe[0] == old_probe[0]
+                and self._n == old_n
+            ):
+                self._drop_slots()
             return
         if plan.stream:
             n = self._n
@@ -2463,6 +2585,34 @@ class PreparedMap:
 
     def _stage(self) -> None:
         plan = self._plan
+        assert self._desc is not None
+        if plan.stream and plan.spec:
+            assert self._w is not None
+            count = min(self._w, len(self._ranges))
+            slicer = _stream_slicer(self._x, self._probe)
+            slots = []
+            try:
+                for k in range(count):
+                    lo, hi = self._ranges[k]
+                    n_k = hi - lo
+                    name, capsule = _pymizu._map_stage(
+                        self._desc,
+                        slicer(lo, hi),
+                        n_k,
+                        n_k,
+                        self._template,
+                        plan.convert,
+                        plan.lang,
+                    )
+                    slots.append((name, capsule, n_k))
+            except BaseException:
+                for _, capsule, _ in slots:
+                    _pymizu._map_close(capsule)
+                raise
+            self._slots = slots
+            self._name = None
+            self._gen = 0
+            return
         if plan.stream:
             name, capsule = _pymizu._map_stage(
                 self._desc,
@@ -2508,8 +2658,10 @@ class PreparedMap:
             replacement arrays have the same dtype and length, the run copies
             the replacement into the existing region. Any other value is
             staged fresh. With ``stream=True``, the staged data stays on the
-            submitter and any replacement is sliced again. A length change
-            with ``template`` stages fresh shared memory for the output area.
+            submitter and any replacement is sliced again. A streaming spec map
+            keeps its window regions only for a replacement of the same wire
+            type and length. A length change with ``template`` stages fresh
+            shared memory for the output area.
             A [`Frame`](`pymizu.Frame`) that replaces a frame with the same
             number of columns keeps the staged map and swaps only the frame's
             own shared memory, when both frames cross in shared memory. A
@@ -2556,10 +2708,16 @@ class PreparedMap:
             self._swap_x(x)
         if self._n == 0:
             return Map._empty(self._pool, plan, collect_mode)
-        if self._capsule is None:
+        spec_stream = plan.spec and plan.stream
+        staged = (
+            self._slots is not None
+            if spec_stream
+            else self._capsule is not None
+        )
+        if not staged:
             # a view-collected run transferred the region: restage fresh
             self._stage()
-        elif self._ran:
+        elif self._ran and not spec_stream:
             self._gen = _pymizu._map_reset(self._capsule)
         self._ran = True
         pool = self._pool
@@ -2571,7 +2729,7 @@ class PreparedMap:
             )
         remaining, expired = _deadline(timeout)
         name = self._name
-        assert name is not None  # n > 0 stages at prepare / restage above
+        assert spec_stream or name is not None  # staged above
         m = Map(pool, plan)
         m.prepared = self
         m.n = self._n
@@ -2583,18 +2741,40 @@ class PreparedMap:
             m.ranges = self._ranges
             m.capsule = self._capsule
             m.name = name
-            m.window = _StreamWindow(
-                pool,
-                name,
-                self._ranges,
-                # never a spec map here: the (seed_bytes, offset) form
-                _stream_window_params(plan, self._n, live, free_rs)[0],
-                seed_spec,  # pyrefly: ignore [bad-argument-type]
-                _stream_slicer(self._x, self._probe),
-                plan.tprobe is not None,
-                None if self._probe is None else self._probe[0],
-            )
-            timed_out = not m.window.refill(remaining, expired)
+            w = _stream_window_shape(plan, self._n, live, free_rs)[1]
+            if plan.spec:
+                _seed_wire_stream(seed_spec, self._n, plan.lang)
+                assert self._slots is not None
+                m.window = _StreamWindowSpec(
+                    pool,
+                    self._ranges,
+                    w,
+                    plan,
+                    self._fn,
+                    self._x,
+                    self._probe,
+                    self._template,
+                    seed_spec,  # pyrefly: ignore [bad-argument-type]
+                    self._slots,
+                    self._desc,
+                )
+            else:
+                assert name is not None
+                m.window = _StreamWindow(
+                    pool,
+                    name,
+                    self._ranges,
+                    w,
+                    seed_spec,  # pyrefly: ignore [bad-argument-type]
+                    _stream_slicer(self._x, self._probe),
+                    plan.tprobe is not None,
+                    None if self._probe is None else self._probe[0],
+                )
+            try:
+                timed_out = not m.window.refill(remaining, expired)
+            except BaseException:
+                m._abort()
+                raise
         else:
             m.kind = "region"
             m.capsule = self._capsule
@@ -2604,6 +2784,7 @@ class PreparedMap:
             if _is_frame_probe(self._probe):
                 m.xframe = self._x
             r = min(self._n_morsels, max(1, live), free_rs, inj_cap)
+            assert name is not None
             timed_out = _submit_runners(
                 pool,
                 name,
@@ -2631,6 +2812,7 @@ class PreparedMap:
         if self._capsule is not None:
             _pymizu._map_close(self._capsule)
             self._capsule = None
+        self._drop_slots(close=True)
         if _is_frame_probe(self._probe):
             self._x = None
 

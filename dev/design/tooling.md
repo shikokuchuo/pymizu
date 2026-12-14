@@ -61,7 +61,7 @@ python3 ../libmizu/tools/bench.py lint
   of a fixed operation count with its own setup and teardown; a group is the
   rows that share a process, run in registry order (the `map` rows share one
   pool). Ids, units and directions mirror mizu's registry where the scenario
-  does. The `mapskew`, `mapnative`, `stringlist`, `stringnamed`, `frame`,
+  does. The `mapskew`, `mapnative`, `mapspecstream`, `stringlist`, `stringnamed`, `frame`,
   `framemap`, `framepickle`, `framesend` and `bundle` groups are
   probation-only. `frame` and `framemap` are separate groups because the
   `framemap` rows are `na`
