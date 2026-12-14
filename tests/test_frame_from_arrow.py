@@ -194,6 +194,49 @@ def test_export_double_na_quiet_forms_and_nan_payload():
     assert np.frombuffer(out.buffers()[1], dtype=np.uint64).tolist() == bits
 
 
+@pytest.mark.parametrize("n", [63, 64, 65])
+def test_export_sentinel_validity_word_boundaries(n):
+    null_at = {0, n - 1}
+    if n >= 64:
+        null_at.add(63)
+    indices = sorted(null_at)
+    i32 = np.arange(n, dtype=np.int32)
+    i64 = np.arange(n, dtype=np.int64)
+    bits = np.full(n, 0x3FF0000000000000, dtype=np.uint64)
+    i32[indices] = -(2**31)
+    i64[indices] = -(2**63)
+    bits[indices] = 0x7FF00000000007A2
+    f = pickle.loads(
+        pickle.dumps(
+            pymizu.Frame.from_arrow(
+                pa.table(
+                    {
+                        "i": pa.array(i32),
+                        "l": pa.array(i64),
+                        "x": pa.array(bits.view(np.float64)),
+                    }
+                )
+            )
+        )
+    )
+    expected = bytearray((n + 7) // 8)
+    for i in range(n):
+        if i not in null_at:
+            expected[i // 8] |= 1 << (i % 8)
+    out = pa.table(f)
+    for name in out.column_names:
+        col = out.column(name).chunk(0)
+        assert col.null_count == len(null_at)
+        assert [
+            i for i, v in enumerate(col.to_pylist()) if v is None
+        ] == indices
+        valid = col.buffers()[0]
+        assert valid is not None
+        assert np.frombuffer(
+            valid, dtype=np.uint8, count=len(expected)
+        ).tobytes() == bytes(expected)
+
+
 def test_from_arrow_mixed_frame():
     # adopted nullable double + copied bool + adopted utf8 with nulls
     t = pa.table(

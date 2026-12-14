@@ -1070,6 +1070,17 @@ def na_int64(v):
     return -(2**63) if v % 3 == 0 else v
 
 
+def na_real(v):
+    """The REAL NA sentinel for multiples of 3 (template maps)."""
+    import struct
+
+    return (
+        struct.unpack("<d", struct.pack("<Q", 0x7FF00000000007A2))[0]
+        if v % 3 == 0
+        else float(v)
+    )
+
+
 def bad_template(v):
     """A result that violates the template (wrong length)."""
     return [1.0, 2.0, 3.0]

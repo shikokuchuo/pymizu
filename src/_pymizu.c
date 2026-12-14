@@ -3792,42 +3792,15 @@ int mizu_py_arrow_fill(int tag, const uint8_t *data, int64_t n,
   } else {
     *values = data;
     if (want_valid && build_valid) {
-      /* scan-only for INT/INT64/REAL: the values stay the region's pages.
-         One fused pass counts and clears into an optimistically allocated
-         bitmap, freed when clean. Typed sentinel constants per branch —
-         an int64 sentinel variable against int32 loads miscompiles here
-         (clang 17/21 -O2 widens the loads). REAL's test is the payload,
-         not isnan: NA_real_ a null, a genuine NaN a value. */
+      /* scan-only for INT/INT64/REAL: the values stay the region's pages;
+         the optimistically allocated bitmap is freed when clean. */
       loan->valid = (uint8_t *) malloc(nb != 0 ? nb : 1);
       if (loan->valid == NULL) goto nomem;
       memset(loan->valid, 0xFF, nb);
       if (n % 8 != 0)
         loan->valid[nb - 1] &= (uint8_t) ((1u << (n % 8)) - 1);
-      int64_t nulls = 0;
-      if (tag == MIZU_TYPE_INT) {
-        const int32_t *d32 = (const int32_t *) data;
-        for (int64_t i = 0; i < n; i++)
-          if (d32[i] == MIZU_NA_INT32) {
-            nulls++;
-            loan->valid[i / 8] &= (uint8_t) ~(1u << (i % 8));
-          }
-      } else if (tag == MIZU_TYPE_REAL) {
-        for (int64_t i = 0; i < n; i++) {
-          uint64_t b;
-          memcpy(&b, data + 8 * i, 8);
-          if (mizu_ext_na_real_bits(b)) {
-            nulls++;
-            loan->valid[i / 8] &= (uint8_t) ~(1u << (i % 8));
-          }
-        }
-      } else {
-        const int64_t *d64 = (const int64_t *) data;
-        for (int64_t i = 0; i < n; i++)
-          if (d64[i] == MIZU_NA_INT64) {
-            nulls++;
-            loan->valid[i / 8] &= (uint8_t) ~(1u << (i % 8));
-          }
-      }
+      int64_t nulls =
+        (int64_t) mizu_na_build(tag, loan->valid, data, (uint64_t) n, 0);
       if (nulls == 0) {
         free(loan->valid);
         loan->valid = NULL;

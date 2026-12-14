@@ -19,6 +19,7 @@ from tests.helpers import (
     kill_and_reap,
     na_int,
     na_int64,
+    na_real,
     pair_up,
     past_floor,
     r_view_peer,
@@ -1380,19 +1381,22 @@ def test_mapview_export_types(pool):
 
 
 def test_mapview_export_na(pool):
-    # the in-band discipline: the int32/int64 NA sentinel exports as an
-    # Arrow null
-    for dtype, task in ((np.int32, na_int), (np.int64, na_int64)):
+    # the in-band discipline: each NA sentinel exports as an Arrow null
+    for dtype, task in (
+        (np.int32, na_int),
+        (np.int64, na_int64),
+        (np.float64, na_real),
+    ):
         out = pool.map(
             task,
-            list(range(30)),
+            list(range(65)),
             template=np.empty(1, dtype=dtype),
             collect="view",
         ).collect()
         arr = pa.array(_mapview(out))
-        assert arr.null_count == 10
+        assert arr.null_count == 22
         assert arr.to_pylist() == [
-            None if v % 3 == 0 else v for v in range(30)
+            None if v % 3 == 0 else v for v in range(65)
         ]
 
 
