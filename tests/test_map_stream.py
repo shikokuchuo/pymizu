@@ -635,6 +635,7 @@ def test_stream_spec_prepared_name_reuse_and_x_replacement(pool):
     x = array.array("d", range(12))
     pm = pool.map_prepare(fn, x, stream=True, n_chunks=6)
     try:
+        desc = pm._desc
         names = [slot[0] for slot in pm._slots]
         assert pm.run().collect() == list(x)
         assert [slot[0] for slot in pm._slots] == names
@@ -642,13 +643,44 @@ def test_stream_spec_prepared_name_reuse_and_x_replacement(pool):
         replacement = array.array("d", range(12, 0, -1))
         assert pm.run(replacement).collect() == list(replacement)
         assert [slot[0] for slot in pm._slots] == names
+        assert pm._desc is desc
 
         changed = array.array("q", range(12))
         assert pm.run(changed).collect() == list(changed)
         assert set(names).isdisjoint(slot[0] for slot in pm._slots)
+        assert pm._desc is desc
+
+        resized = array.array("q", range(6))
+        assert pm.run(resized).collect() == list(resized)
+        assert pm._desc is desc
         with pytest.raises(TypeError, match="needs a raw-buffer x"):
             pm.run([1, 2, 3])
-        assert pm.run().collect() == list(changed)
+        assert pm.run().collect() == list(resized)
+    finally:
+        pm.close()
+
+
+def test_stream_spec_prepared_collected_runs_release_replaced_slots(pool):
+    pm = pool.map_prepare(
+        pymizu.call("builtins.abs"),
+        array.array("d", range(12)),
+        stream=True,
+        n_chunks=6,
+    )
+    runs = []
+    try:
+        runs.append(pm.run())
+        assert runs[-1].collect() == list(range(12))
+        names = [slot[0] for slot in pm._slots]
+        for replacement in (
+            array.array("q", range(12)),
+            array.array("q", range(6)),
+        ):
+            runs.append(pm.run(replacement))
+            assert runs[-1].collect() == list(replacement)
+            for name in names:
+                assert_map_region_unlinked(name)
+            names = [slot[0] for slot in pm._slots]
     finally:
         pm.close()
 
@@ -664,6 +696,35 @@ def test_stream_spec_prepared_uneven_chunks_reuse_initial_slots(pool):
         assert [slot[0] for slot in pm._slots] == names
     finally:
         pm.close()
+
+
+def test_stream_spec_prepared_prepare_single_caps_snapshot(pool, monkeypatch):
+    h = pool._h
+    calls = 0
+
+    def map_caps():
+        nonlocal calls
+        calls += 1
+        return h._map_caps()
+
+    monkeypatch.setattr(
+        pool,
+        "_h",
+        SimpleNamespace(_map_caps=map_caps, _worker_ident=h._worker_ident),
+    )
+    pm = None
+    try:
+        pm = pool.map_prepare(
+            pymizu.call("builtins.abs"),
+            array.array("d", range(12)),
+            stream=True,
+            n_chunks=6,
+        )
+        assert calls == 1
+    finally:
+        monkeypatch.setattr(pool, "_h", h)
+        if pm is not None:
+            pm.close()
 
 
 def test_stream_spec_prepared_unclean_run_restages(pool):
@@ -831,10 +892,10 @@ def test_stream_spec_slot_reset_cache_hit_and_reattach(monkeypatch):
         assert out[1:] == ([(0, 2)], [[1.0, 2.0]])
         ctx = _map_mod._ctx_cache[name]
 
-        generation = pymizu._pymizu._map_reset(capsule)
-        pymizu._pymizu._map_swap_x(
+        generation = pymizu._pymizu._map_reset_swap_x(
             capsule, array.array("d", [-3, 4]), False, _map_mod._LANG_PYTHON
         )
+        assert generation == 2
         out = _map_mod._runner_ix(name, 0, generation, None)
         assert out[1:] == ([(0, 2)], [[3.0, 4.0]])
         assert _map_mod._ctx_cache[name] is ctx

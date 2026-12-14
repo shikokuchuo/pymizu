@@ -504,6 +504,37 @@ def test_stream_spec_prepared_raw_x_reuse(r_pool):
         pm.close()
 
 
+def test_stream_spec_prepared_swap_conversion_warning_escalates(r_pool):
+    import warnings
+
+    import numpy as np
+
+    pm = r_pool.map_prepare(
+        pymizu.call("base::identity"),
+        np.arange(4, dtype=np.uint64),
+        stream=True,
+        n_chunks=1,
+    )
+    try:
+        assert pm.run().collect() == [0.0, 1.0, 2.0, 3.0]
+        name = pm._slots[0][0]
+        bad = np.full(4, 2**63, dtype=np.uint64)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.raises(RuntimeWarning, match="uint64"):
+                pm.run(bad)
+        assert pm._slots is None
+        assert pm.run(np.arange(4, dtype=np.uint64)).collect() == [
+            0.0,
+            1.0,
+            2.0,
+            3.0,
+        ]
+        assert pm._slots[0][0] != name
+    finally:
+        pm.close()
+
+
 def test_stream_spec_prepared_idle_and_unclean_r():
     import numpy as np
 

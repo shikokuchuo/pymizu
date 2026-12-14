@@ -200,14 +200,17 @@ Map conventions (`src/map.c`, `python/pymizu/_map.py`):
   `_source_cache` is independent of region lifetime. Native runner policy is
   unchanged.
 - A prepared streaming spec map requires a raw-buffer x and stages W slot
-  regions with the first window at prepare time, W fixed from the
-  prepare-time caps. An empty prepared handle stages nothing and latches W at
-  its first non-empty staging instead. Each refill resets the freed slot,
-  swaps a same-shape raw slice into its live x section and submits the slot
-  generation; a shorter chunk restages that slot under a fresh monotonic name
-  and resets it before submission. The per-run window only narrows from W against
-  current caps. Clean runs retain the slots; cancellation, unclean runs and
-  replacement with a different wire type or length drop them. One-shot
-  chunks keep their per-turn close, and list x remains one-shot only because
-  its descriptor-carried slice cannot be replaced independently of the
-  cached context.
+  regions with the first window at prepare time, W fixed from the same caps
+  snapshot as the chunk ranges. Its x-free descriptor is built once and kept
+  across replacements. An empty prepared handle stages nothing and latches W
+  at its first non-empty staging instead. Each same-shape refill uses
+  `_map_reset_swap_x` to re-arm the freed slot and replace its raw section in
+  one call; a shorter chunk restages that slot under a fresh monotonic name
+  and resets it before submission. The per-run window only narrows from W
+  against current caps. Clean runs retain the slots but drop their own alias
+  of the slot list, so a later replacement unlinks old regions even while
+  collected handles remain live. Cancellation, unclean runs and replacement
+  with a different wire type or length drop them. One-shot chunks keep their
+  per-turn close, and list x remains one-shot only because its
+  descriptor-carried slice cannot be replaced independently of the cached
+  context.

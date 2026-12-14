@@ -2290,6 +2290,10 @@ def test_map_swap_x_gates():
     try:
         with pytest.raises(TypeError):
             Q._map_swap_x(capsule, 42, False, 1)
+        with pytest.raises(pymizu.MizuError, match="staged type and length"):
+            Q._map_reset_swap_x(
+                capsule, np.arange(3, dtype=np.float64), False, 1
+            )
     finally:
         Q._map_close(capsule)
 
@@ -2391,6 +2395,7 @@ def test_map_hook_signatures():
             lambda: Q._map_next(capsule, None),
             lambda: Q._map_abandon(capsule),
             lambda: Q._map_swap_x(capsule),
+            lambda: Q._map_reset_swap_x(capsule),
             lambda: Q._map_write(capsule),
             lambda: Q._map_lost(capsule),
             lambda: Q._map_probe_x(None),

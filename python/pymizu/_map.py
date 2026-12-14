@@ -1433,8 +1433,7 @@ class _StreamWindowSpec:
                 name, capsule, n_staged = staged
                 x_sec = self.slicer(lo, hi)
                 if n_staged == n_k:
-                    generation = _pymizu._map_reset(capsule)
-                    _pymizu._map_swap_x(
+                    generation = _pymizu._map_reset_swap_x(
                         capsule, x_sec, plan.convert, plan.lang
                     )
                 else:
@@ -1564,6 +1563,7 @@ class _StreamWindowSpec:
                 self.chunk_slots[k] = None
             if not self.refill(remaining, expired):
                 return pymizu.TIMEOUT
+        self.slots = None
         return out
 
 
@@ -2413,6 +2413,7 @@ class PreparedMap:
         self._template = template
         self._capsule = None
         self._name = None
+        self._desc = None
         self._slots = None
         self._w = None
         self._gen = 0
@@ -2423,8 +2424,8 @@ class PreparedMap:
             self._stage()
 
     def _set_x(self, x: _Any) -> None:
-        """(Re)target the map at x: probe for the raw section, rebuild
-        the descriptor, and recompute the geometry from the pool's
+        """(Re)target the map at x: probe for the raw section, initialize
+        the descriptor as needed, and recompute the geometry from the pool's
         current caps (the morsel geometry, or a streaming map's fixed
         chunk ranges — whose descriptor is x-independent: fn, args,
         kwargs)."""
@@ -2449,18 +2450,21 @@ class PreparedMap:
         live, free_rs, inj_cap, _ = self._pool._h._map_caps()
         if plan.stream:
             if plan.spec:
-                self._desc = _write_desc(
-                    True,
-                    self._fn,
-                    plan.args,
-                    plan.kwargs,
-                    None,
-                    probe,
-                    plan.lang,
-                )
+                if self._desc is None:
+                    self._desc = _write_desc(
+                        True,
+                        self._fn,
+                        plan.args,
+                        plan.kwargs,
+                        None,
+                        probe,
+                        plan.lang,
+                    )
             else:
                 self._desc = _native_desc(self._fn, plan.args, plan.kwargs)
-            _, self._ranges = _stream_window_params(plan, n, live, free_rs)
+            w, self._ranges = _stream_window_params(plan, n, live, free_rs)
+            if plan.spec and self._w is None and n:
+                self._w = w
             return
         self._desc = _write_desc(
             plan.spec,
@@ -2581,10 +2585,9 @@ class PreparedMap:
 
     def _stage(self) -> None:
         plan = self._plan
+        assert self._desc is not None
         if plan.stream and plan.spec:
-            if self._w is None:
-                live, free_rs, _, _ = self._pool._h._map_caps()
-                self._w = _stream_window_shape(plan, self._n, live, free_rs)[1]
+            assert self._w is not None
             count = min(self._w, len(self._ranges))
             slicer = _stream_slicer(self._x, self._probe)
             slots = []
