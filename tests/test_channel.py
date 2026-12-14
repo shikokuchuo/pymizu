@@ -19,6 +19,7 @@ from tests.helpers import (
     PAST_INT64_VALUES,
     ArraySubclass,
     BytesSubclass,
+    ReduceAndSleep,
     StrSubclass,
     UnprintableError,
     chan_pair,
@@ -379,6 +380,26 @@ def test_destroy_defers_to_in_flight_recv():
     with pytest.raises(ValueError, match="channel handle is closed"):
         h.send(None)
     h.destroy()  # idempotent
+
+
+def test_destroy_defers_to_in_flight_send():
+    h, p = chan_pair()
+    try:
+        started = threading.Event()
+        value = ReduceAndSleep(42, started, 0.1)
+        th, got = parked_thread(lambda: h.send(value))
+        assert started.wait(5)
+        h.destroy()
+        th.join(timeout=5)
+        assert not th.is_alive()
+        assert got == [None]
+        assert value.reduce_calls == 1
+        assert p.recv(timeout=5) == 42
+        with pytest.raises(ValueError, match="channel handle is closed"):
+            h.send(None)
+    finally:
+        p.destroy()
+        h.destroy()
 
 
 def test_destroy_racing_close():

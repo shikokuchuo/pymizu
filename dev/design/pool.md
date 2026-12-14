@@ -46,9 +46,14 @@ GIL policy (per handle kind): submitter handles release the GIL around
 every park/wait and reacquire it in the `check` hook for
 `PyErr_CheckSignals()`; worker (exec-capable) handles hold the GIL
 through collect and register the core's around-park `park` hook, which
-drops the GIL for each bounded sleep. Worker handles also register the
-core's idle `sweep` hook (`py_sweep`): it clears the Python-side map
-context cache (`pymizu._map._ctx_cache`), so a parked worker holds no
+drops the GIL for each bounded sleep. Single submit first makes one
+zero-timeout attempt with the GIL held on either role. Only FULL with a
+nonzero timeout enters the existing sliced wait, whose space wait precedes
+staging, so the retry cannot duplicate a reducer. A zero timeout ends after
+the first attempt; batch verbs and the executor's fused submit are unchanged.
+Worker handles also register the core's idle `sweep` hook
+(`py_sweep`): it clears the Python-side map context cache
+(`pymizu._map._ctx_cache`), so a parked worker holds no
 map-region mappings or view-x zc loans. The hook reads `pymizu._map`
 from `sys.modules` and never imports it: an import there (numpy with
 it) lands on the worker's first park and stalls its first task.

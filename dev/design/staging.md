@@ -10,7 +10,10 @@ Keep this file current in the same change that alters the behaviour it describes
 ## Invariants to preserve
 
 `CHAN_CALL` / `POOL_CALL` wrap direct expressions. Keep `zc_loan` guards on
-the stack except at the documented GIL-held and cleanup sites.
+the stack except at the documented GIL-held and cleanup sites. Single channel
+send and the first zero-timeout single-submit attempt use their `*_CALL_GIL`
+forms with the same in-flight bracket: `py_stage`'s GIL acquisition nests, and
+a reducer can still drop the GIL, so the teardown pin stays mandatory.
 `ixs_arrow_close()` closes and frees pulled Arrow state. Provenance hits hold
 their acquisitions under `pv_lock` through staging and REFHELD writes.
 Unregister defers mapping teardown until those hits release. Pure-C release
