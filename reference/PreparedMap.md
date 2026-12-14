@@ -4,7 +4,7 @@ A reusable map staged in shared memory.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2262-L2645)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2345-L2827)
 
 ``` python
 PreparedMap(
@@ -80,7 +80,7 @@ Release the staged shared memory.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2624-L2635)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2805-L2817)
 
 ``` python
 close()
@@ -94,7 +94,7 @@ Run the prepared map once.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2490-L2622)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_map.py#L2640-L2803)
 
 ``` python
 run(
@@ -109,7 +109,7 @@ run(
 #### Parameters
 
 `x: _Any = None`  
-Replacement data for this and later runs. If the staged and replacement arrays have the same dtype and length, the run copies the replacement into the existing region. Any other value is staged fresh. With `stream=True`, the staged data stays on the submitter and any replacement is sliced again. A length change with `template` stages fresh shared memory for the output area. A [`Frame`](../reference/Frame.md#pymizu.Frame) that replaces a frame with the same number of columns keeps the staged map and swaps only the frame's own shared memory, when both frames cross in shared memory. A different column count, a frame that is too small for shared memory on either side, or a change between a frame and any other value stages the map fresh.
+Replacement data for this and later runs. If the staged and replacement arrays have the same dtype and length, the run copies the replacement into the existing region. Any other value is staged fresh. With `stream=True`, the staged data stays on the submitter and any replacement is sliced again. A streaming spec map keeps its window regions only for a replacement of the same wire type and length. A length change with `template` stages fresh shared memory for the output area. A [`Frame`](../reference/Frame.md#pymizu.Frame) that replaces a frame with the same number of columns keeps the staged map and swaps only the frame's own shared memory, when both frames cross in shared memory. A different column count, a frame that is too small for shared memory on either side, or a change between a frame and any other value stages the map fresh.
 
 `seed: int | bytes | bytearray | tuple[int | bytes | bytearray, int] | None = None`  
 The deterministic per-element seed for this run, as for [`Pool.map()`](../reference/pymizu.Pool.map.md). `None` runs unseeded. The seed travels with the run's tasks, so changing it does not restage the map.

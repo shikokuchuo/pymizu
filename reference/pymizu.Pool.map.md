@@ -4,7 +4,7 @@ Map `fn` over `x` on the pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1136-L1360)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1136-L1362)
 
 ``` python
 Pool.map(
@@ -93,7 +93,7 @@ With `stream=True`, slices travel as ordinary chunk tasks under a sliding submit
 
 Streaming has three costs. Failure detection coarsens from about one adaptive batch to about one chunk, with the bound set by `n_chunks`. Adaptive batch sizing is lost, so raise `n_chunks` to reduce skew. Slices are serialized like ordinary task payloads instead of using the zero-copy path for a raw array.
 
-A streaming map with Python workers shares one description of the map with every worker, each read at most once. A [`call`](../reference/call.md#pymizu.call) spec as `fn` streams too, over workers of any language. Each chunk in the window then writes a small shared-memory region of its own: the slice plus its task, with one runner task per chunk. The region is removed when the chunk completes. Shared-memory use stays bounded by the window plus a small per-worker cache. Each chunk writes its results separately, so they cannot combine into one view. `collect="view"` raises `TypeError` on a streaming spec map, as does preparing one with [`map_prepare()`](../reference/pymizu.Pool.map_prepare.md).
+A streaming map with Python workers shares one description of the map with every worker, each read at most once. A [`call`](../reference/call.md#pymizu.call) spec as `fn` streams too, over workers of any language. On a one-shot map, each chunk in the window writes a small shared-memory region of its own: the slice plus its task, with one runner task per chunk. The region is removed when the chunk completes. A prepared streaming spec map instead keeps one region per window slot and refills it between chunks and runs. This requires a raw-buffer `x`; a descriptor-carried list raises `TypeError` at preparation. Shared-memory use stays bounded by the window. Each chunk writes its results separately, so they cannot combine into one view. `collect="view"` raises `TypeError` on a streaming spec map.
 
 [`starmap()`](../reference/pymizu.Pool.starmap.md) is the unpacking variant, calling `fn(*element, *args, **kwargs)` in the `multiprocessing.Pool.starmap` convention.
 
