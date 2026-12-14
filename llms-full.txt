@@ -2737,7 +2737,6 @@ A column whose type forces a copy is copied rather than declined:
 Chunked pyarrow tables adopt after `table.combine_chunks()`.
 A `date64` column must contain only whole-day values at midnight; a valid non-midnight value is rejected rather than rounded.
 Timestamps and durations keep their counts and unit: a `timestamp[ns]` round trip is exact to the nanosecond, timezone included.
-Nanosecond precision needs this pymizu version on both ends; an older peer (or R) receives the microsecond form instead, values rounded to the wire format's microsecond precision, with no error.
 
 Adopted buffers stay alive for the frame's lifetime: a frame built from a 4 GB table keeps the whole table in memory, like a numpy view.
 `to_dict()`'s masked reads copy where the Arrow export does not.
@@ -3462,13 +3461,15 @@ The exact-match rows (float64, int32, int64, complex128, uint8) are a plain memo
 | Arrow strings (utf8 / large_utf8 / string_view) | character | Series as a string list |
 | `StringVector` | named character / character matrix | flat column-major values; `names`, `dim`, `dimnames`, and `axis_names` preserved |
 | Arrow `date32` / `date64` | `Date` | `date64` accepts whole-day values only |
-| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata |
+| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata[^temporal] |
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
 | `Factor` | factor | levels, ordering, and names preserved |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | — | `DeclinedError` |
+
+[^temporal]: For Arrow `timestamp[ns]` and `duration[ns]`, R lands double-second POSIXct/difftime values with binary64 rounding. `mizu_as_arrow()` exports them as `timestamp[us]` / `duration[us]`, so an R relay does not preserve the original nanosecond counts.
 
 Missing values cross as sentinels inside the data, and the read rules depend on the accessor.[^missing]
 

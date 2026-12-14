@@ -514,7 +514,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <tr class="even">
 <td>Arrow <code>timestamp[u]</code></td>
 <td><code>POSIXct</code></td>
-<td>zone name rides frame metadata</td>
+<td>zone name rides frame metadata<a href="#fn2" class="footnote-ref" id="fnref2" role="doc-noteref"><sup>2</sup></a></td>
 </tr>
 <tr class="odd">
 <td>Arrow <code>duration[u]</code></td>
@@ -548,7 +548,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </tr>
 </tbody>
 </table>
-<p>Missing values cross as sentinels inside the data, and the read rules depend on the accessor.<a href="#fn2" class="footnote-ref" id="fnref2" role="doc-noteref"><sup>2</sup></a></p>
+<p>Missing values cross as sentinels inside the data, and the read rules depend on the accessor.<a href="#fn3" class="footnote-ref" id="fnref3" role="doc-noteref"><sup>3</sup></a></p>
 <p>Round trips are stable after the first hop, and a pass-through echo is bit-exact — even the <code>NA_real_</code> value survives a relay through a received view. A slice or a dtype view of a received view crosses by value.</p>
 <table class="caption-top table">
 <thead>
@@ -704,14 +704,15 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 
 <ol>
 <li id="fn1"><p>Below the floor, a value crosses as one quick copy. At any size, these types cross: Python scalars (<code>bool</code>, <code>int</code>, <code>float</code>, <code>complex</code>, <code>str</code>, <code>None</code>), lists, dicts with <code>str</code> keys (a tuple arrives as a <code>list</code> in R), <code>bytes</code> (an R raw vector), and <code>datetime.date</code> / <code>datetime.datetime</code> scalars (length-1 dates and times in R). A few round trips change the container but not the values: a length-1 <code>NA</code> arrives as <code>None</code> and sent back is R’s <code>NULL</code>, and a standalone <code>POSIXct</code> normalizes to UTC (the instant is exact).<a href="#fnref1" class="footnote-back" role="doc-backlink">↩︎</a></p></li>
-<li id="fn2"><p>R marks missing values with sentinels inside the data: <code>INT_MIN</code> for integer and logical, <code>INT64_MIN</code> for integer64, and a special NaN value (<code>NA_real_</code>) for double; Arrow nulls convert to these sentinels, so R sees correct <code>NA</code>s. Read from Python, the result depends on the accessor:</p>
+<li id="fn2"><p>For Arrow <code>timestamp[ns]</code> and <code>duration[ns]</code>, R lands double-second POSIXct/difftime values with binary64 rounding. <code>mizu_as_arrow()</code> exports them as <code>timestamp[us]</code> / <code>duration[us]</code>, so an R relay does not preserve the original nanosecond counts.<a href="#fnref2" class="footnote-back" role="doc-backlink">↩︎</a></p></li>
+<li id="fn3"><p>R marks missing values with sentinels inside the data: <code>INT_MIN</code> for integer and logical, <code>INT64_MIN</code> for integer64, and a special NaN value (<code>NA_real_</code>) for double; Arrow nulls convert to these sentinels, so R sees correct <code>NA</code>s. Read from Python, the result depends on the accessor:</p>
 <ul>
 <li>Copied reads (<code>list(...)</code>, <a href="../reference/Frame.html#pymizu.Frame.to_dict" class="gdls-link gdls-code">Frame.to_dict()</a>) give exact dtypes: a logical arrives as <code>bool_</code> when it has no <code>NA</code>, else int32. An integer arrives as int32 when <code>NA</code>-free, else float64 with NaN (every int32 value is exact in float64).</li>
 <li>Zero-copy views keep the sentinel values in the buffer. <code>.to_numpy()</code> applies the same rule and checks the region’s validity marks for the presence of NAs before scanning any data.</li>
 <li>int64 keeps its dtype in every numpy form and warns when an <code>NA</code> is detected on a copied read or <code>.to_numpy()</code>. Use <code>.to_arrow()</code> for an NA-exact read. A genuine Python <code>-2^63</code> value round-trips without a warning.</li>
 <li>Every Arrow export of a logical is Arrow <code>bool</code> with a validity bitmap, whatever the path. Integer exports are int32 or int64 with a validity bitmap. A double exports as float64 with <code>NA_real_</code> slots as Arrow nulls (a genuine NaN stays a valid value).</li>
 </ul>
-<p>A genuine int32 value of <code>-2147483648</code> collides with the <code>NA</code> sentinel and reads as <code>NA</code> in R, and an int64 value of <code>-9223372036854775808</code> reads as <code>NA_integer64_</code>. numpy sends stay silent; an Arrow int32 or int64 send with a validity bitmap warns once, to an R peer, while a Python peer reads the identical columns exactly and stays silent. Python compute treats <code>NA_real_</code> as an ordinary NaN, and whether the exact NaN value survives arithmetic is platform-dependent — do not rely on it.<a href="#fnref2" class="footnote-back" role="doc-backlink">↩︎</a></p></li>
+<p>A genuine int32 value of <code>-2147483648</code> collides with the <code>NA</code> sentinel and reads as <code>NA</code> in R, and an int64 value of <code>-9223372036854775808</code> reads as <code>NA_integer64_</code>. numpy sends stay silent; an Arrow int32 or int64 send with a validity bitmap warns once, to an R peer, while a Python peer reads the identical columns exactly and stays silent. Python compute treats <code>NA_real_</code> as an ordinary NaN, and whether the exact NaN value survives arithmetic is platform-dependent — do not rely on it.<a href="#fnref3" class="footnote-back" role="doc-backlink">↩︎</a></p></li>
 </ol>
 </section></div></main> <!-- /main -->
 <script id="quarto-html-after-body" type="application/javascript">

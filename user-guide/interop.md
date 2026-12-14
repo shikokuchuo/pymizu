@@ -204,7 +204,7 @@ The exact correspondence between Python and R dtypes. Conversion happens once, a
 | Arrow strings (utf8 / large_utf8 / string_view) | character | Series as a string list |
 | [StringVector](../reference/StringVector.md#pymizu.StringVector) | named character / character matrix | flat column-major values; [names](../reference/pymizu.Factor.names.md), `dim`, `dimnames`, and `axis_names` preserved |
 | Arrow `date32` / `date64` | `Date` | `date64` accepts whole-day values only |
-| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata |
+| Arrow `timestamp[u]` | `POSIXct` | zone name rides frame metadata[^2] |
 | Arrow `duration[u]` | `difftime` (secs) | exports back as `duration[us]` |
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
@@ -212,7 +212,7 @@ The exact correspondence between Python and R dtypes. Conversion happens once, a
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | -- | [DeclinedError](../reference/DeclinedError.md#pymizu.DeclinedError) |
 
-Missing values cross as sentinels inside the data, and the read rules depend on the accessor.[^2]
+Missing values cross as sentinels inside the data, and the read rules depend on the accessor.[^3]
 
 Round trips are stable after the first hop, and a pass-through echo is bit-exact -- even the `NA_real_` value survives a relay through a received view. A slice or a dtype view of a received view crosses by value.
 
@@ -246,7 +246,9 @@ Between two Python processes none of this applies: the exact-match dtypes cross 
 
 [^1]: Below the floor, a value crosses as one quick copy. At any size, these types cross: Python scalars (`bool`, `int`, `float`, `complex`, `str`, `None`), lists, dicts with `str` keys (a tuple arrives as a `list` in R), `bytes` (an R raw vector), and `datetime.date` / `datetime.datetime` scalars (length-1 dates and times in R). A few round trips change the container but not the values: a length-1 `NA` arrives as `None` and sent back is R's `NULL`, and a standalone `POSIXct` normalizes to UTC (the instant is exact).
 
-[^2]: R marks missing values with sentinels inside the data: `INT_MIN` for integer and logical, `INT64_MIN` for integer64, and a special NaN value (`NA_real_`) for double; Arrow nulls convert to these sentinels, so R sees correct `NA`s. Read from Python, the result depends on the accessor:
+[^2]: For Arrow `timestamp[ns]` and `duration[ns]`, R lands double-second POSIXct/difftime values with binary64 rounding. `mizu_as_arrow()` exports them as `timestamp[us]` / `duration[us]`, so an R relay does not preserve the original nanosecond counts.
+
+[^3]: R marks missing values with sentinels inside the data: `INT_MIN` for integer and logical, `INT64_MIN` for integer64, and a special NaN value (`NA_real_`) for double; Arrow nulls convert to these sentinels, so R sees correct `NA`s. Read from Python, the result depends on the accessor:
 
     - Copied reads (`list(...)`, [Frame.to_dict()](../reference/Frame.md#pymizu.Frame.to_dict)) give exact dtypes: a logical arrives as `bool_` when it has no `NA`, else int32. An integer arrives as int32 when `NA`-free, else float64 with NaN (every int32 value is exact in float64).
     - Zero-copy views keep the sentinel values in the buffer. `.to_numpy()` applies the same rule and checks the region's validity marks for the presence of NAs before scanning any data.
