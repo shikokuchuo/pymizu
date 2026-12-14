@@ -1102,17 +1102,23 @@ def _stream_geometry(n: int, c: int) -> list:
     return ranges
 
 
-def _stream_window_params(
+def _stream_window_shape(
     plan: _Plan, n: int, live: int, free_rs: int
-) -> tuple[int, list]:
-    """The streaming window's geometry, single-homed: the chunk count c
-    (`n_chunks` or 32 per live worker) and the window width w (2 per live
-    worker, bounded by the chunks and the free result slots), with c's
-    fixed ranges. `live` is 0-clamped by the callers."""
+) -> tuple[int, int]:
+    """The chunk count c (`n_chunks` or 32 per live worker) and window
+    width w (2 per live worker, bounded by chunks and free result slots).
+    `live` is 0-clamped by the callers."""
     live = max(1, live)
     c = min(n, plan.n_chunks if plan.n_chunks is not None else 32 * live)
     c = max(1, c)
-    w = max(1, min(c, 2 * live, free_rs))
+    return c, max(1, min(c, 2 * live, free_rs))
+
+
+def _stream_window_params(
+    plan: _Plan, n: int, live: int, free_rs: int
+) -> tuple[int, list]:
+    """The window width and fixed chunk ranges from the shared shape."""
+    c, w = _stream_window_shape(plan, n, live, free_rs)
     return w, _stream_geometry(n, c)
 
 
@@ -1399,8 +1405,8 @@ class _StreamWindowSpec:
                 )
             )
         self.slicer = _stream_slicer(x, probe)
-        self.free_slots = [] if slots is None else list(range(w))
-        self.chunk_slots: list = [None] * len(ranges)
+        self.free_slots = [] if slots is None else list(range(w - 1, -1, -1))
+        self.chunk_slots: list = [] if slots is None else [None] * len(ranges)
         self.handles: list = [None] * len(ranges)
         self.oi: list[int] = []
         self.next_k = 0
@@ -1418,10 +1424,10 @@ class _StreamWindowSpec:
             k = self.next_k
             lo, hi = self.ranges[k]
             n_k = hi - lo
-            slot = None
             generation = 0
             if self.slots is not None:
                 slot = self.free_slots.pop()
+                self.chunk_slots[k] = slot
                 staged = self.slots[slot]
                 assert staged is not None
                 name, capsule, n_staged = staged
@@ -1480,20 +1486,13 @@ class _StreamWindowSpec:
                 else (self.seed[0], self.seed[1] + lo)
             )
             self.capsules[k] = capsule
-            self.chunk_slots[k] = slot
-            scratch: list = []
             try:
-                timed_out = _submit_runners(
-                    self.pool,
-                    name,
-                    1,
-                    generation,
-                    seed_pair,
-                    remaining,
-                    expired,
-                    scratch,
-                    True,
-                )
+                timed_out = expired()
+                if not timed_out:
+                    self.handles[k] = self.pool._h._submit_runner(
+                        _pymizu._runner_frame(name, 0, generation, seed_pair),
+                        remaining(),
+                    )
             except pymizu.SubmitTimeoutError:
                 timed_out = True
             if timed_out:
@@ -1502,7 +1501,6 @@ class _StreamWindowSpec:
                     _pymizu._map_close(capsule)
                     self.capsules[k] = None
                 return False
-            self.handles[k] = scratch[0]
             self.oi.append(k)
             self.next_k += 1
         return True
@@ -2584,15 +2582,15 @@ class PreparedMap:
     def _stage(self) -> None:
         plan = self._plan
         if plan.stream and plan.spec:
-            live, free_rs, _, _ = self._pool._h._map_caps()
-            w = _stream_window_params(plan, self._n, live, free_rs)[0]
             if self._w is None:
-                self._w = w
+                live, free_rs, _, _ = self._pool._h._map_caps()
+                self._w = _stream_window_shape(plan, self._n, live, free_rs)[1]
             count = min(self._w, len(self._ranges))
             slicer = _stream_slicer(self._x, self._probe)
             slots = []
             try:
-                for lo, hi in self._ranges[:count]:
+                for k in range(count):
+                    lo, hi = self._ranges[k]
                     n_k = hi - lo
                     name, capsule = _pymizu._map_stage(
                         self._desc,
@@ -2740,7 +2738,7 @@ class PreparedMap:
             m.ranges = self._ranges
             m.capsule = self._capsule
             m.name = name
-            w = _stream_window_params(plan, self._n, live, free_rs)[0]
+            w = _stream_window_shape(plan, self._n, live, free_rs)[1]
             if plan.spec:
                 _seed_wire_stream(seed_spec, self._n, plan.lang)
                 assert self._slots is not None

@@ -653,6 +653,19 @@ def test_stream_spec_prepared_name_reuse_and_x_replacement(pool):
         pm.close()
 
 
+def test_stream_spec_prepared_uneven_chunks_reuse_initial_slots(pool):
+    x = array.array("d", range(10))
+    pm = pool.map_prepare(
+        pymizu.call("builtins.abs"), x, stream=True, n_chunks=4
+    )
+    try:
+        names = [slot[0] for slot in pm._slots]
+        assert pm.run().collect() == list(x)
+        assert [slot[0] for slot in pm._slots] == names
+    finally:
+        pm.close()
+
+
 def test_stream_spec_prepared_unclean_run_restages(pool):
     fn = pymizu.call(source="if x == 2:\n    raise ValueError('boom')\nx")
     pm = pool.map_prepare(
@@ -779,13 +792,13 @@ def test_stream_spec_prepared_fresh_slots_submit_cached(pool):
         pymizu.call(source=src),
         array.array("d", range(10)),
         stream=True,
-        n_chunks=4,
+        n_chunks=6,
     )
     try:
         names = {slot[0] for slot in pm._slots}
         out = pm.run().collect()
         assert all(out)
-        assert names != {slot[0] for slot in pm._slots}
+        assert len(names - {slot[0] for slot in pm._slots}) == 2
         assert all(pm.run().collect())
     finally:
         pm.close()
