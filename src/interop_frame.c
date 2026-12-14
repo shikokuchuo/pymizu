@@ -584,45 +584,28 @@ static int64_t fcol_ensure_export(fcol *c, int wide) {
   } else if (!c->known_free) {
     uint8_t *valid = calloc(((size_t) n + 7) / 8, 1);
     if (valid == NULL) return -1;
-    int any = 0;
-    for (int64_t i = 0; i < n; i++) {
-      int na;
-      switch (c->kind) {
-      case FCOL_F64: {
-        uint64_t b;
-        memcpy(&b, c->values + 8 * i, 8);
-        na = mizu_ext_na_real_bits(b);
-        break;
-      }
-      case FCOL_I64: case FCOL_TS: case FCOL_TD: case FCOL_DATE64: {
-        int64_t v;
-        memcpy(&v, c->values + 8 * i, 8);
-        na = v == MIZU_NA_INT64;
-        break;
-      }
-      case FCOL_U64:
-        na = 0;   /* verbatim uint64: INT64_MIN-pattern lanes are values */
-        break;
-      case FCOL_U8: case FCOL_C128: case FCOL_STR64:
-        PYMIZU_ASSERT(!"column kind has no scalar NA scan");
-        na = 0;
-        break;
-      case FCOL_I32: case FCOL_LGL: case FCOL_STR: case FCOL_DICT:
-      case FCOL_DATE: {
-        int32_t v;
-        memcpy(&v, c->values + 4 * i, 4);
-        na = v == MIZU_NA_INT32;
-        break;
-      }
-      }
-      if (na) {
-        nulls++;
-        any = 1;
-      } else {
-        valid[i >> 3] |= 1 << (i & 7);
-      }
+    int type;
+    switch (c->kind) {
+    case FCOL_F64:
+      type = MIZU_TYPE_REAL;
+      break;
+    case FCOL_I64: case FCOL_TS: case FCOL_TD: case FCOL_DATE64:
+      type = MIZU_TYPE_INT64;
+      break;
+    case FCOL_U64:
+      type = MIZU_TYPE_RAW;
+      break;
+    case FCOL_U8: case FCOL_C128: case FCOL_STR64:
+      PYMIZU_ASSERT(!"column kind has no scalar NA scan");
+      type = MIZU_TYPE_RAW;
+      break;
+    case FCOL_I32: case FCOL_LGL: case FCOL_STR: case FCOL_DICT:
+    case FCOL_DATE:
+      type = MIZU_TYPE_INT;
+      break;
     }
-    if (!any) {
+    nulls = (int64_t) mizu_na_build(type, valid, c->values, (uint64_t) n, 0);
+    if (nulls == 0) {
       free(valid);
       valid = NULL;
       /* a clean scan's verdict memoizes like the region's {0, -1}: every
