@@ -544,6 +544,67 @@ PIPELINED = Group(
     ],
 )
 
+# 2a. nonblocking ready drains (probation)
+
+READY_N = 80000
+READY_CAP = 256
+
+
+def ready_channel_drain(state):
+    from pymizu import _pymizu
+
+    h = _pymizu._channel_new(64, 256, 1 << 16, False, b"")
+    try:
+        p, _ = _pymizu._channel_attach(h.token)
+    except BaseException:
+        h.destroy()
+        raise
+
+    def teardown():
+        p.destroy()
+        h.destroy()
+
+    try:
+        p.ready_set()
+        assert h.ready_wait(10)
+        send = p.send
+        batch = h.recv_batch
+        burst = h._recv_burst
+        expected = [1]
+
+        def run():
+            for _ in range(READY_N):
+                if (
+                    send(1) is not None
+                    or batch(READY_CAP, timeout=0) != expected
+                ):
+                    raise RuntimeError("nonblocking batch drain failed")
+                if send(1) is not None or burst(READY_CAP) != expected:
+                    raise RuntimeError("nonblocking burst drain failed")
+
+        return run, teardown
+    except BaseException:
+        teardown()
+        raise
+
+
+READY_DRAIN = Group(
+    "readydrain",
+    [
+        Row(
+            "channel.ready_drain",
+            "nonblocking ready drain",
+            "pymizu channel batch + burst",
+            "us/recv",
+            2 * READY_N,
+            ready_channel_drain,
+            "one ready item per receive, split evenly between zero-timeout"
+            " recv_batch and the async burst verb",
+            ["channel", "nonblocking"],
+        )
+    ],
+)
+
 # 3. payload round-trip
 
 # (id, float64 elements, operations per sample, tags, pool arguments)
@@ -1739,6 +1800,7 @@ FRAME_SEND = Group(
 GROUPS = [
     SEQUENTIAL,
     PIPELINED,
+    READY_DRAIN,
     PAYLOAD,
     FANOUT,
     STREAMING,
