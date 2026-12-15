@@ -77,6 +77,10 @@ quantum splitting, cancellation detachment, and the one-consumer
 refusals. Its in-process pool legs use `_pool_new` +
 `_pool_worker_join` (the worker's `run()` in a daemon thread).
 
+The `recv-avail` hook in `tests/test_fault_hooks.py` pauses nonblocking batch
+receives after their availability probe so a test can publish an arrival before
+the core read.
+
 ## Channel teardown
 
 Channel tests: `close_signal()` is the PEER's verb — the host calling

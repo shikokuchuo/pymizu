@@ -62,9 +62,11 @@ python3 ../libmizu/tools/bench.py lint
   rows that share a process, run in registry order (the `map` rows share one
   pool). Ids, units and directions mirror mizu's registry where the scenario
   does. The `mapskew`, `mapnative`, `mapspecstream`, `stringlist`, `stringnamed`, `frame`,
-  `framemap`, `framepickle`, `framesend` and `bundle` groups are
-  probation-only. `frame` and `framemap` are separate groups because the
-  `framemap` rows are `na`
+  `framemap`, `framepickle`, `framesend`, `bundle` and `readydrain` groups are
+  probation-only. `channel.ready_drain` is the nonblocking batch allocation
+  row: symmetric zero-timeout `recv_batch` and `_recv_burst` calls each drain
+  one ready item with a larger requested capacity. `frame` and `framemap` are
+  separate groups because the `framemap` rows are `na`
   against a release that cannot map a `Frame`, which would otherwise take
   `frame.byname.wide` out of an `ab` against that release. `stringnamed` is
   separate from `stringlist` for the same reason: an older base declines the

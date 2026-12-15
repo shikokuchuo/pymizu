@@ -258,6 +258,59 @@ def test_send_recv_batch():
         ch.close()
 
 
+@pytest.mark.parametrize("burst", [False, True], ids=["batch", "burst"])
+def test_nonblocking_recv_ring_bounds(burst):
+    host, peer = chan_pair()
+
+    def receive(n):
+        if burst:
+            return host._h._recv_burst(n)
+        return host.recv_batch(n, timeout=0)
+
+    try:
+        empty = receive(8)
+        if burst:
+            assert empty == []
+        else:
+            assert empty is pymizu.TIMEOUT
+        for values, n, expected_n in (
+            (list(range(3)), 8, 3),
+            (list(range(64)), 128, 64),
+            (list(range(8)), 3, 3),
+        ):
+            assert peer.send_batch(values) == len(values)
+            assert receive(n) == values[:expected_n]
+            if expected_n < len(values):
+                assert receive(8) == values[expected_n:]
+    finally:
+        host.destroy()
+        peer.destroy()
+
+
+@pytest.mark.parametrize("burst", [False, True], ids=["batch", "burst"])
+def test_nonblocking_recv_close_drains_data_before_sentinel(burst):
+    host, peer = chan_pair()
+
+    def receive(n):
+        if burst:
+            return host._h._recv_burst(n)
+        return host.recv_batch(n, timeout=0)
+
+    try:
+        assert peer.send_batch(["a", "b"]) == 2
+        peer._close_signal()
+        assert receive(8) == ["a", "b"]
+        terminal = receive(8)
+        if burst:
+            assert len(terminal) == 1
+            assert terminal[0] is pymizu.CLOSED
+        else:
+            assert terminal is pymizu.CLOSED
+    finally:
+        host.destroy()
+        peer.destroy()
+
+
 def test_recv_timeout(echo):
     assert echo.recv(timeout=0.05) is pymizu.TIMEOUT
     assert echo.recv_batch(4, timeout=0.05) is pymizu.TIMEOUT
@@ -1177,6 +1230,28 @@ def test_recv_batch_stops_before_a_foreign_payload():
         with pytest.raises(pymizu.ForeignPayloadError, match="R payload"):
             host.recv(timeout=1)
         assert host.recv(timeout=1) == "c"
+    finally:
+        host.destroy()
+        peer.destroy()
+
+
+@pytest.mark.parametrize("burst", [False, True], ids=["batch", "burst"])
+def test_nonblocking_recv_preserves_decline_prefix(burst):
+    host, peer = chan_pair()
+
+    def receive(n):
+        if burst:
+            return host._h._recv_burst(n)
+        return host.recv_batch(n, timeout=0)
+
+    try:
+        peer.send("a")
+        pymizu._pymizu._channel_send_raw(peer._h, b"R")
+        peer.send("c")
+        assert receive(3) == ["a"]
+        with pytest.raises(pymizu.ForeignPayloadError, match="R payload"):
+            receive(3)
+        assert receive(3) == ["c"]
     finally:
         host.destroy()
         peer.destroy()

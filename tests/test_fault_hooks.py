@@ -3,10 +3,17 @@
 import os
 import subprocess
 import sys
+import threading
 
 import numpy as np
 import pytest
-from tests.helpers import ReduceOnce, chan_pair, foreign_pair, raw_pool
+from tests.helpers import (
+    ReduceOnce,
+    chan_pair,
+    foreign_pair,
+    raw_pool,
+    wait_until,
+)
 
 import pymizu
 from pymizu import _pymizu
@@ -392,6 +399,57 @@ def test_provenance_skips_unusable_matching_and_empty_release(case):
         h2.destroy()
         p1.destroy()
         h1.destroy()
+
+
+@pytest.mark.parametrize("burst", [False, True], ids=["batch", "burst"])
+@pytest.mark.parametrize("prefix", [[], ["first"]], ids=["empty", "partial"])
+def test_nonblocking_recv_admits_arrival_after_availability_probe(
+    burst, prefix
+):
+    host, peer = chan_pair()
+    receiver = None
+    armed = False
+    try:
+        for value in prefix:
+            peer.send(value)
+        before = _pymizu._test_fail_hits("recv-avail")
+        _pymizu._test_fail("recv-avail")
+        armed = True
+        result = []
+
+        def receive():
+            try:
+                if burst:
+                    result.append(host._h._recv_burst(8))
+                else:
+                    result.append(host._h.recv_batch(8, timeout=0))
+            except BaseException as exc:
+                result.append(exc)
+
+        receiver = threading.Thread(target=receive)
+        receiver.start()
+        wait_until(
+            lambda: _pymizu._test_fail_hits("recv-avail") == before + 1,
+            message="receive did not reach the availability gate",
+        )
+        peer.send("late")
+        _pymizu._test_pv_release()
+        armed = False
+        receiver.join(10)
+        assert not receiver.is_alive()
+        assert result == [prefix if prefix else ["late"]]
+        if prefix:
+            if burst:
+                assert host._h._recv_burst(8) == ["late"]
+            else:
+                assert host._h.recv_batch(8, timeout=0) == ["late"]
+    finally:
+        if armed:
+            _pymizu._test_pv_release()
+        if receiver is not None:
+            receiver.join(10)
+        host.destroy()
+        peer.destroy()
 
 
 def test_provenance_unregister_during_remote_write_defers_teardown():

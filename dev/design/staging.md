@@ -16,7 +16,12 @@ forms with the same in-flight bracket: `py_stage`'s GIL acquisition nests, and
 a reducer can still drop the GIL, so the teardown pin stays mandatory.
 `ixs_arrow_close()` closes and frees pulled Arrow state. Provenance hits hold
 their acquisitions under `pv_lock` through staging and REFHELD writes.
-Unregister defers mapping teardown until those hits release. Pure-C release
+Unregister defers mapping teardown until those hits release. Nonblocking batch
+receives (`_recv_burst` and `recv_batch` at timeout zero) size the result list
+to `min(requested, mizu_channel_avail)` only when availability is nonzero; an
+empty probe keeps the requested capacity and still makes the core call for
+arrivals and terminal verdicts. Blocking batch receives do not probe. The probe
+runs under the single-consumer role guard. Pure-C release
 does not take the GIL. Staged SHM_VEC roots use `mizu_stage_spill_get_zc()`
 and private no-clear writers. Direct writers keep the clearing contract.
 Install custom Arrow root metadata only after `mizu_arrow_validate()`.

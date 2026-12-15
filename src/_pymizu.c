@@ -7541,6 +7541,14 @@ static int batch_decline_clear(void) {
   return -1;
 }
 
+static size_t chan_nonblocking_cap(mizu_channel *c, size_t cap) {
+  const size_t avail = mizu_channel_avail(c);
+#ifdef MIZU_TEST_HOOKS
+  pymizu_test_recv_gate();
+#endif
+  return avail != 0 && avail < cap ? avail : cap;
+}
+
 static PyObject *Channel_recv_burst(MizuChannel *self, PyObject *arg) {
   Py_ssize_t cap = PyLong_AsSsize_t(arg);
   if (cap == -1 && PyErr_Occurred()) return NULL;
@@ -7551,7 +7559,8 @@ static PyObject *Channel_recv_burst(MizuChannel *self, PyObject *arg) {
   mizu_channel *c = chan_get(self);
   if (c == NULL) return NULL;
   if (role_enter(&self->verb_active, chan_concurrent_msg)) return NULL;
-  PyObject *out = PyList_New(cap);
+  const size_t recv_cap = chan_nonblocking_cap(c, (size_t) cap);
+  PyObject *out = PyList_New((Py_ssize_t) recv_cap);
   if (out == NULL) {
     role_leave(&self->verb_active);
     return NULL;
@@ -7560,7 +7569,7 @@ static PyObject *Channel_recv_burst(MizuChannel *self, PyObject *arg) {
   PYMIZU_ASSERT(PyGILState_Check());
   PYMIZU_ASSERT(self->in_flight < UINT_MAX);
   self->in_flight++;   /* the destroy pin, as recv_batch (GIL held) */
-  mizu_status st = mizu_channel_recv_batch_fn(c, (size_t) cap, &count,
+  mizu_status st = mizu_channel_recv_batch_fn(c, recv_cap, &count,
                                               list_sink, out, 0);
   int err = chan_call_done(self, c, st);
   role_leave(&self->verb_active);
@@ -7572,8 +7581,9 @@ static PyObject *Channel_recv_burst(MizuChannel *self, PyObject *arg) {
     Py_DECREF(out);
     return NULL;   /* a BaseException-only decline (an interrupt) */
   }
-  if (count < (size_t) cap &&
-      PyList_SetSlice(out, (Py_ssize_t) count, cap, NULL) < 0) {
+  if (count < recv_cap &&
+      PyList_SetSlice(out, (Py_ssize_t) count, (Py_ssize_t) recv_cap,
+                      NULL) < 0) {
     Py_DECREF(out);
     return NULL;
   }
@@ -7634,7 +7644,9 @@ static PyObject *Channel_recv_batch(MizuChannel *self, PyObject *const *args,
     return NULL;
   }
   if (role_enter(&self->verb_active, chan_concurrent_msg)) return NULL;
-  PyObject *out = PyList_New((Py_ssize_t) n);
+  size_t recv_cap = (size_t) n;
+  if (ms == 0) recv_cap = chan_nonblocking_cap(c, recv_cap);
+  PyObject *out = PyList_New((Py_ssize_t) recv_cap);
   if (out == NULL) {
     role_leave(&self->verb_active);
     return NULL;
@@ -7647,7 +7659,7 @@ static PyObject *Channel_recv_batch(MizuChannel *self, PyObject *const *args,
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
   for (;;) {
     CHAN_CALL(self, c, st,
-              mizu_channel_recv_batch_fn(c, (size_t) n, &count, list_sink, out,
+              mizu_channel_recv_batch_fn(c, recv_cap, &count, list_sink, out,
                                          slice), err);
     if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || self->core == NULL) break;
@@ -7668,8 +7680,8 @@ static PyObject *Channel_recv_batch(MizuChannel *self, PyObject *const *args,
       Py_DECREF(out);
       return NULL;
     }
-    if (count < (size_t) n &&
-        PyList_SetSlice(out, (Py_ssize_t) count, (Py_ssize_t) n, NULL) < 0) {
+    if (count < recv_cap &&
+        PyList_SetSlice(out, (Py_ssize_t) count, (Py_ssize_t) recv_cap, NULL) < 0) {
       Py_DECREF(out);
       return NULL;
     }

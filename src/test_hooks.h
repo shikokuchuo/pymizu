@@ -16,6 +16,7 @@ void pymizu_test_stage_bytes_size(size_t *n);
 void pymizu_test_stage_bytes_done(int failed);
 void pymizu_test_frame_i32_limit(size_t *limit);
 void pymizu_test_pv_gate(void);
+void pymizu_test_recv_gate(void);
 void pymizu_test_codec_fill_begin(void);
 int pymizu_test_codec_walk_decline(void);
 void pymizu_test_codec_fill_end(uint8_t *dst, uint64_t *n);

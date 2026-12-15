@@ -11,7 +11,7 @@ static const char *const sites[] = {
   "stage-bytes-spill", "stage-alignment", "frame-i32-limit",
   "frame-i32-cumulative", "pv-stage-gate",
   "pv-unregister-defer", "pv-last-hit-destroy", "pv-match-cols",
-  "pv-hits-release"
+  "pv-hits-release", "recv-avail"
 };
 extern int mizu_stage_bytes_test_fail;
 static int armed = -1;
@@ -131,6 +131,17 @@ void pymizu_test_stage_bytes_done(int failed) {
 
 void pymizu_test_pv_gate(void) {
   const int id = site_id_c("pv-stage-gate");
+  if (armed != id) return;
+  armed = -1;
+  hits[id]++;
+  atomic_store_explicit(&pv_gate, 1, memory_order_release);
+  PyThreadState *save = PyEval_SaveThread();
+  while (atomic_load_explicit(&pv_gate, memory_order_acquire)) {}
+  PyEval_RestoreThread(save);
+}
+
+void pymizu_test_recv_gate(void) {
+  const int id = site_id_c("recv-avail");
   if (armed != id) return;
   armed = -1;
   hits[id]++;

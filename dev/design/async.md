@@ -24,7 +24,9 @@ the channel recv FIFO, the one-Future collections
 (`collect_any_async` / `collect_all_async` / maps), the bounded drain
 quantum (2048 items or ~1 ms per callback, `loop.call_soon`
 re-schedule) — imported lazily by the verbs so `import pymizu` never
-pays for asyncio. Single-task waiters are C-side end to end:
+pays for asyncio. `_recv_burst` sizes its result from nonzero availability,
+but an empty probe still calls the core so a late arrival or terminal verdict
+is not replaced by a local timeout. Single-task waiters are C-side end to end:
 `Task.collect_async()` enrolls (flag + announce) and probes terminal in
 C, and an already-published task collects at 0 and settles a fresh
 `_WaiterFuture` with no arm cycle and no Python frame; only the pending
