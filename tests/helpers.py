@@ -384,6 +384,21 @@ class ReduceOnce:
         return (ReduceOnce, (pickle.PickleBuffer(self.data),))
 
 
+class ReduceAndSleep:
+    def __init__(self, value, started=None, delay=0):
+        self.value = value
+        self.started = started
+        self.delay = delay
+        self.reduce_calls = 0
+
+    def __reduce__(self):
+        self.reduce_calls += 1
+        if self.started is not None:
+            self.started.set()
+        time.sleep(self.delay)
+        return (int, (self.value,))
+
+
 def _exit_on_unpickle_buffer(_):
     raise SystemExit(0)
 
@@ -523,6 +538,12 @@ def fanout(n):
     pool = pymizu.current_pool()
     tasks = [pool.submit(square, i) for i in range(n)]
     return sum(t.collect() for t in tasks)
+
+
+def nested_reduce():
+    pool = pymizu.current_pool()
+    value = ReduceAndSleep(7)
+    return pool.submit(identity, value).collect(), value.reduce_calls
 
 
 def rand_elt(i):

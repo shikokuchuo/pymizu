@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Faster single `Channel.send()` and successful `Pool.submit()` calls.
 - Faster Arrow exports of `Frame`s, shared-memory views, and map views.
 - Standalone R factors now arrive as `Factor`, not lists of strings; use
   `list(f)` or `f.to_list()` for labels. `Frame` factor columns are unchanged.

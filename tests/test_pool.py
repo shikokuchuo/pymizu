@@ -18,6 +18,7 @@ import pytest
 from tests.helpers import (
     INT_BOUNDARY_VALUES,
     BadCallable,
+    ReduceAndSleep,
     big_array,
     busy,
     fail_indexed,
@@ -28,6 +29,7 @@ from tests.helpers import (
     large_args_integrity,
     make_fail_on_unpickle,
     make_unpicklable,
+    nested_reduce,
     parked_thread,
     raise_deep,
     raise_keyboard_interrupt,
@@ -44,6 +46,7 @@ from tests.helpers import (
     trace_to_file,
     wait_collect_parked,
     wait_guard_held,
+    wait_until,
     wait_worker_parked,
     warn_then,
 )
@@ -129,6 +132,26 @@ def test_destroy_defers_to_in_flight_collect(pool):
     with pytest.raises(ValueError, match="pool handle is closed"):
         pool.submit(len, [1])
     pool.destroy()  # idempotent
+
+
+def test_destroy_defers_to_in_flight_submit():
+    h = raw_pool()
+    try:
+        started = threading.Event()
+        value = ReduceAndSleep(7, started, 0.1)
+        frame = _pymizu._task_frame(identity, (value,), {})
+        th, got = parked_thread(lambda: h.submit(frame))
+        assert started.wait(5)
+        h.destroy()
+        th.join(timeout=5)
+        assert not th.is_alive()
+        assert len(got) == 1
+        assert not isinstance(got[0], Exception)
+        assert value.reduce_calls == 1
+        with pytest.raises(ValueError, match="pool handle is closed"):
+            h.submit(frame, 0)
+    finally:
+        h.destroy()
 
 
 def test_destroy_defers_to_worker_run():
@@ -494,6 +517,64 @@ def test_submit_ring_full_raises():
             assert t.collect(timeout=5) == 1
     finally:
         p.stop()
+
+
+@pytest.mark.parametrize("timeout", [0, 0.01])
+def test_submit_full_timeout_never_stages(timeout):
+    h = raw_pool(max_submitters=1, injection_cap=2)
+    try:
+        simple = _pymizu._task_frame(len, ([1],), {})
+        fill_ring(h, simple)
+        value = ReduceAndSleep(7)
+        frame = _pymizu._task_frame(identity, (value,), {})
+        with pytest.raises(pymizu.SubmitTimeoutError):
+            h.submit(frame, timeout)
+        assert value.reduce_calls == 0
+    finally:
+        h.destroy()
+
+
+def test_submit_full_retry_stages_exactly_once():
+    h = raw_pool(max_submitters=1, injection_cap=2, result_slots=128)
+    wk = None
+    loop = None
+    try:
+        simple = _pymizu._task_frame(len, ([1],), {})
+        fill_ring(h, simple)
+        value = ReduceAndSleep(7)
+        frame = _pymizu._task_frame(identity, (value,), {})
+        th, got = parked_thread(lambda: h.submit(frame, 5))
+
+        def poll():
+            try:
+                h.submit(simple, 0)
+            except pymizu.SubmitTimeoutError:
+                pass
+
+        wait_guard_held(poll)
+        wait_until(lambda: h.dump()["submitters"][0]["full_waiter"])
+        assert value.reduce_calls == 0
+
+        wk = _pymizu._pool_worker_join(h.token, 0)
+        loop = threading.Thread(
+            target=lambda: (wk.run(), wk.leave()), daemon=True
+        )
+        loop.start()
+        th.join(timeout=5)
+        assert not th.is_alive()
+        assert len(got) == 1
+        assert not isinstance(got[0], Exception)
+        assert got[0].collect(timeout=5) == 7
+        assert value.reduce_calls == 1
+        assert pymizu.Pool._wrap(h).stop(timeout=5) is True
+        loop.join(timeout=5)
+        assert not loop.is_alive()
+    finally:
+        h.destroy()
+        if loop is not None:
+            loop.join(timeout=5)
+        if wk is not None:
+            wk.destroy()
 
 
 def test_submit_runner_ring_full_raises():
@@ -1137,6 +1218,10 @@ def test_nested_submit(pool):
     assert t.collect(timeout=15) == sum(i * i for i in range(8))
 
 
+def test_nested_submit_stages_exactly_once(pool):
+    assert pool.submit(nested_reduce).collect(timeout=15) == (7, 1)
+
+
 def test_nested_collect_releases_gil(pool):
     out, beats = pool.submit(fanout_with_thread, 6).collect(timeout=15)
     assert out == sum(i * i for i in range(6))
@@ -1213,8 +1298,10 @@ def test_stop_idempotent_and_stopped(pool):
     with pytest.raises(pymizu.MizuError, match="closed"):
         pool.submit(len, [1])
     # an attached submitter reads the shutdown flag as StoppedError
+    value = ReduceAndSleep(1)
     with pytest.raises(pymizu.StoppedError):
-        pa.submit(len, [1])
+        pa.submit(identity, value)
+    assert value.reduce_calls == 0
     pa.destroy()
 
 

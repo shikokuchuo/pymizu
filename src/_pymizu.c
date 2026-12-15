@@ -7036,8 +7036,8 @@ typedef struct {
   mizu_channel *core;
   mizu_channel *zombie;  /* a destroy deferred to the last in-flight verb */
   long self_pid;
-  unsigned in_flight;    /* core calls with the GIL dropped (GIL-guarded —
-                            a free-threaded build needs a real lock here) */
+  unsigned in_flight;    /* active core calls (GIL-guarded — a free-threaded
+                            build needs a real lock here) */
   MizuViewCache *vcache; /* the binding.ctx view cache, for teardown */
   MizuNotify *notify;    /* the notify record, lazily from the first arm */
   PyObject *aio_state;   /* the Python async state (pymizu._aio), owned */
@@ -7221,10 +7221,11 @@ static int chan_call_done(MizuChannel *self, mizu_channel *c,
    teardown runs promptly) instead of parking forever. */
 #define MIZU_PY_WAIT_SLICE_MS 100.0
 
-/* Channel verbs drop the GIL around every core call; the in-flight count
-   pins the core handle against a Channel_destroy on another thread (an
-   unmap under an in-flight call is a segv). The GIL itself serializes the
-   count, and the matching chan_call_done must run once the GIL is back. */
+/* Waiting channel verbs drop the GIL around core calls; single send keeps
+   it. The in-flight count pins every call against Channel_destroy on another
+   thread (a reducer can drop the GIL even on the held path): an unmap under
+   an in-flight call is a segv. The GIL itself serializes the count, and the
+   matching chan_call_done must run once the GIL is back. */
 #define CHAN_ALLOW_THREADS(self) \
   PYMIZU_ASSERT(PyGILState_Check()); \
   PYMIZU_ASSERT((self)->in_flight < UINT_MAX); \
@@ -7240,6 +7241,14 @@ static int chan_call_done(MizuChannel *self, mizu_channel *c,
     CHAN_ALLOW_THREADS(self); \
     (st) = (expr); \
     CHAN_RESUME(); \
+    (err) = chan_call_done((self), (c), (st)); \
+  } while (0)
+#define CHAN_CALL_GIL(self, c, st, expr, err) \
+  do { \
+    PYMIZU_ASSERT(PyGILState_Check()); \
+    PYMIZU_ASSERT((self)->in_flight < UINT_MAX); \
+    (self)->in_flight++; \
+    (st) = (expr); \
     (err) = chan_call_done((self), (c), (st)); \
   } while (0)
 
@@ -7365,7 +7374,7 @@ static PyObject *Channel_send(MizuChannel *self, PyObject *arg) {
   if (role_enter(&self->verb_active, chan_concurrent_msg)) return NULL;
   mizu_status st;
   int err;
-  CHAN_CALL(self, c, st, mizu_channel_send(c, (void *) arg), err);
+  CHAN_CALL_GIL(self, c, st, mizu_channel_send(c, (void *) arg), err);
   role_leave(&self->verb_active);
   if (err) return NULL;
   return status_or_sentinel(st, Py_None);
@@ -8118,12 +8127,13 @@ typedef struct {
                                              poll never announces or parks */
 } MizuPool;
 
-/* Submitter/controller handles release the GIL around every verb; worker
-   handles hold it (exec_fn reentry) and drop it only around bounded sleeps
-   via the park hook. The in-flight count pins the core handle against a
-   Pool_destroy on another thread (an unmap under an in-flight call is a
-   segv): the GIL itself serializes the count, and the matching
-   pool_call_done must run once the GIL is back. */
+/* Submitter/controller handles release the GIL around core calls except
+   single submit's first nonblocking attempt; worker handles hold it
+   (exec_fn reentry) and drop it only around bounded sleeps via the park
+   hook. The in-flight count pins every core call against Pool_destroy on
+   another thread (a reducer can drop the GIL even on the held path): an
+   unmap under an in-flight call is a segv. The GIL itself serializes the
+   count, and pool_call_done must run once the GIL is back. */
 #define POOL_ALLOW_THREADS(self) \
   PYMIZU_ASSERT(PyGILState_Check()); \
   PYMIZU_ASSERT((self)->in_flight < UINT_MAX); \
@@ -8140,6 +8150,14 @@ typedef struct {
     POOL_ALLOW_THREADS(self); \
     (st) = (expr); \
     POOL_RESUME(); \
+    (err) = pool_call_done((self), (p), (st)); \
+  } while (0)
+#define POOL_CALL_GIL(self, p, st, expr, err) \
+  do { \
+    PYMIZU_ASSERT(PyGILState_Check()); \
+    PYMIZU_ASSERT((self)->in_flight < UINT_MAX); \
+    (self)->in_flight++; \
+    (st) = (expr); \
     (err) = pool_call_done((self), (p), (st)); \
   } while (0)
 
@@ -9055,11 +9073,12 @@ static PyObject *pool_submit_impl(MizuPool *self, PyObject *const *args,
   mizu_task t;
   mizu_status st = MIZU_OK;
   int err = 0;
-  /* Sliced like collect: a Pool_destroy breaks the wait out. A FULL slice
-     staged nothing (the space wait precedes staging), so re-entry is
-     clean. */
+  POOL_CALL_GIL(self, p, st,
+                mizu_pool_submit_flags(p, (void *) payload, flags, &t, 0), err);
+  /* Sliced like collect: a Pool_destroy breaks the wait out. A FULL attempt
+     staged nothing (the space wait precedes staging), so re-entry is clean. */
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
-  for (;;) {
+  while (!err && st == MIZU_FULL && ms != 0) {
     POOL_CALL(self, p, st,
               mizu_pool_submit_flags(p, (void *) payload, flags, &t, slice), err);
     if (err) break;
