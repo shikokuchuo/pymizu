@@ -70,12 +70,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now wakes at most one idle worker per task, not every idle worker.
 - Faster already-terminal `Pool.collect_any_async()`,
   `Pool.collect_all_async()`, and asynchronous map collection.
-- Faster `Pool.collect_any()` and `Pool.collect_all()` for already-terminal
-  task sets.
+- Faster `Pool.collect_any()` when any task has finished and
+  `Pool.collect_all()` when every task has finished.
 - Faster reads of R logical and integer vectors when numpy is unavailable.
 
 ### Fixed
 
+- Indefinite channel and pool waits no longer time out after one hour on POSIX.
 - `Pool.submit()` now runs the intended callable when a function's module or
   qualified name has been changed. Cloudpickle's by-value registration is
   also honored when submitting functions.
