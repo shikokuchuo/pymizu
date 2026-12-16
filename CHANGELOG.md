@@ -76,7 +76,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Indefinite channel and pool waits no longer time out after one hour on POSIX.
 - `Pool.submit()` now runs the intended callable when a function's module or
   qualified name has been changed. Cloudpickle's by-value registration is
   also honored when submitting functions.
