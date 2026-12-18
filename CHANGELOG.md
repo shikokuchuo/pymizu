@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Pool.map()` no longer leaves work pending indefinitely when a worker dies
+  and another worker remains alive.
 - `Pool.submit()` now runs the intended callable when a function's module or
   qualified name has been changed. Cloudpickle's by-value registration is
   also honored when submitting functions.
