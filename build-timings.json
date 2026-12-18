@@ -1,475 +1,475 @@
 {
-  "build_time": "2026-12-16T12:54:12Z",
-  "total_seconds": 45.222,
+  "build_time": "2026-12-18T20:09:22Z",
+  "total_seconds": 40.953,
   "pages": [
     {
       "page": "changelog.qmd",
-      "seconds": 2.443,
+      "seconds": 2.146,
       "frozen": false
     },
     {
       "page": "user-guide/pools.qmd",
-      "seconds": 1.414,
+      "seconds": 1.18,
       "frozen": true
     },
     {
       "page": "index.qmd",
-      "seconds": 0.836,
+      "seconds": 0.824,
       "frozen": true
     },
     {
-      "page": "reference/pymizu.Channel.send.qmd",
-      "seconds": 0.804,
-      "frozen": false
-    },
-    {
       "page": "contributing.qmd",
-      "seconds": 0.749,
+      "seconds": 0.694,
       "frozen": false
     },
     {
       "page": "user-guide/interop.qmd",
-      "seconds": 0.744,
+      "seconds": 0.69,
       "frozen": false
     },
     {
       "page": "user-guide/installation.qmd",
-      "seconds": 0.71,
+      "seconds": 0.672,
       "frozen": false
     },
     {
       "page": "citation.qmd",
-      "seconds": 0.67,
+      "seconds": 0.667,
       "frozen": false
-    },
-    {
-      "page": "reference/Pool.qmd",
-      "seconds": 0.645,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.recv_batch_async.qmd",
-      "seconds": 0.642,
-      "frozen": true
     },
     {
       "page": "user-guide/map.qmd",
-      "seconds": 0.634,
+      "seconds": 0.59,
       "frozen": true
-    },
-    {
-      "page": "reference/pymizu.Pool.map.qmd",
-      "seconds": 0.607,
-      "frozen": true
-    },
-    {
-      "page": "reference/pymizu.Channel.recv_batch.qmd",
-      "seconds": 0.606,
-      "frozen": false
     },
     {
       "page": "user-guide/channels.qmd",
-      "seconds": 0.606,
+      "seconds": 0.565,
       "frozen": true
     },
     {
-      "page": "reference/pymizu.Channel.send_batch.qmd",
-      "seconds": 0.567,
+      "page": "reference/Pool.qmd",
+      "seconds": 0.549,
       "frozen": false
     },
     {
-      "page": "code-of-conduct.qmd",
-      "seconds": 0.551,
-      "frozen": false
-    },
-    {
-      "page": "skills.qmd",
-      "seconds": 0.539,
-      "frozen": false
-    },
-    {
-      "page": "reference/Channel.qmd",
-      "seconds": 0.525,
-      "frozen": false
+      "page": "reference/pymizu.Pool.map.qmd",
+      "seconds": 0.515,
+      "frozen": true
     },
     {
       "page": "reference/PoolExecutor.qmd",
-      "seconds": 0.524,
-      "frozen": true
-    },
-    {
-      "page": "user-guide/benchmarks.qmd",
-      "seconds": 0.517,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Factor.levels.qmd",
       "seconds": 0.509,
-      "frozen": false
+      "frozen": true
     },
     {
-      "page": "reference/PreparedMap.qmd",
-      "seconds": 0.506,
-      "frozen": true
+      "page": "reference/Channel.qmd",
+      "seconds": 0.498,
+      "frozen": false
     },
     {
       "page": "reference/Factor.qmd",
-      "seconds": 0.503,
+      "seconds": 0.492,
       "frozen": true
     },
     {
       "page": "package-info.qmd",
-      "seconds": 0.49,
+      "seconds": 0.491,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Channel.recv_async.qmd",
-      "seconds": 0.488,
+      "page": "reference/PreparedMap.qmd",
+      "seconds": 0.483,
+      "frozen": true
+    },
+    {
+      "page": "user-guide/benchmarks.qmd",
+      "seconds": 0.48,
+      "frozen": false
+    },
+    {
+      "page": "skills.qmd",
+      "seconds": 0.474,
       "frozen": false
     },
     {
       "page": "reference/index.qmd",
-      "seconds": 0.481,
+      "seconds": 0.447,
       "frozen": false
     },
     {
       "page": "reference/Frame.qmd",
-      "seconds": 0.457,
-      "frozen": false
-    },
-    {
-      "page": "reference/default_pool.qmd",
-      "seconds": 0.455,
+      "seconds": 0.444,
       "frozen": false
     },
     {
       "page": "reference/Map.qmd",
-      "seconds": 0.446,
+      "seconds": 0.439,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Channel.close.qmd",
-      "seconds": 0.432,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.create.qmd",
-      "seconds": 0.432,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Factor.__arrow_c_array__.qmd",
-      "seconds": 0.432,
-      "frozen": false
-    },
-    {
-      "page": "reference/gd-sidebar-reference.qmd",
-      "seconds": 0.431,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.retire.qmd",
-      "seconds": 0.428,
+      "page": "code-of-conduct.qmd",
+      "seconds": 0.435,
       "frozen": false
     },
     {
       "page": "reference/Task.qmd",
-      "seconds": 0.427,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.create.qmd",
-      "seconds": 0.425,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.submit.qmd",
-      "seconds": 0.425,
-      "frozen": false
-    },
-    {
-      "page": "reference/r_launcher.qmd",
-      "seconds": 0.425,
+      "seconds": 0.419,
       "frozen": false
     },
     {
       "page": "reference/call.qmd",
-      "seconds": 0.424,
+      "seconds": 0.416,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Factor.names.qmd",
-      "seconds": 0.417,
+      "page": "reference/pymizu.Pool.create.qmd",
+      "seconds": 0.409,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Pool.collect_all.qmd",
-      "seconds": 0.415,
+      "page": "reference/r_launcher.qmd",
+      "seconds": 0.407,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Pool.collect_any.qmd",
-      "seconds": 0.412,
+      "page": "reference/pymizu.Channel.create.qmd",
+      "seconds": 0.402,
       "frozen": false
     },
     {
-      "page": "reference/prune.qmd",
-      "seconds": 0.41,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Factor.from_codes.qmd",
-      "seconds": 0.408,
-      "frozen": false
-    },
-    {
-      "page": "reference/is_sentinel.qmd",
-      "seconds": 0.405,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.map_prepare.qmd",
-      "seconds": 0.405,
-      "frozen": false
-    },
-    {
-      "page": "reference/launcher.qmd",
-      "seconds": 0.404,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Factor.count.qmd",
+      "page": "reference/gd-sidebar-reference.qmd",
       "seconds": 0.401,
       "frozen": false
     },
     {
-      "page": "reference/ConcurrentUseError.qmd",
+      "page": "reference/pymizu.Channel.recv_batch_async.qmd",
       "seconds": 0.4,
+      "frozen": true
+    },
+    {
+      "page": "reference/pymizu.Pool.submit.qmd",
+      "seconds": 0.398,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Factor.index.qmd",
-      "seconds": 0.399,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.submit_batch.qmd",
-      "seconds": 0.399,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.collect_any_async.qmd",
-      "seconds": 0.396,
-      "frozen": false
-    },
-    {
-      "page": "reference/DeclinedError.qmd",
-      "seconds": 0.395,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.__iter__.qmd",
-      "seconds": 0.393,
-      "frozen": false
-    },
-    {
-      "page": "reference/using_pool.qmd",
-      "seconds": 0.393,
-      "frozen": false
-    },
-    {
-      "page": "reference/StringVector.qmd",
-      "seconds": 0.391,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.collect_all_async.qmd",
-      "seconds": 0.391,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.destroy.qmd",
-      "seconds": 0.39,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.info.qmd",
-      "seconds": 0.39,
-      "frozen": false
-    },
-    {
-      "page": "reference/set_default_pool.qmd",
-      "seconds": 0.39,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.dump.qmd",
-      "seconds": 0.389,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.spawn_workers.qmd",
-      "seconds": 0.389,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.starmap.qmd",
-      "seconds": 0.388,
-      "frozen": false
-    },
-    {
-      "page": "reference/Sentinel.qmd",
-      "seconds": 0.387,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.token.qmd",
-      "seconds": 0.386,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.attach.qmd",
-      "seconds": 0.386,
-      "frozen": false
-    },
-    {
-      "page": "reference/ShmError.qmd",
-      "seconds": 0.385,
-      "frozen": false
-    },
-    {
-      "page": "reference/ForeignPayloadError.qmd",
-      "seconds": 0.384,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.destroy.qmd",
-      "seconds": 0.384,
-      "frozen": false
-    },
-    {
-      "page": "reference/DimArray.qmd",
-      "seconds": 0.383,
-      "frozen": false
-    },
-    {
-      "page": "reference/current_pool.qmd",
-      "seconds": 0.383,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.__aiter__.qmd",
-      "seconds": 0.383,
-      "frozen": false
-    },
-    {
-      "page": "reference/WorkerDiedError.qmd",
-      "seconds": 0.382,
-      "frozen": false
-    },
-    {
-      "page": "reference/current_rng.qmd",
-      "seconds": 0.382,
-      "frozen": false
-    },
-    {
-      "page": "reference/CancelledError.qmd",
-      "seconds": 0.381,
-      "frozen": false
-    },
-    {
-      "page": "reference/StoppedError.qmd",
-      "seconds": 0.381,
-      "frozen": false
-    },
-    {
-      "page": "reference/is_remote_error.qmd",
-      "seconds": 0.381,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.stop.qmd",
-      "seconds": 0.381,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.recv.qmd",
-      "seconds": 0.379,
+      "page": "reference/launcher.qmd",
+      "seconds": 0.394,
       "frozen": false
     },
     {
       "page": "reference/pymizu.Pool.trace.qmd",
-      "seconds": 0.379,
+      "seconds": 0.392,
       "frozen": false
     },
     {
-      "page": "license.qmd",
-      "seconds": 0.377,
+      "page": "reference/pymizu.Factor.from_codes.qmd",
+      "seconds": 0.385,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Pool.token.qmd",
-      "seconds": 0.377,
+      "page": "reference/pymizu.Channel.recv_async.qmd",
+      "seconds": 0.382,
       "frozen": false
     },
     {
-      "page": "reference/pymizu.Factor.codes.qmd",
-      "seconds": 0.374,
-      "frozen": false
-    },
-    {
-      "page": "reference/SubmitTimeoutError.qmd",
-      "seconds": 0.373,
-      "frozen": false
-    },
-    {
-      "page": "reference/TaskLostError.qmd",
-      "seconds": 0.373,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Pool.stats.qmd",
-      "seconds": 0.372,
-      "frozen": false
-    },
-    {
-      "page": "reference/SlotsExhaustedError.qmd",
-      "seconds": 0.371,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Channel.alive.qmd",
-      "seconds": 0.371,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Factor.ordered.qmd",
-      "seconds": 0.371,
-      "frozen": false
-    },
-    {
-      "page": "reference/pymizu.Factor.to_list.qmd",
-      "seconds": 0.37,
-      "frozen": false
-    },
-    {
-      "page": "reference/StartupError.qmd",
-      "seconds": 0.369,
-      "frozen": false
-    },
-    {
-      "page": "reference/TaskError.qmd",
-      "seconds": 0.369,
-      "frozen": false
-    },
-    {
-      "page": "reference/MizuError.qmd",
-      "seconds": 0.365,
+      "page": "reference/default_pool.qmd",
+      "seconds": 0.381,
       "frozen": false
     },
     {
       "page": "reference/pymizu.Channel.info.qmd",
+      "seconds": 0.38,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.submit_batch.qmd",
+      "seconds": 0.379,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.recv.qmd",
+      "seconds": 0.378,
+      "frozen": false
+    },
+    {
+      "page": "reference/ConcurrentUseError.qmd",
+      "seconds": 0.377,
+      "frozen": false
+    },
+    {
+      "page": "reference/DeclinedError.qmd",
+      "seconds": 0.377,
+      "frozen": false
+    },
+    {
+      "page": "reference/Sentinel.qmd",
+      "seconds": 0.377,
+      "frozen": false
+    },
+    {
+      "page": "reference/current_rng.qmd",
+      "seconds": 0.376,
+      "frozen": false
+    },
+    {
+      "page": "reference/ForeignPayloadError.qmd",
+      "seconds": 0.375,
+      "frozen": false
+    },
+    {
+      "page": "reference/prune.qmd",
+      "seconds": 0.375,
+      "frozen": false
+    },
+    {
+      "page": "reference/ShmError.qmd",
+      "seconds": 0.374,
+      "frozen": false
+    },
+    {
+      "page": "reference/current_pool.qmd",
+      "seconds": 0.374,
+      "frozen": false
+    },
+    {
+      "page": "reference/is_remote_error.qmd",
+      "seconds": 0.374,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.__arrow_c_array__.qmd",
+      "seconds": 0.374,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.collect_all.qmd",
+      "seconds": 0.373,
+      "frozen": false
+    },
+    {
+      "page": "reference/DimArray.qmd",
+      "seconds": 0.371,
+      "frozen": false
+    },
+    {
+      "page": "reference/StringVector.qmd",
+      "seconds": 0.371,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.spawn_workers.qmd",
+      "seconds": 0.371,
+      "frozen": false
+    },
+    {
+      "page": "license.qmd",
+      "seconds": 0.37,
+      "frozen": false
+    },
+    {
+      "page": "reference/TaskLostError.qmd",
+      "seconds": 0.37,
+      "frozen": false
+    },
+    {
+      "page": "reference/WorkerDiedError.qmd",
+      "seconds": 0.369,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.destroy.qmd",
+      "seconds": 0.369,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.send.qmd",
+      "seconds": 0.368,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.collect_any_async.qmd",
+      "seconds": 0.368,
+      "frozen": false
+    },
+    {
+      "page": "reference/set_default_pool.qmd",
+      "seconds": 0.368,
+      "frozen": false
+    },
+    {
+      "page": "reference/StartupError.qmd",
+      "seconds": 0.367,
+      "frozen": false
+    },
+    {
+      "page": "reference/TaskError.qmd",
+      "seconds": 0.365,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.close.qmd",
+      "seconds": 0.365,
+      "frozen": false
+    },
+    {
+      "page": "reference/using_pool.qmd",
+      "seconds": 0.365,
+      "frozen": false
+    },
+    {
+      "page": "reference/CancelledError.qmd",
       "seconds": 0.364,
+      "frozen": false
+    },
+    {
+      "page": "reference/SlotsExhaustedError.qmd",
+      "seconds": 0.364,
+      "frozen": false
+    },
+    {
+      "page": "reference/StoppedError.qmd",
+      "seconds": 0.364,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.attach.qmd",
+      "seconds": 0.364,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.map_prepare.qmd",
+      "seconds": 0.364,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.collect_any.qmd",
+      "seconds": 0.363,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.__aiter__.qmd",
+      "seconds": 0.362,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.collect_all_async.qmd",
+      "seconds": 0.362,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.destroy.qmd",
+      "seconds": 0.362,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.starmap.qmd",
+      "seconds": 0.362,
+      "frozen": false
+    },
+    {
+      "page": "reference/SubmitTimeoutError.qmd",
+      "seconds": 0.361,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.recv_batch.qmd",
+      "seconds": 0.361,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.stop.qmd",
+      "seconds": 0.361,
+      "frozen": false
+    },
+    {
+      "page": "reference/is_sentinel.qmd",
+      "seconds": 0.36,
+      "frozen": false
+    },
+    {
+      "page": "reference/MizuError.qmd",
+      "seconds": 0.357,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.__iter__.qmd",
+      "seconds": 0.356,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.send_batch.qmd",
+      "seconds": 0.355,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.codes.qmd",
+      "seconds": 0.355,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.alive.qmd",
+      "seconds": 0.354,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.count.qmd",
+      "seconds": 0.354,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.index.qmd",
+      "seconds": 0.354,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.to_list.qmd",
+      "seconds": 0.354,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Channel.token.qmd",
+      "seconds": 0.353,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.retire.qmd",
+      "seconds": 0.353,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.info.qmd",
+      "seconds": 0.352,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.token.qmd",
+      "seconds": 0.35,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.ordered.qmd",
+      "seconds": 0.349,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.stats.qmd",
+      "seconds": 0.349,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.levels.qmd",
+      "seconds": 0.348,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Factor.names.qmd",
+      "seconds": 0.348,
+      "frozen": false
+    },
+    {
+      "page": "reference/pymizu.Pool.dump.qmd",
+      "seconds": 0.348,
       "frozen": false
     }
   ]
