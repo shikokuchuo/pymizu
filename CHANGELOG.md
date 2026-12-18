@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Faster single `Channel.send()` and successful `Pool.submit()` calls.
+- Faster `Pool.submit()` and task result publication for self-contained payloads.
 - Faster nonblocking `Channel.recv_batch()` and asynchronous batch receives
   when only part of a batch is ready.
 - Faster Arrow exports of `Frame`s, shared-memory views, and map views.
