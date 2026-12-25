@@ -2950,6 +2950,10 @@ static PyObject *ixr_value(mizu_ix *cur, const ixr_mode *mode) {
   case MIZU_IX_TASK:
     PyErr_SetString(MizuError, "pymizu: an interop task is not a value");
     return NULL;
+  case MIZU_IX_TENSOR:
+    PyErr_SetString(MizuError,
+                    "pymizu: interop tensor reads are not implemented");
+    return NULL;
   }
   Py_UNREACHABLE();   /* the cursor's closed kind set */
 }

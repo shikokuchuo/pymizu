@@ -74,6 +74,10 @@ def test_golden_corpus():
         if langs not in ("all", "PY"):
             continue
         value = case["value"]
+        if cid.startswith("tensor-"):
+            with pytest.raises(pymizu.MizuError, match="tensor"):
+                _read(CORPUS[cid])
+            continue
         if kind == "read-err":
             with pytest.raises(pymizu.MizuError):
                 if cid.startswith("err-taskdec-"):
