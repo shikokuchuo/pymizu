@@ -2,7 +2,7 @@ import pymizu
 from pymizu import _pymizu
 
 EXPECTED = {
-    "MIZU_ABI_VERSION": 1,
+    "MIZU_ABI_VERSION": 2,
     "MIZU_KIND_INLINE": 0,
     "MIZU_KIND_ARENA": 1,
     "MIZU_KIND_SHM_RAW": 2,

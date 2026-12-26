@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The shared-memory wire format advances to version 2; peers using version 1
+  fail at attach.
 - Faster single `Channel.send()` and successful `Pool.submit()` calls.
 - Faster `Pool.submit()` and task result publication for self-contained payloads.
 - Faster nonblocking `Channel.recv_batch()` and asynchronous batch receives

@@ -67,6 +67,8 @@ def test_mizh_literal_named_leaf_writer_and_attr_reader():
     [
         ("frame-a-mizl", (2, 13, 128, 12, 3, 0)),
         ("mizl-remote-leaf", (1, 33, 128, 15, 3, 0)),
+        # a root's shared-reference table leaves its directory readable
+        ("mizl-table", (1, 33, 128, 15, 3, 0)),
     ],
 )
 def test_mizl_literal_reader_geometry(name, expected):

@@ -51,7 +51,7 @@ def test_version():
     import importlib.metadata
 
     assert pymizu.__version__ == importlib.metadata.version("pymizu")
-    assert pymizu._abi_version() == 1
+    assert pymizu._abi_version() == 2
 
 
 def test_echo_roundtrip(echo):
