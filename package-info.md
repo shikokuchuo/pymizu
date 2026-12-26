@@ -23,7 +23,7 @@ Includes the [`cloudpickle`](#cloudpickle) and [`numpy`](#numpy) groups.
 | `build`       | --                  | 2026-09-10     |      |
 | `numpy`       | --                  | 2026-11-15     |      |
 | `cloudpickle` | --                  | 2026-11-18     |      |
-| `pyarrow`     | --                  | 2026-11-03     |      |
+| `pyarrow`     | --                  | 2026-12-21     |      |
 | `polars`      | --                  | 2026-11-24     |      |
 | `pandas`      | --                  | 2026-11-30     |      |
 | `duckdb`      | --                  | 2026-11-20     |      |
@@ -35,7 +35,7 @@ Includes the [`cloudpickle`](#cloudpickle) and [`numpy`](#numpy) groups.
 | `numpy`       | --                  | 2026-11-15     |      |
 | `cloudpickle` | --                  | 2026-11-18     |      |
 | `jupyter`     | --                  | 2024-08-30     |      |
-| `pyarrow`     | --                  | 2026-11-03     |      |
+| `pyarrow`     | --                  | 2026-12-21     |      |
 
 ### `numpy`
 
