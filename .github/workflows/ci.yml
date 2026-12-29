@@ -15,8 +15,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      # The dev extra names torch: take the CPU wheel, not PyPI's CUDA build.
       - name: Install tools
-        run: pip install -e ".[dev]"
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
       - name: Ruff
         run: ruff check python tests benchmarks
       - name: Ruff format
@@ -53,6 +56,24 @@ jobs:
         run: pip install . pytest numpy pyarrow polars pandas duckdb cloudpickle setuptools setuptools_scm
       - name: Test debug assertions and fault hooks
         run: make test-debug-hooks
+
+  # No other leg installs torch, so the torch tensor tests skip everywhere
+  # else.
+  torch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install with CPU torch
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install . pytest numpy pyarrow cloudpickle
+      - name: Test tensors
+        run: python -m pytest tests/test_tensor.py tests/test_interop.py -q
 
   optimized:
     runs-on: ubuntu-latest

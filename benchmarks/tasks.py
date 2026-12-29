@@ -13,6 +13,12 @@ import numpy as np
 PRICES = np.random.default_rng(42).random(53_940) * 5000
 
 
+def total_bytes(*xs):
+    """The arguments' sizes in bytes: an array or a tensor is read, not
+    returned, so a row measures argument transport alone."""
+    return sum(int(x.nbytes) for x in xs)
+
+
 def const():
     """The canonical trivial task (R's `1L`)."""
     return 1

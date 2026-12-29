@@ -429,7 +429,7 @@ mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
   (MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL | MIZU_CAP_TASKREF | \
    MIZU_CAP_MIZL_REF | MIZU_CAP_MIZL_TSN | MIZU_CAP_MIZL_U64V | \
    MIZU_CAP_LABELED | MIZU_CAP_ORDERED | MIZU_CAP_LABELED_STR | \
-   MIZU_CAP_LABELED_FACTOR)
+   MIZU_CAP_LABELED_FACTOR | MIZU_CAP_MIZT)
 #define MIZU_PY_IDENT MIZU_IDENT(MIZU_LANG_PYTHON, MIZU_PY_CAPS)
 
 /* The task stream (0x12) writer: the header fields then the

@@ -527,3 +527,43 @@ def test_provenance_unregister_during_remote_write_defers_teardown():
         h2.destroy()
         p1.destroy()
         h1.destroy()
+
+
+def test_tensor_write_upgrade_failure_leaves_the_region_balanced():
+    h, p = chan_pair()
+    try:
+        n = _pymizu.MIZU_ZC_FLOOR // 4 + 1
+        frame = _pymizu._task_frame(
+            len, (np.zeros((2, n), dtype=np.float32),), {}
+        )
+        assert h.send(frame) is None
+        _, args, _ = p.recv(timeout=10)
+        ident = _pymizu._tensor_ref(args[0])
+        name = ident.split("[")[0]
+        raw = ident.encode()
+        ref = b"s\x08\x00\x00\x00builtinss\x03\x00\x00\x00len"
+        stream = (
+            b"Pk\x00"
+            + ref
+            + b"t\x01\x00\x00\x00R"
+            + bytes([len(raw)])
+            + raw
+            + b"d\x00\x00\x00\x00"
+        )
+        count = _pymizu._region_zc(name)
+        live = _pymizu._tensor_live()
+        before = _pymizu._test_fail_hits("view-protect")
+        # a fresh mapping of a list-layout region has a read-only tail
+        _pymizu._test_fail("view-protect")
+        with pytest.raises(pymizu.MizuError, match="writable"):
+            _pymizu._read_stream(stream)
+        assert _pymizu._test_fail_hits("view-protect") == before + 1
+        assert _pymizu._region_zc(name) == count
+        assert _pymizu._tensor_live() == live
+        again = _pymizu._read_stream(stream)[1][0]
+        assert again.shape == (2, n)
+        again[0, 0] = 1.0
+        assert args[0][0, 0] == 1.0
+    finally:
+        p.destroy()
+        h.destroy()

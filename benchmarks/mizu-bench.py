@@ -47,12 +47,15 @@ summary table at the end. It asserts nothing about timings.
                             region-sized argument past the zero-copy floor)
   13. generic bundles       identity tasks on an N-D ndarray, DataFrame and
                             multi-array container through the generic fallback
+  14. tensor arguments      one and two n-D arrays as task arguments at 4 KiB,
+                            1 MiB and 64 MiB each, and the same as
+                            torch.Tensors when torch is installed
 
 Report timings are best-of-3 after warm-up; single runs on a busy machine
 still jitter.
 
 Sections 1 to 5, 7b, the trivial-f and skew rows of section 6 and sections
-10 to 13 are also the managed row registry of the shared benchmark driver
+10 to 14 are also the managed row registry of the shared benchmark driver
 (../libmizu/tools/bench.py): GROUPS below, the same workload closures the
 report times. The driver reaches them through tools/bench-arm.sh, never by
 this path:
@@ -94,11 +97,12 @@ np = None
 pymizu = None
 const = identity = plus_one = skewed = winsum = winsum_t = None
 frame_rows = frame_rows2 = col_touch = None
-module_paths = None
+module_paths = total_bytes = None
 
 
 def load():
     global np, pymizu, module_paths, frame_rows, frame_rows2, col_touch
+    global total_bytes
     global const, identity, plus_one, skewed, winsum, winsum_t
 
     # OpenBLAS idles its thread pool spinning at 100% CPU, which contends
@@ -121,6 +125,7 @@ def load():
     frame_rows, col_touch = tasks.frame_rows, tasks.col_touch
     frame_rows2 = tasks.frame_rows2
     module_paths = tasks.module_paths
+    total_bytes = tasks.total_bytes
 
 
 def note(scenario, framework, value, unit):
@@ -1797,6 +1802,66 @@ FRAME_SEND = Group(
     ],
 )
 
+
+def tensor_task(build, nargs, ops):
+    def body(p):
+        args = [build() for _ in range(nargs)]
+        want = sum(int(x.nbytes) for x in args)
+        assert p.submit(total_bytes, *args).collect(timeout=60) == want
+        warmup(lambda: p.submit(total_bytes, *args).collect(timeout=60), n=2)
+
+        def run():
+            for _ in range(ops):
+                p.submit(total_bytes, *args).collect(timeout=60)
+
+        return run
+
+    return pool_row(1, body)
+
+
+def tensor_rows(prefix, framework, build):
+    rows = []
+    for label, nbytes, ops in (
+        ("4k", 4 << 10, 16384),
+        ("1m", 1 << 20, 2048),
+        ("64m", 64 << 20, 32),
+    ):
+        for nargs in (1, 2):
+            rows.append(
+                Row(
+                    f"{prefix}.submit{nargs}.{label}",
+                    f"tensor argument x {nargs}, {label}",
+                    framework,
+                    "us/task",
+                    ops,
+                    tensor_task(
+                        lambda nbytes=nbytes: build(nbytes), nargs, ops
+                    ),
+                    f"one worker, a task reading {nargs} float32 argument(s)"
+                    f" of {nbytes} bytes each",
+                    ["pool", "payload", "tensor"],
+                )
+            )
+    return rows
+
+
+def numpy_matrix(nbytes):
+    return np.zeros((2, nbytes // 8), dtype=np.float32)
+
+
+def torch_matrix(nbytes):
+    import torch
+
+    return torch.zeros((2, nbytes // 8), dtype=torch.float32)
+
+
+# torch is optional in a benchmark arm: without it the torch group's rows
+# are `na`, in their own group so the numpy rows still compare.
+TENSOR = Group("tensor", tensor_rows("tensor", "pymizu pool", numpy_matrix))
+TENSOR_TORCH = Group(
+    "tensortorch", tensor_rows("tensortorch", "pymizu pool", torch_matrix)
+)
+
 GROUPS = [
     SEQUENTIAL,
     PIPELINED,
@@ -1815,6 +1880,8 @@ GROUPS = [
     FRAME_PICKLE,
     FRAME_SEND,
     BUNDLE,
+    TENSOR,
+    TENSOR_TORCH,
 ]
 
 
@@ -1966,6 +2033,15 @@ def report_registered():
 
     print("\n== 13. generic fallback bundles (identity tasks) ==")
     report_group(BUNDLE)
+
+    print("\n== 14. tensor arguments (n-D float32, 1 worker) ==")
+    report_group(TENSOR)
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        print("  (torch not installed: the torch rows are skipped)")
+    else:
+        report_group(TENSOR_TORCH)
 
 
 # The report-only sections

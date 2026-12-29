@@ -1,6 +1,6 @@
 # Zero-copy views
 
-Sources: `src/_pymizu.c` (`_ShmView`, `_ShmOwner`, `MizuViewCache`).
+Sources: `src/_pymizu.c` (`_ShmView`, `_ShmOwner`, `MizuViewCache`), `src/tensor.c` (`_TensorView`).
 This file covers the Python binding.
 Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
 interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
@@ -46,3 +46,46 @@ the core's exact `mizu_name_valid()` grammar. A malformed name is a corrupt
 payload; only a validated name whose open fails marks the region vanished.
 Only the mapping is cached — layout validation runs per read. An evicted
 owner's mapping closes when its last view is gone.
+
+## Tensor views
+
+A MIZT region, a list-layout tensor leaf (directory tag 34) and a 0x14
+stream item all wrap as a `_TensorView` (`src/tensor.c`).
+
+- A region-backed view holds the region's `_ShmOwner` and counts like a
+  `_ShmView`: its own count for a MIZT region, the tree's loan anchor for a
+  leaf. The wrap sites are `view_wrap_region` (the MIZT magic, the aux
+  cross-checked against the validated total), `tree_element` in
+  `src/interop.c` (`mizu_mizl_tensor` on the entry) and
+  `mizu_py_view_resolve_tensor`, which a task frame's by-name leaf uses and
+  which rejects any target that is not a tensor.
+- Every region wrap calls `mizu_shm_view_rw` after validation. A fresh MIZT
+  open is already writable; a list-layout root, and a cached mapping whose
+  region was recycled from a vector layout, have a read-only tail that this
+  upgrades. On failure no view is built and the caller keeps or drops the
+  count as for any failed wrap. The upgrade covers the whole tail and is
+  sticky, so sibling views of that mapping lose the stray-write guard.
+- A stream item's data is copied into 64-byte-aligned owned storage, since
+  the stream carrier guarantees no alignment.
+- The view exports DLPack (`__dlpack__`, a legacy capsule whose deleter takes
+  the GIL and drops the view) and a writable PEP 3118 buffer. bfloat16 has no
+  buffer format and raises `BufferError`. `copy=True`, `read_only=True`, a
+  stream and a non-CPU device raise `BufferError`.
+- Writes through any home reach the region and every other holder. There is
+  no synchronization: concurrent access needs a single writer.
+
+The wrap policy (`mizu_py_tensor_home_steal`) picks the object the user gets:
+`np.asarray(view)` for home byte 2; else `torch.from_dlpack` over a capsule
+built in C when torch is already in `sys.modules`, or is imported because
+the home byte is 1 (a failed import is remembered); else `np.asarray(view)`
+when numpy imports and the dtype has a buffer format; else the view. An
+absent or declining backend falls to the next home and never fails the
+receive.
+
+The live-view table maps a region-backed view's data pointer to its layout
+and mapping. Entries are non-owning and counted per registration, so two
+wraps of one cached mapping share an entry and the first to die does not
+end by-reference relay for the other. A hit is never stale: a registered
+view holds its mapping, and the address cannot be reused while it lives.
+Empty tensors are not registered. `mizu_py_tensor_live` is the count; while
+it is zero the send paths skip the probe.

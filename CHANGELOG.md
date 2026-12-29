@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `torch.Tensor` crosses a channel, or a pool as a task argument or result,
+  without pickling, with its dtype, shape and strides intact. Past 32 KB the
+  receiver gets a `torch.Tensor` over shared memory with no copy, and sending
+  a received tensor on moves no data. The receiving process imports torch
+  when the first tensor arrives. A tensor that requires grad, is on another
+  device or is a `torch.Tensor` subclass still pickles.
+- Tensors received over shared memory are writable, and an in-place write is
+  visible to every process holding the same tensor. Nothing synchronizes
+  concurrent access: use a single writer.
+- A `torch.Tensor`, or any other array that exports DLPack without the
+  buffer protocol or Arrow, crosses to an R peer that reads tensors, at the
+  top level and inside lists and dicts. Other R peers decline it with
+  `DeclinedError`.
 - Arrow `date64` arrays and columns cross to R as `Date`, rejecting
   non-midnight values. `Frame.from_arrow()` preserves whole-day `date64`
   columns through Arrow export and pickle.
@@ -45,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Faster `Channel.send_batch()` for small integers.
 - Faster Arrow conversion of numeric, temporal, boolean and dictionary columns
   on macOS.
+- Faster channel sends and `Pool.submit()` arguments for NumPy arrays with
+  more than one dimension, or of a fixed-width dtype other than float64,
+  int32, int64, complex128 and uint8 (float32, bool, the narrow integers,
+  ...). They no longer pickle, and past 32 KB they arrive as a writable
+  array over shared memory. Several such arrays and tensors in one
+  `Pool.submit()` call share one shared-memory region, which stays allocated
+  while a worker keeps any of them.
 - Faster channel and `Pool.submit()` round trips for NumPy arrays, pandas
   DataFrames, and similar objects. Received data is writable. Older workers
   reject the new task format with a standard task error.

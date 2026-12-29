@@ -28,6 +28,15 @@ The pool lives only as long as its creating process; dropping the handle shuts i
 A task callable travels by pickle, so under the standard pickle it must be an importable reference, as with `multiprocessing`; installing cloudpickle lifts that restriction.
 Task arguments follow the same rules as [channel values](channels.qmd#what-crosses-a-channel): a buffer-protocol argument larger than 32 KB arrives as a read-only view over the shared pages, not a writable copy.
 
+## Tensors as task arguments
+
+A `torch.Tensor` argument, and a numpy array with more than one dimension or a dtype such as float32, crosses without pickling, as on a [channel](channels.qmd#tensors).
+When any of them is larger than 32 KB, all the tensors of one `submit()` call are written into a single shared-memory region and the worker's callable reads them in place.
+That region stays allocated while a worker keeps any one of its tensors, so a task that stores a small tensor from a large batch keeps the whole batch in memory; store a `.clone()` instead.
+A task that returns a tensor it received sends it back without copying.
+A large one-dimensional float64 or integer array is a buffer argument, and takes its own region: only one newly written region crosses per task, so such an array beside a large tensor moves the whole task to pickle, values exact.
+A worker imports torch when its first tensor arrives; importing it in the worker beforehand moves that cost out of the first task.
+
 ## Frames as task arguments
 
 A [`Frame`](`pymizu.Frame`) argument follows the same rule: past the size floor it crosses as one shared-memory region, and the worker's callable reads it in place, as on a channel.

@@ -75,8 +75,9 @@ def test_golden_corpus():
             continue
         value = case["value"]
         if cid.startswith("tensor-"):
-            with pytest.raises(pymizu.MizuError, match="tensor"):
-                _read(CORPUS[cid])
+            home = ixn.parse(value)
+            assert ixn.ix_same(_read(CORPUS[cid]), home), cid
+            assert _write(ixn.tensor_views(home)) == CORPUS[cid], cid
             continue
         if kind == "read-err":
             with pytest.raises(pymizu.MizuError):

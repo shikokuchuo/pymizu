@@ -2380,8 +2380,12 @@ def test_identity_exchange_reports_foreign(r_mizu):
     # the word is read off the region, no launcher attribute
     ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
     try:
-        r_caps = _pymizu.MIZU_PY_CAPS & ~_pymizu.MIZU_CAP_MIZL_TSN
-        assert ch._h._peer_ident() == (_pymizu.MIZU_LANG_R, r_caps)
+        # mizu advertises MIZU_CAP_MIZT only once it reads tensors
+        tensor = _pymizu.MIZU_CAP_MIZT
+        r_caps = _pymizu.MIZU_PY_CAPS & ~(_pymizu.MIZU_CAP_MIZL_TSN | tensor)
+        lang, caps = ch._h._peer_ident()
+        assert lang == _pymizu.MIZU_LANG_R
+        assert caps & ~tensor == r_caps
     finally:
         ch.close()
 

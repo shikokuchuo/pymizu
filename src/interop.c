@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "pyinterop.h"
+#include "pytensor.h"
 #include "pyshmframe.h"
 #include "pyframe.h"
 #ifdef MIZU_TEST_HOOKS
@@ -328,6 +329,14 @@ static void declined_raise_plain(const char *path, const char *reason) {
   PyObject *msg = PyUnicode_FromFormat("pymizu: %s", reason);
   if (msg == NULL) return;
   declined_raise(msg, path, reason);
+  Py_DECREF(msg);
+}
+
+void mizu_py_decline_value(const char *reason) {
+  PyObject *msg = PyUnicode_FromFormat(
+    "pymizu: value is not portable to the peer (%s at x)", reason);
+  if (msg == NULL) return;
+  declined_raise(msg, "x", reason);
   Py_DECREF(msg);
 }
 
@@ -2950,10 +2959,12 @@ static PyObject *ixr_value(mizu_ix *cur, const ixr_mode *mode) {
   case MIZU_IX_TASK:
     PyErr_SetString(MizuError, "pymizu: an interop task is not a value");
     return NULL;
-  case MIZU_IX_TENSOR:
-    PyErr_SetString(MizuError,
-                    "pymizu: interop tensor reads are not implemented");
-    return NULL;
+  case MIZU_IX_TENSOR: {
+    size_t used = 0;
+    PyObject *view =
+      mizu_py_tensor_view_stream(it.ptr, (size_t) it.count, &used);
+    return view != NULL ? mizu_py_tensor_home_steal(view) : NULL;
+  }
   }
   Py_UNREACHABLE();   /* the cursor's closed kind set */
 }
@@ -4886,6 +4897,12 @@ static PyObject *tree_element(PyObject *owner, PyObject *loan,
       id, (size_t) e.data_size, NULL, e.length, (int64_t) e.attrs_size,
       mizu_valid_kind(e.valid) == MIZU_VALIDITY_NA_FREE, depth + 1);
   }
+  if (tag == MIZU_TYPE_TENSOR) {
+    mizu_mizt_geom g;
+    if (mizu_mizl_tensor(base, size, &e, &g) != 0) goto newer;
+    PyObject *view = mizu_py_tensor_view_region(owner, loan, data, &g);
+    return view != NULL ? mizu_py_tensor_home_steal(view) : NULL;
+  }
   const size_t elt = mizu_type_elt_size(tag);
   if (elt == 0) {
     PyErr_SetString(MizuError, "pymizu: corrupt or newer region "
@@ -6477,6 +6494,38 @@ static void ixw_zc_leaf(ixw *w, PyObject *obj) {
 
 static void ixw_value(ixw *w, PyObject *obj);
 
+/* A tensor as the 0x14 leaf, by value: an exact _TensorView (dlpack NULL),
+   or a DLPack producer through its bound __dlpack__. Each walk consumes
+   its own capsule. */
+static void ixw_tensor(ixw *w, PyObject *obj, PyObject *dlpack) {
+  if ((w->caps & MIZU_CAP_MIZT) == 0) {
+    ixw_decline(w, "a tensor needs a peer that reads tensors");
+    return;
+  }
+  mizu_py_tensor_src src;
+  const int built = dlpack == NULL ? mizu_py_tensor_src_view(obj, &src) :
+    mizu_py_tensor_src_dlpack(
+      obj, dlpack, mizu_py_torch_exact(obj) ? PYMIZU_TENSOR_HOME_TORCH : 0,
+      &src);
+  if (built > 0) {
+    /* the producer's own refusal (torch names .detach()) is the reason */
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *es = PyObject_Str(exc);
+    const char *rs = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
+    if (rs == NULL) PyErr_Clear();
+    ixw_decline(w, rs != NULL ? rs : "a tensor that does not export");
+    Py_XDECREF(es);
+    Py_DECREF(exc);
+    return;
+  }
+  if (built < 0) {
+    ixw_decline(w, src.why);
+    return;
+  }
+  IXW_PUT(w, mizu_py_tensor_ix_put(IXW_DST(w), &src));
+  mizu_py_tensor_src_clear(&src);
+}
+
 /* The ref gate (inline in ixw_node ahead of the dispatch): a
    re-sendable view emits the 0x13 leaf (the region identifier, zero
    value bytes) — REFHELD OR'd into the region's flags (the holder set
@@ -6512,6 +6561,22 @@ static void ixw_node(ixw *w, PyObject *obj) {
       }
       IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), ms, (uint32_t) mn));
       return;
+    }
+    if (w->h != NULL && mizu_py_tensor_live() != 0) {
+      /* a live tensor view's exact bytes, under any of its homes: the
+         view's identifier, the spec's pin covering the loan */
+      char id[MIZU_REF_ID_MAX];
+      size_t id_len = 0;
+      mizu_shm *tshm = NULL;
+      if (mizu_py_tensor_ref_probe(obj, w->caps, &tshm, id, &id_len)) {
+        if (w->dst != NULL)
+          atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(tshm)),
+                                   MIZU_ZC_FLAG_REFHELD,
+                                   memory_order_acq_rel);
+        IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), id, (uint32_t) id_len));
+        w->ref_emitted = 1;
+        return;
+      }
     }
     PyObject *save = NULL;
     mizu_shm *shm = NULL;
@@ -6737,9 +6802,21 @@ static void ixw_value(ixw *w, PyObject *obj) {
     ixw_stdlib_timedelta(w, obj);
     return;
   }
+  if (mizu_py_tensor_view_check(obj)) {
+    ixw_tensor(w, obj, NULL);
+    return;
+  }
   if (PyObject_CheckBuffer(obj) || mizu_py_np_kind(obj) != 0) {
     ixw_buffer(w, obj);
     return;
+  }
+  {
+    PyObject *dlpack = NULL;
+    if (mizu_py_dlpack_probe(obj, &dlpack)) {
+      ixw_tensor(w, obj, dlpack);
+      Py_DECREF(dlpack);
+      return;
+    }
   }
   ixw_decline_type(w, obj, "a value of this type has no portable home");
 }

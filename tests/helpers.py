@@ -12,6 +12,7 @@ import gc
 import os
 import pickle
 import random
+import struct
 import sys
 import threading
 import time
@@ -1243,6 +1244,98 @@ def frame_and_buffer(f, a):
     """A Frame and a buffer argument's arrival forms, with the buffer's
     sum (the one-checkout budget: both copy on the pickle fallback)."""
     return frames_report(f)[0], not a.flags.writeable, float(a.sum())
+
+
+def mizt_layout(code, bits, home, shape, strides, data):
+    """One MIZT layout, encoded independently of the writer under test:
+    DLPack dtype code and bits, the home byte, element strides, and the
+    strided data span."""
+    ndim = len(shape)
+    header = struct.pack(
+        "<IBBHiiII8xqB23x",
+        0x4D495A54,
+        code,
+        bits,
+        1,
+        1,
+        0,
+        ndim,
+        0,
+        len(data),
+        home,
+    )
+    arrays = struct.pack(f"<{2 * ndim}q", *shape, *strides)
+    pad = -(len(header) + len(arrays)) % 64
+    return header + arrays + bytes(pad) + data
+
+
+def tensor_report(*xs, **kw):
+    """Each tensor argument's arrival form: type name, dtype, shape, and
+    element sum."""
+
+    def one(x):
+        return [type(x).__name__, str(x.dtype), list(x.shape), float(x.sum())]
+
+    return [one(x) for x in xs] + [one(kw[k]) for k in sorted(kw)]
+
+
+def tensor_refs(*xs, **kw):
+    """The identifier each argument would re-send under, None for a copy.
+    A list or tuple argument reports per element."""
+    flat = []
+    for x in [*xs, *(kw[k] for k in sorted(kw))]:
+        flat.extend(x if isinstance(x, (list, tuple)) else [x])
+    return [_pymizu._tensor_ref(x) for x in flat]
+
+
+def tensor_keep(x, box=[]):  # noqa: B006
+    """Hold the argument in the worker and report its identifier."""
+    box.append(x)
+    return _pymizu._tensor_ref(x)
+
+
+def tensor_drop():
+    """Release what tensor_keep holds."""
+    tensor_keep.__defaults__[0].clear()
+    gc.collect()
+    return _pymizu._tensor_live()
+
+
+def torch_arange(n, dtype="float32"):
+    import torch
+
+    return torch.arange(n, dtype=getattr(torch, dtype))
+
+
+def torch_dict(n):
+    import torch
+
+    return {"a": torch.arange(n, dtype=torch.float32), "n": n}
+
+
+def torch_in_modules():
+    return "torch" in sys.modules
+
+
+def dump_count():
+    return _pymizu._pickle_dump_count()
+
+
+def add_one_in_place(x):
+    x += 1
+    return float(x.sum())
+
+
+def backward_frees(x):
+    """Run autograd over a received tensor and drop it from the engine's
+    own thread pool."""
+    import torch
+
+    w = torch.ones_like(x, requires_grad=True)
+    loss = (w * x).sum()
+    del x
+    loss.backward()
+    return float(w.grad.sum())
 
 
 def chan_pair(slot_size=256):

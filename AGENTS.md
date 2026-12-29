@@ -19,8 +19,8 @@ change.
 
 | Before changing | Read |
 |---|---|
-| `stage_impl`, the staging tiers, `src/layout.c`, the private codecs | `dev/design/staging.md` |
-| `_ShmView`, the view cache, REF reads | `dev/design/zero-copy.md` |
+| `stage_impl`, the staging tiers, `src/layout.c`, tensor staging, the private codecs | `dev/design/staging.md` |
+| `_ShmView`, `_TensorView`, the view cache, REF reads | `dev/design/zero-copy.md` |
 | `src/interop.c`, `src/interop_frame.c`, `src/shmframe.c`, `Frame`, Arrow exchange | `dev/design/arrow.md` |
 | `python/pymizu/_r.py`, `pymizu.call()` specs, R peers and workers | `dev/design/interop.md` |
 | The pool surface, GIL policy, join tokens, the stop gate, private constants | `dev/design/pool.md` |
@@ -72,6 +72,9 @@ its size budget; run it after editing them.
   (`dev/design/arrow.md`). `pyinterop.h` is their interface to `_pymizu.c`;
   `pyshmframe.h` carries the pulled-batch stream state shared by the
   frame paths.
+- `src/tensor.c` / `src/pytensor.h` — dense tensors: the DLPack capsule
+  helper, the MIZT carriers, the `_TensorView` type and its wrap policy
+  (`dev/design/staging.md`, `dev/design/zero-copy.md`).
 - `src/vendor/libmizu/` — vendored libmizu core (generated; see Vendoring).
 - `python/pymizu/` — the Python package. `child.py` / `worker.py` are the
   spawned-process entries (`python -m pymizu.child <token>`,
