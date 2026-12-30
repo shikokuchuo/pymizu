@@ -135,6 +135,8 @@ Slices, copies, pickle round trips, and other rebuilds drop `StringVector` label
 
 A `torch.Tensor` crosses to an R peer that reads tensors, with its dtype, shape, and strides, at the top level and inside lists and dicts.
 So does any other array that exports DLPack and has neither the buffer protocol nor an Arrow export.
+R receives a `mizu_tensor`, which `mizu_as_torch()` converts to an R torch tensor without copying.
+R torch has no `uint16`, `uint32`, or `uint64` type: R can send such a tensor on but not convert it.
 A numpy array is not a tensor here: it crosses as an R vector or array, as shown above.
 A tensor that R sends back arrives as a `torch.Tensor` when the R side held a torch tensor, and otherwise as a `torch.Tensor` if torch is already imported, else a numpy array.
 Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in [Tensors](channels.qmd#tensors).
@@ -270,7 +272,7 @@ The exact-match rows (float64, int32, int64, complex128, uint8) are a plain memo
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
 | `Factor` | factor | levels, ordering, and names preserved |
-| `torch.Tensor`, other DLPack arrays | tensor | dtype, shape, and strides exact; needs an R peer that reads tensors, else `DeclinedError` |
+| `torch.Tensor`, other DLPack arrays | `mizu_tensor` | dtype, shape, and strides exact; needs an R peer that reads tensors, else `DeclinedError` |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | — | `DeclinedError` |
 

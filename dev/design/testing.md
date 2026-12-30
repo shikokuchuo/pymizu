@@ -52,6 +52,11 @@ skip, so the probe logic has exactly one home (`_r.py`);
 `tests/test_crosslang_pool.py` / `tests/test_crosslang_map.py` drive
 real R workers (`pymizu.r_launcher()` fixtures) for the mixed-pool and cross-language-map acceptance gates.
 
+The torch tensor cases skip without torch, and `test_r_torch_peer` also
+without R's torch; of the CI legs only `torch` has torch beside R.
+`test_r_peer_relays_a_tensor_by_reference` sends a DLPack producer over a
+numpy array, so it runs on every leg with R.
+
 ## Other suites
 
 `tests/test_no_numpy.py` exercises the numpy-less paths in a subprocess
