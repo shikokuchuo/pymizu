@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A `torch.Tensor` crosses a channel, or a pool as a task argument or result,
   without pickling, with its dtype, shape and strides intact. Past 32 KB the
-  receiver gets a `torch.Tensor` over shared memory with no copy, and sending
-  a received tensor on moves no data. The receiving process imports torch
+  receiver gets a `torch.Tensor` over shared memory with no copy. Sending a
+  received tensor on moves no data, and one sent on as a numpy array arrives
+  as a numpy array. The receiving process imports torch
   when the first tensor arrives. A tensor that requires grad, is on another
   device or is a `torch.Tensor` subclass still pickles.
 - Tensors received over shared memory are writable, and an in-place write is

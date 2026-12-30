@@ -556,6 +556,7 @@ int mizu_py_tensor_ref_id(const mizu_py_tensor_src *src, uint32_t caps,
       memcmp(g.strides, src->strides, 8 * (size_t) nd) != 0)
     return 0;
   int path = 0;
+  ref->home = src->desc.home;
   return live_ident(e, ref, &path) &&
     (!path || (caps & MIZU_CAP_MIZL) != 0);
 }
@@ -589,6 +590,8 @@ int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps,
   }
   if (built != 0) return 0;
   const int hit = mizu_py_tensor_ref_id(&src, caps, ref);
+  if (hit && Py_IS_TYPE(obj, &PyMemoryView_Type))
+    ref->home = MIZU_TENSOR_HOME_NONE;
   mizu_py_tensor_src_clear(&src);
   return hit;
 }
@@ -604,7 +607,7 @@ static mizu_py_stage_rc ref_emit(const mizu_py_tensor_ref *ref, PyObject *pin,
                            MIZU_ZC_FLAG_REFHELD, memory_order_acq_rel);
   hdr->kind = MIZU_KIND_REF;
   hdr->len = ref->len;
-  hdr->aux = 0;
+  hdr->aux = ref->home;
   memcpy(payload, ref->id, ref->len);
   Py_INCREF(pin);
   mizu_stage_pin(h, (void *) pin);

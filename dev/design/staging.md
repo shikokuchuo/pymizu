@@ -251,14 +251,19 @@ exact bytes and geometry, whatever the home: the view, the `torch.Tensor`
 buffer export. An array subclass over the same bytes goes by value: a mask
 or a label set rides the object, not the region. The identifier
 is the region's name for a MIZT region and `name[i,j]` for a list-layout
-leaf; the second form also needs `MIZU_CAP_MIZL`. The capability check comes
+leaf; the second form also needs `MIZU_CAP_MIZL`. The REF's aux carries the
+home of the object that was sent (`MIZU_AUX_REF_HOME`), not the region's: 1
+for a `torch.Tensor`, 2 for an `ndarray`, a `_TensorView`'s own, and 0 for a
+`memoryview`, which keeps the layout's. The 0x13 ref leaf and the MIZL remote
+leaf have no home field, so a tensor that crosses in either one takes the
+layout's home. The capability check comes
 before REFHELD is set. The sender's object is pinned with `mizu_stage_pin`
 until consumer-done, so dropping it right after the send cannot release the
 region before the receiver's own count lands.
 
 Task frames carry a tensor leaf in one of three forms: `PYMIZU_TAG_TENSOR`,
-one MIZT layout inline; `PYMIZU_TAG_TENSORREF`, a u8 length and a live view's
-identifier; or an entry of the frame's shared region by position,
+one MIZT layout inline; `PYMIZU_TAG_TENSORREF`, a u8 home as in the REF's aux, a u8
+length and a live view's identifier; or an entry of the frame's shared region by position,
 `PYMIZU_TAG_TENSORSET` (a u8 length and the region name) for the first and
 the bare tag `PYMIZU_TAG_TENSORNEXT` for each later one. All are gated on the
 capability word of the frame's reader (`frame_reader_caps`). The plan keeps

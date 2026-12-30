@@ -34,10 +34,12 @@ typedef struct {
   const char *why;    /* the decline reason, a static string */
 } mizu_py_tensor_src;
 
-/* A live view's identifier, not NUL-terminated, and the region it names. */
+/* A live view's identifier, not NUL-terminated, the region it names, and the
+   home of the object that is sent (0 keeps the layout's). */
 typedef struct {
   mizu_shm *shm;
   uint8_t len;
+  uint8_t home;
   char id[MIZU_REF_ID_MAX];
 } mizu_py_tensor_ref;
 
@@ -137,10 +139,11 @@ int mizu_py_tensor_register(PyObject *m, PyObject *mizu_error);
 mizu_shm *mizu_py_owner_shm(PyObject *owner);
 void mizu_py_view_owner_release(PyObject *owner, PyObject *loan, long pid);
 
-/* A tensor leaf by identifier: a MIZT region's name, or name[i,j] ending at
-   a list-layout tensor leaf. Any other target is corrupt. */
+/* A tensor by identifier: a MIZT region's name, or name[i,j] ending at a
+   list-layout tensor leaf. A nonzero home overrides the layout's. Any other
+   target, or a home past the last, is corrupt. */
 PyObject *mizu_py_view_resolve_tensor(const char *id, size_t id_len,
-                                      mizu_read_ctx *ctx);
+                                      uint8_t home, mizu_read_ctx *ctx);
 
 // What tensor.c calls in interop.c ---------------------------------------------
 

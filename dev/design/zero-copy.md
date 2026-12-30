@@ -57,8 +57,10 @@ stream item all wrap as a `_TensorView` (`src/tensor.c`).
   leaf. The wrap sites are `view_wrap_region` (the MIZT magic, the aux
   cross-checked against the validated total), `tree_element` in
   `src/interop.c` (`mizu_mizl_tensor` on the entry) and
-  `mizu_py_view_resolve_tensor`, which a task frame's by-name leaf uses and
-  which rejects any target that is not a tensor.
+  `mizu_py_view_resolve_tensor`, which a task frame's by-name leaf and a REF
+  slot with a home use. It sets the view's home from that byte before the wrap
+  policy runs, and rejects a home past the last and any target that is not a
+  tensor.
 - Every region wrap calls `mizu_shm_view_rw` after validation. A fresh MIZT
   open is already writable; a list-layout root, and a cached mapping whose
   region was recycled from a vector layout, have a read-only tail that this

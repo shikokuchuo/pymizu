@@ -546,7 +546,7 @@ def test_tensor_write_upgrade_failure_leaves_the_region_balanced():
             b"Pk\x00"
             + ref
             + b"t\x01\x00\x00\x00R"
-            + bytes([len(raw)])
+            + bytes([0, len(raw)])
             + raw
             + b"d\x00\x00\x00\x00"
         )

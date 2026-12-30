@@ -930,8 +930,9 @@ enum {
   PYMIZU_TAG_MAPRES = 'm',    /* a map runner result: form, the hist pairs,
                                  typed or pickled batch leaves */
   PYMIZU_TAG_TENSOR = 'T',    /* a tensor leaf: one MIZT layout, inline */
-  PYMIZU_TAG_TENSORREF = 'R', /* a tensor leaf by identifier: a MIZT
-                                 region's name, or name[i,j] */
+  PYMIZU_TAG_TENSORREF = 'R', /* a tensor leaf by identifier: the sender's
+                                 home, then a MIZT region's name or
+                                 name[i,j] */
   PYMIZU_TAG_TENSORSET = 'S', /* the frame's shared tensor region by name,
                                  and its first entry as this leaf */
   PYMIZU_TAG_TENSORNEXT = 'N' /* the shared region's next entry */
@@ -1536,7 +1537,7 @@ enum {
   PYMIZU_BUFREF_HDR = 11,
   PYMIZU_BUFFER_HDR = 10,
   PYMIZU_FRAMEREF_HDR = 10,
-  PYMIZU_TENSORREF_HDR = 2,
+  PYMIZU_TENSORREF_HDR = 3,
   PYMIZU_TENSORSET_HDR = 2
 };
 
@@ -2011,6 +2012,7 @@ static int frame_relay_write(uint8_t **p, const uint8_t *end,
   atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(ref->shm)),
                            MIZU_ZC_FLAG_REFHELD, memory_order_acq_rel);
   *(*p)++ = PYMIZU_TAG_TENSORREF;
+  *(*p)++ = ref->home;
   *(*p)++ = ref->len;
   memcpy(*p, ref->id, ref->len);
   *p += ref->len;
@@ -3219,6 +3221,31 @@ MIZU_STATIC_ASSERT(offsetof(MizuHandleCtx, vc) == 0,
 static int frame_err_exc(PyObject *exc, uint8_t *payload,
                          uint32_t inline_max, mizu_slot_hdr *hdr);
 
+/* The raw send's frame: a stream's bytes, or an (identifier, aux) pair as a
+   REF slot. */
+static int stage_raw_payload(PyObject *obj, mizu_slot_hdr *hdr,
+                             uint8_t *payload, uint32_t inline_max,
+                             mizu_handle *h) {
+  if (PyBytes_Check(obj))
+    return stage_bytes((const uint8_t *) PyBytes_AS_STRING(obj),
+                       (size_t) PyBytes_GET_SIZE(obj), hdr, payload,
+                       inline_max, h);
+  const char *id;
+  Py_ssize_t n;
+  unsigned long long aux;
+  if (!PyArg_ParseTuple(obj, "s#K", &id, &n, &aux)) return -1;
+  if ((size_t) n > inline_max) {
+    PyErr_SetString(PyExc_ValueError, "pymizu: the identifier exceeds the "
+                    "slot");
+    return -1;
+  }
+  hdr->kind = MIZU_KIND_REF;
+  hdr->len = (uint32_t) n;
+  hdr->aux = (uint64_t) aux;
+  memcpy(payload, id, (size_t) n);
+  return 0;
+}
+
 /* The binding's stage_fn, registered on every channel and pool handle.
    The veneer released the GIL around the verb; reacquire. */
 static int py_stage(void *obj, mizu_slot_hdr *hdr, uint8_t *payload,
@@ -3240,9 +3267,7 @@ static int py_stage(void *obj, mizu_slot_hdr *hdr, uint8_t *payload,
        bytes verbatim — the receive-side decline path has no natural
        trigger (a known foreign peer is gated at send) */
     hctx->raw_payload = NULL;
-    int rc = stage_bytes((const uint8_t *) PyBytes_AS_STRING((PyObject *) obj),
-                         (size_t) PyBytes_GET_SIZE((PyObject *) obj),
-                         hdr, payload, inline_max, h);
+    int rc = stage_raw_payload((PyObject *) obj, hdr, payload, inline_max, h);
     PyGILState_Release(gil);
     return rc;
   }
@@ -5397,7 +5422,7 @@ PyObject *mizu_py_view_resolve(const char *id, size_t id_len,
 }
 
 PyObject *mizu_py_view_resolve_tensor(const char *id, size_t id_len,
-                                      mizu_read_ctx *ctx) {
+                                      uint8_t home, mizu_read_ctx *ctx) {
   char path[PYMIZU_REF_PATH_MAX];
   const char *pp;
   MizuShmOwner *owner = resolve_open(id, id_len, ctx, path, &pp);
@@ -5405,29 +5430,41 @@ PyObject *mizu_py_view_resolve_tensor(const char *id, size_t id_len,
   zc_loan open_loan;
   zc_loan_init(&open_loan, owner->shm);
   const uint8_t *base = (const uint8_t *) mizu_shm_addr(owner->shm);
-  const size_t size = mizu_shm_size(owner->shm);
+  size_t size = mizu_shm_size(owner->shm);
+  mizu_mizt_geom g;
   int tensor = 0;
-  if (pp == NULL) {
-    uint32_t magic = 0;
-    if (size >= MIZU_HEADER_SIZE) memcpy(&magic, base, 4);
-    tensor = magic == MIZU_MAGIC_TENSOR;
-  } else {
-    const uint8_t *cur;
-    size_t cursz;
-    int64_t idx;
-    mizu_mizl_entry e;
-    tensor = size >= MIZU_HEADER_SIZE &&
-      pymizu_tree_ref_path(base, size, pp, &cur, &cursz, &idx, &e) == 0 &&
-      e.sexptype == MIZU_TYPE_TENSOR;
+  if (home <= MIZU_TENSOR_HOME_NUMPY) {
+    if (pp == NULL) {
+      uint32_t magic = 0;
+      if (size >= MIZU_HEADER_SIZE) memcpy(&magic, base, 4);
+      tensor = magic == MIZU_MAGIC_TENSOR &&
+        mizu_mizt_check(base, size, &g) == 0;
+    } else {
+      const uint8_t *node;
+      int64_t idx;
+      mizu_mizl_entry e;
+      if (size >= MIZU_HEADER_SIZE &&
+          pymizu_tree_ref_path(base, size, pp, &node, &size, &idx, &e) == 0 &&
+          e.sexptype == MIZU_TYPE_TENSOR) {
+        tensor = mizu_mizl_tensor(node, size, &e, &g) == 0;
+        base = node + e.data_offset;
+      }
+    }
   }
-  if (!tensor) {
+  if (!tensor) PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
+  PyObject *loan = tensor ? loan_new(owner) : NULL;
+  if (loan == NULL) {
     zc_loan_drop(&open_loan);
     Py_DECREF(owner);
-    PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
     return NULL;
   }
   zc_loan_disarm(&open_loan);
-  return resolve_wrap_steal(owner, pp, 0);
+  if (home != MIZU_TENSOR_HOME_NONE) g.home = home;
+  PyObject *view =
+    mizu_py_tensor_view_region((PyObject *) owner, loan, base, &g);
+  Py_DECREF(loan);
+  Py_DECREF(owner);
+  return view != NULL ? mizu_py_tensor_home_steal(view) : NULL;
 }
 
 /* The remote-leaf (MIZL tag 33) resolve: mizu_py_view_resolve's open and
@@ -5735,9 +5772,11 @@ static PyObject *frame_read_flat(const uint8_t **p, const uint8_t *end,
   case PYMIZU_TAG_TENSORREF: {
     if ((size_t) (end - *p) < PYMIZU_TENSORREF_HDR) return NULL;
     (*p)++;
+    const uint8_t home = *(*p)++;
     const uint32_t id_len = *(*p)++;
     if (id_len == 0 || (size_t) (end - *p) < id_len) return NULL;
-    PyObject *r = mizu_py_view_resolve_tensor((const char *) *p, id_len, rd->ctx);
+    PyObject *r = mizu_py_view_resolve_tensor((const char *) *p, id_len, home,
+                                              rd->ctx);
     if (r != NULL) *p += id_len;
     return r;
   }
@@ -6509,6 +6548,9 @@ static PyObject *read_frame(const mizu_slot_hdr *hdr, const uint8_t *payload,
   case MIZU_KIND_REF:
     /* the identifier cap, but never past the slot's own span */
     if (len == 0 || len > limit || len > PYMIZU_VIEW_IDENTIFIER_MAX) break;
+    if (MIZU_AUX_REF_HOME(aux) != MIZU_TENSOR_HOME_NONE)
+      return mizu_py_view_resolve_tensor((const char *) payload, len,
+                                         MIZU_AUX_REF_HOME(aux), ctx);
     return mizu_py_view_resolve((const char *) payload, len, ctx);
   }
   PyErr_SetString(MizuError, "pymizu: corrupt payload slot");
@@ -12201,11 +12243,12 @@ static PyObject *pymizu_tune_malloc(PyObject *Py_UNUSED(module),
 }
 
 PyDoc_STRVAR(channel_send_raw_doc,
-"_channel_send_raw(h, bytes) -> None | sentinel\n\n\
+"_channel_send_raw(h, payload) -> None | sentinel\n\n\
 Test-only: stage the caller's bytes verbatim as the payload stream (the\n\
 INLINE / ARENA / SHM_RAW tiers), bypassing the value codecs — the\n\
 receive-side decline path has no natural trigger otherwise (a known\n\
-foreign peer is gated at send). send()'s returns.");
+foreign peer is gated at send). An (identifier, aux) pair is staged as\n\
+a REF slot instead. send()'s returns.");
 
 static PyObject *pymizu_channel_send_raw(PyObject *Py_UNUSED(module),
                                          PyObject *args) {
@@ -12216,8 +12259,9 @@ static PyObject *pymizu_channel_send_raw(PyObject *Py_UNUSED(module),
     PyErr_SetString(PyExc_TypeError, "pymizu: expected a _Channel handle");
     return NULL;
   }
-  if (!PyBytes_Check(b)) {
-    PyErr_SetString(PyExc_TypeError, "pymizu: expected a bytes payload");
+  if (!PyBytes_Check(b) && !PyTuple_Check(b)) {
+    PyErr_SetString(PyExc_TypeError, "pymizu: expected a bytes payload or "
+                    "an (identifier, aux) pair");
     return NULL;
   }
   MizuChannel *self = (MizuChannel *) h;

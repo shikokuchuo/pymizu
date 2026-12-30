@@ -37,6 +37,7 @@ from tests.helpers import (
 import pymizu
 from pymizu import _pymizu
 from pymizu._pymizu import (
+    _channel_send_raw,
     _pickle_dump_count,
     _read_stream,
     _region_zc,
@@ -307,6 +308,69 @@ def test_relay_outlives_its_dropped_sender(pair, home):
     del back
     gc.collect()
     assert _zc(ident)[0] == 0
+
+
+@needs_torch
+@pytest.mark.parametrize("n", [16, _past("float32")])
+def test_relay_arrives_as_the_type_sent(pair, n):
+    h, p = pair
+    a = _send(pair, torch.ones(2, n)).numpy()
+    ident = _tensor_ref(a)
+    p.send(a)
+    arrived = h.recv(timeout=10)
+    assert type(arrived) is np.ndarray and _tensor_ref(arrived) == ident
+    # the override travels on through a bare view
+    h.send(arrived.base.obj)
+    assert type(p.recv(timeout=10)) is np.ndarray
+    t = torch.from_numpy(_send(pair, np.ones((2, n), dtype=np.float32)))
+    ident = _tensor_ref(t)
+    p.send(t)
+    arrived = h.recv(timeout=10)
+    assert type(arrived) is torch.Tensor and _tensor_ref(arrived) == ident
+
+
+@needs_torch
+def test_memoryview_relay_keeps_the_region_home(pair):
+    h, p = pair
+    out = _send(pair, torch.ones(2, _past("float32")))
+    p.send(memoryview(out.numpy()))
+    back = h.recv(timeout=10)
+    assert type(back) is torch.Tensor and _tensor_ref(back) == _tensor_ref(out)
+
+
+@needs_torch
+@pytest.mark.parametrize("n", [16, _past("float32")])
+def test_task_relays_arrive_as_the_type_sent(pool, n):
+    # a list-layout leaf past the gate, the frame's own bytes below it
+    t = pool.submit(identity, torch.ones(2, n)).collect(timeout=30)
+    a = pool.submit(identity, np.ones((2, n), dtype=np.float32)).collect(
+        timeout=30
+    )
+    assert type(t) is torch.Tensor and type(a) is np.ndarray
+    for x in (t.numpy(), torch.from_numpy(a)):
+        rows = pool.submit(tensor_report, x, k=x).collect(timeout=30)
+        assert [row[0] for row in rows] == [type(x).__name__] * 2
+        assert type(pool.submit(identity, x).collect(timeout=30)) is type(x)
+
+
+def test_reference_home_is_checked(pair):
+    h, p = pair
+    out = _send(pair, np.ones((2, _past("float32")), dtype=np.float32))
+    ident = _tensor_ref(out)
+    frame = _pymizu._frame_rebuild(["g"], [("g", [0.5] * FLOOR)], None)
+    assert h.send(frame) is None
+    got = p.recv(timeout=10)
+    name = _pymizu._frame_debug(got)["region"][0]
+    _reap(h, p)
+    count = _zc(ident), _zc(name)
+    for target, aux in ((ident, 3), (ident, 255), (name, 2)):
+        _channel_send_raw(h._h, (target, aux))
+        with pytest.raises(pymizu.MizuError, match="corrupt payload slot"):
+            p.recv(timeout=10)
+    assert (_zc(ident), _zc(name)) == count
+    # the bits above the home byte are ignored
+    _channel_send_raw(h._h, (ident, 0x100))
+    assert type(p.recv(timeout=10)) is np.ndarray
 
 
 @needs_torch
@@ -1164,8 +1228,8 @@ def _named(tag, name):
     return tag + bytes([len(raw)]) + raw
 
 
-def _ref_frame(ident):
-    return _leaf_frame(_named(b"R", ident))
+def _ref_frame(ident, home=0):
+    return _leaf_frame(_named(b"R" + bytes([home]), ident))
 
 
 def test_hostile_tensor_references(pair):
@@ -1194,12 +1258,14 @@ def test_hostile_tensor_references(pair):
             _read_stream(_ref_frame(bad))
     with pytest.raises(pymizu.MizuError, match="corrupt"):
         _read_stream(_ref_frame(b""))
+    with pytest.raises(pymizu.MizuError, match="corrupt"):
+        _read_stream(_ref_frame(ident, 3))
     # a leaf whose layout no longer validates
     addr = args[0].__array_interface__["data"][0]
     reserved = ctypes.c_uint8.from_address(addr - 128 + 41)
     reserved.value = 1
     try:
-        with pytest.raises(pymizu.MizuError, match="newer region"):
+        with pytest.raises(pymizu.MizuError, match="corrupt"):
             _read_stream(_ref_frame(ident))
     finally:
         reserved.value = 0
