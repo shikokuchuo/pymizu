@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from tests.helpers import foreign_pair, raw_pool
+from tests.helpers import foreign_pair, mizt_layout, raw_pool
 
 import pymizu
 from pymizu import _pymizu
@@ -92,6 +92,9 @@ def test_layout_tree_fill_capacity_canaries():
             "matrix": np.arange(6, dtype=np.int32).reshape(2, 3),
         },
         "tail": [1, 2.5, b"xyz"],
+        "tensor": _pymizu._tensor_view(
+            mizt_layout(2, 32, 1, [2], [1], bytes(8))
+        ),
     }
     check_canaries(_pymizu._test_layout_tree_fill, value)
 

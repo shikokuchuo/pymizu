@@ -285,8 +285,14 @@ walks in the same order.
 
 The 'I' writer (`ixw_tensor`) exports a nested tensor once per walk and emits
 a 0x14 leaf by value or, in a task stream, a live view's bytes as a 0x13 ref.
-The layout tree writer in `src/layout.c` has no tensor leaf: a foreign list
-that holds a tensor declines to the 'I' writer.
+Past the zc gate a by-value tensor is also a candidate for the task stream's
+one checkout, like a buffer: the selected one is written as its own MIZT
+region (`mizu_py_tensor_region_stage`) and crosses as a 0x13 ref.
+
+The layout tree writer in `src/layout.c` writes a tensor in a foreign list,
+tuple or dict as a tensor leaf (`leaf_tensor`), so the tree needs
+`MIZU_CAP_MIZT`. Each pass exports the tensor again. A live view in a tree is
+written by value.
 
 ## Labeled strings
 

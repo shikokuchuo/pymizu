@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "pyinterop.h"
+#include "pytensor.h"
 #ifdef MIZU_TEST_HOOKS
 #include "test_hooks.h"
 #endif
@@ -893,6 +894,22 @@ static int tree_dict_keys_ok(PyObject *obj) {
   return 1;
 }
 
+/* A tensor element, by the 'I' writer's dispatch: 1 with src built. The
+   export runs Python code, so elt is held across it. */
+static int leaf_tensor(PyObject *elt, mizu_py_tensor_src *src) {
+  PyObject *dlpack = NULL;
+  if (!mizu_py_tensor_view_check(elt) && !mizu_py_torch_exact(elt) &&
+      (mizu_py_np_kind(elt) != NP_NONE ||
+       !mizu_py_dlpack_probe(elt, &dlpack)))
+    return 0;
+  Py_INCREF(elt);
+  const int built = mizu_py_tensor_src_object(elt, dlpack, src);
+  Py_DECREF(elt);
+  Py_XDECREF(dlpack);
+  if (built > 0) PyErr_Clear();   /* the 'I' writer names the refusal */
+  return built == 0;
+}
+
 /* The element veto/size walk: 1 tree material (size takes the exact
    data span, caps the capability conjunction, remote a direct remote
    leaf — the node's validity-table reserve keys on it), 0 the whole
@@ -978,6 +995,13 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
       return 1;
     }
   }
+  mizu_py_tensor_src src;
+  if (leaf_tensor(elt, &src)) {
+    *size = (uint64_t) src.total;
+    *caps |= MIZU_CAP_MIZT;
+    mizu_py_tensor_src_clear(&src);
+    return 1;
+  }
   pymizu_leaf lf;
   if (leaf_classify(elt, &lf)) {
     uint64_t blob = 0;
@@ -1029,6 +1053,7 @@ static int tree_node_size(PyObject *obj, unsigned depth, uint64_t *size,
     my_caps |= MIZU_CAP_ATTRS;
   } else {
     for (Py_ssize_t i = 0; i < n; i++) {
+      if (PyList_CheckExact(obj) && PyList_GET_SIZE(obj) != n) return 0;
       PyObject *elt = PyList_CheckExact(obj) ? PyList_GET_ITEM(obj, i) :
         PyTuple_GET_ITEM(obj, i);
       uint64_t elt_size = 0;
@@ -1245,6 +1270,18 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
       return 0;
     }
   }
+  mizu_py_tensor_src src;
+  if (leaf_tensor(elt, &src)) {
+    uint8_t *data = layout_span(cap, off, src.total) ?
+      (uint8_t *) mizu_mizt_write(dst, &src.desc) : NULL;
+    if (data != NULL) mizu_py_tensor_src_fill(data, &src);
+    ent->sexptype = MIZU_TYPE_TENSOR;
+    ent->attrs_size = 0;
+    ent->length = src.numel;
+    ent->data_size = (int64_t) src.total;
+    mizu_py_tensor_src_clear(&src);
+    return data != NULL ? 0 : layout_fail();
+  }
   pymizu_leaf lf;
   /* the size pass classified it already — a mismatch is a caller bug */
   if (!leaf_classify(elt, &lf)) {
@@ -1317,6 +1354,7 @@ static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
     if (i != n || PyDict_Size(obj) != n) goto fail;
   } else {
     for (; i < n; i++) {
+      if (PyList_CheckExact(obj) && PyList_GET_SIZE(obj) != n) goto fail;
       PyObject *elt = PyList_CheckExact(obj) ? PyList_GET_ITEM(obj, i) :
         PyTuple_GET_ITEM(obj, i);
       pymizu_mizl_ent ent;

@@ -303,6 +303,19 @@ void mizu_py_tensor_src_fill(uint8_t *dst, const mizu_py_tensor_src *src) {
 
 // Carriers -----------------------------------------------------------------------
 
+mizu_shm *mizu_py_tensor_region_stage(const mizu_py_tensor_src *src,
+                                      mizu_handle *h) {
+  mizu_shm *shm = NULL;
+  if (mizu_stage_spill_get_zc(h, src->total, &shm) != MIZU_OK) return NULL;
+  uint8_t *data = (uint8_t *) mizu_mizt_write(mizu_shm_addr(shm), &src->desc);
+  if (data != NULL) {
+    mizu_py_tensor_src_fill(data, src);
+    if (mizu_stage_retain_zc(h, shm) == MIZU_OK) return shm;
+  }
+  mizu_stage_rollback(h);
+  return NULL;
+}
+
 size_t mizu_py_tensor_ix_put(uint8_t *dst, const mizu_py_tensor_src *src) {
   if (src->total > SIZE_MAX - PYMIZU_IX_TAG_SIZE) return 0;
   if (dst != NULL) {
@@ -465,6 +478,15 @@ static void live_remove(live_ent *e) {
 
 size_t mizu_py_tensor_live(void) {
   return live_n;
+}
+
+int mizu_py_tensor_src_object(PyObject *obj, PyObject *dlpack,
+                              mizu_py_tensor_src *src) {
+  if (mizu_py_tensor_view_check(obj)) return mizu_py_tensor_src_view(obj, src);
+  return mizu_py_tensor_src_dlpack(
+    obj, dlpack,
+    mizu_py_torch_exact(obj) ? MIZU_TENSOR_HOME_TORCH : MIZU_TENSOR_HOME_NONE,
+    src);
 }
 
 /* The "[i,j,...]" path from the list-layout node at `node` to the tensor

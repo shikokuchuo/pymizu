@@ -127,6 +127,20 @@ def _layout(x):
     return stream[3:]
 
 
+class _Producer:
+    def __init__(self, array, hook=None):
+        self._array = array
+        self._hook = hook
+
+    def __dlpack__(self, **kwargs):
+        if self._hook is not None:
+            self._hook()
+        return self._array.__dlpack__(**kwargs)
+
+    def __dlpack_device__(self):
+        return self._array.__dlpack_device__()
+
+
 # --- the two carriers --------------------------------------------------------
 
 
@@ -748,13 +762,59 @@ def test_foreign_carriers_and_nested_leaves():
         assert _tensor_ref(fp.recv(timeout=10)) is not None
         fh.send([small, "x", {"k": big, "v": _tensor_view(_layout(small))}])
         out = fp.recv(timeout=10)
-        assert torch.equal(out[0], small) and out[1] == "x"
+        assert torch.equal(out[0], small) and out[1].to_list() == ["x"]
         assert torch.equal(out[2]["k"], big)
         assert torch.equal(out[2]["v"], small)
         with pytest.raises(BufferError, match="detach"):
             fh.send(torch.ones(3, requires_grad=True))
         with pytest.raises(pymizu.DeclinedError, match=r"detach.* at x\[0\]"):
             fh.send([torch.ones(3, requires_grad=True)])
+    finally:
+        fh.destroy()
+        fp.destroy()
+
+
+@needs_torch
+def test_foreign_container_holds_tensors_in_one_region():
+    fh, fp = foreign_pair(CAPS_T)
+    try:
+        big = torch.arange(2 * _past("float32"), dtype=torch.float32)
+        wide = big.reshape(2, -1).t()
+        fh.send({"a": big, "b": [wide, torch.tensor(7), "x"]})
+        out = fp.recv(timeout=10)
+        ia, ib = _tensor_ref(out["a"]), _tensor_ref(out["b"][0])
+        assert _frame_names([ia, ib]) == {ia.split("[")[0]}
+        assert (ia[-3:], ib[-5:]) == ("[1]", "[2,1]")
+        assert torch.equal(out["a"], big)
+        assert torch.equal(out["b"][0], wide)
+        assert out["b"][1].item() == 7
+        # a received tensor in a container goes by value
+        fh.send([out["a"], 1])
+        again = fp.recv(timeout=10)
+        assert _frame_names([_tensor_ref(again[0])]) != {ia.split("[")[0]}
+        assert torch.equal(again[0], big)
+    finally:
+        fh.destroy()
+        fp.destroy()
+
+
+def test_container_changed_by_an_export_is_not_published():
+    fh, fp = foreign_pair(CAPS_T)
+    try:
+        exports = []
+        big = np.zeros((2, _past("float32")), dtype=np.float32)
+
+        def shrink_on_write():
+            exports.append(None)
+            if len(exports) == 2:
+                del x[1:]
+
+        x = [_Producer(big, shrink_on_write), _Producer(big)]
+        with pytest.raises(pymizu.MizuError, match="size/capacity"):
+            fh.send(x)
+        assert fp.recv(timeout=0) is pymizu.TIMEOUT
+        assert fh.send([_Producer(big), 1]) is None
+        assert fp.recv(timeout=10)[1] == 1
     finally:
         fh.destroy()
         fp.destroy()
@@ -959,6 +1019,25 @@ def test_spec_task_arguments(pool):
     ident = _tensor_ref(big)
     spec = pymizu.call("tests.helpers.tensor_refs", big, [big[:2]])
     assert pool.submit(spec).collect(timeout=30) == [ident, None]
+
+
+@needs_torch
+def test_spec_passes_one_large_tensor_by_region(pool):
+    big = torch.arange(2 * _past("float32"), dtype=torch.float32)
+    wide = big.reshape(2, -1).t()
+    for x in (big, wide, _Producer(big.numpy())):
+        spec = pymizu.call("tests.helpers.tensor_refs", x, 1.5)
+        ident, scalar = pool.submit(spec).collect(timeout=30)
+        assert ident is not None and "[" not in ident
+        assert scalar is None
+    spec = pymizu.call("tests.helpers.tensor_report", wide, k=torch.ones(2))
+    assert pool.submit(spec).collect(timeout=30) == [
+        ["Tensor", "torch.float32", list(wide.shape), float(wide.sum())],
+        ["Tensor", "torch.float32", [2], 2.0],
+    ]
+    # one checkout a stream: with two large tensors neither remainder fits
+    spec = pymizu.call("tests.helpers.tensor_refs", big, wide)
+    assert pool.submit(spec).collect(timeout=30) == [None, None]
 
 
 @needs_torch

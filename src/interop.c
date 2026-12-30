@@ -6446,6 +6446,25 @@ static void ixw_stdlib_timedelta(ixw *w, PyObject *obj) {
   ixe_difftime(w, &total, NULL, 1, 1e-6);
 }
 
+/* The record walk still takes candidates. */
+static int ixw_plan_open(const ixw *w) {
+  return w->plan != NULL && !w->plan_suppress && !w->churn &&
+    w->plan->ncand < IXP_PLAN_MAX;
+}
+
+static void ixw_plan_add(ixw *w, PyObject *obj, size_t start) {
+  if (w->decline) return;
+  w->plan->cand[w->plan->ncand] = obj;
+  w->plan->size[w->plan->ncand] = w->total - start;
+  w->plan->ncand++;
+}
+
+static void ixw_zc_ref(ixw *w, const mizu_shm *shm) {
+  w->zc_ref_size = 2 + (size_t) shm->name_len;
+  IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), shm->name,
+                             (uint32_t) shm->name_len));
+}
+
 /* The plan's SHM_VEC candidate: the frame_buf_write body (one MIZH
    layout write into the stream's single spill checkout, the
    producer-loan retain), then the ref leaf with the fresh region's name
@@ -6487,9 +6506,7 @@ static void ixw_zc_leaf(ixw *w, PyObject *obj) {
   memcpy(base + MIZU_HEADER_SIZE, v.buf, n);
   PyBuffer_Release(&v);
   mizu_stage_retain_zc(w->h, shm);
-  w->zc_ref_size = 2 + (size_t) shm->name_len;
-  IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), shm->name,
-                             (uint32_t) shm->name_len));
+  ixw_zc_ref(w, shm);
 }
 
 static void ixw_value(ixw *w, PyObject *obj);
@@ -6505,21 +6522,10 @@ static void ixw_ref(ixw *w, mizu_shm *shm, const char *id, uint32_t len) {
   w->ref_emitted = 1;
 }
 
-/* A tensor: an exact _TensorView, or a DLPack producer through its bound
-   __dlpack__ (NULL looks it up). In a task stream a live view's exact
-   bytes are the 0x13 leaf, anything else the 0x14 leaf by value. Each walk
-   consumes its own capsule. */
-static void ixw_tensor(ixw *w, PyObject *obj, PyObject *dlpack) {
-  if ((w->caps & MIZU_CAP_MIZT) == 0) {
-    ixw_decline(w, "a tensor needs a peer that reads tensors");
-    return;
-  }
-  mizu_py_tensor_src src;
-  const int built = mizu_py_tensor_view_check(obj) ?
-    mizu_py_tensor_src_view(obj, &src) :
-    mizu_py_tensor_src_dlpack(
-      obj, dlpack, mizu_py_torch_exact(obj) ? MIZU_TENSOR_HOME_TORCH : 0,
-      &src);
+/* 1 with src built, else the walk declines with the reason. */
+static int ixw_tensor_src(ixw *w, PyObject *obj, PyObject *dlpack,
+                          mizu_py_tensor_src *src) {
+  const int built = mizu_py_tensor_src_object(obj, dlpack, src);
   if (built > 0) {
     /* the producer's own refusal (torch names .detach()) is the reason */
     PyObject *exc = PyErr_GetRaisedException();
@@ -6529,18 +6535,48 @@ static void ixw_tensor(ixw *w, PyObject *obj, PyObject *dlpack) {
     ixw_decline(w, rs != NULL ? rs : "a tensor that does not export");
     Py_XDECREF(es);
     Py_DECREF(exc);
+  } else if (built < 0) {
+    ixw_decline(w, src->why);
+  }
+  return built == 0;
+}
+
+/* A tensor. In a task stream a live view's exact bytes are the 0x13 leaf;
+   anything else is the 0x14 leaf by value, recorded as a zero-copy
+   candidate past the gate. Each walk consumes its own capsule. */
+static void ixw_tensor(ixw *w, PyObject *obj, PyObject *dlpack) {
+  if ((w->caps & MIZU_CAP_MIZT) == 0) {
+    ixw_decline(w, "a tensor needs a peer that reads tensors");
     return;
   }
-  if (built < 0) {
-    ixw_decline(w, src.why);
-    return;
-  }
+  mizu_py_tensor_src src;
+  if (!ixw_tensor_src(w, obj, dlpack, &src)) return;
   mizu_py_tensor_ref ref;
-  if (w->refs && w->h != NULL && mizu_py_tensor_ref_id(&src, w->caps, &ref))
+  if (w->refs && w->h != NULL && mizu_py_tensor_ref_id(&src, w->caps, &ref)) {
     ixw_ref(w, ref.shm, ref.id, ref.len);
-  else
+  } else {
+    const int candidate = ixw_plan_open(w) &&
+      (uint64_t) src.span >= (uint64_t) mizu_py_zc_gate(w->inline_max);
+    if (candidate) w->dst = NULL;
+    const size_t start = w->total;
     IXW_PUT(w, mizu_py_tensor_ix_put(IXW_DST(w), &src));
+    if (candidate) ixw_plan_add(w, obj, start);
+  }
   mizu_py_tensor_src_clear(&src);
+}
+
+/* The plan's candidate when it is a tensor: one MIZT region. */
+static void ixw_zc_tensor(ixw *w, PyObject *obj) {
+  mizu_py_tensor_src src;
+  if (!ixw_tensor_src(w, obj, NULL, &src)) return;
+  const mizu_shm *shm = mizu_py_tensor_region_stage(&src, w->h);
+  mizu_py_tensor_src_clear(&src);
+  if (shm == NULL) {
+    w->abandon = 1;
+    w->decline = 1;
+    return;
+  }
+  ixw_zc_ref(w, shm);
 }
 
 /* The ref gate (inline in ixw_node ahead of the dispatch): a
@@ -6557,7 +6593,10 @@ static void ixw_node(ixw *w, PyObject *obj) {
   if (w->refs && obj != Py_None) {
     if (obj == w->zc_node && !w->zc_spent && w->h != NULL && !w->no_zc) {
       w->zc_spent = 1;
-      ixw_zc_leaf(w, obj);
+      if (PyObject_CheckBuffer(obj) && !mizu_py_tensor_view_check(obj))
+        ixw_zc_leaf(w, obj);
+      else
+        ixw_zc_tensor(w, obj);
       return;
     }
     if (w->h == NULL && Py_TYPE(obj) == &MizuIxRefType) {
@@ -6626,8 +6665,7 @@ static void ixw_node(ixw *w, PyObject *obj) {
        candidate is abandoned (selection follows the walk). */
     /* exact bytes stay the 0x05 bytes form at every size: a by-reference
        candidate would read back as a uint8 array — a size-dependent type */
-    if (w->plan != NULL && !w->plan_suppress && !w->churn &&
-        w->plan->ncand < IXP_PLAN_MAX && !PyBytes_CheckExact(obj) &&
+    if (ixw_plan_open(w) && !PyBytes_CheckExact(obj) &&
         PyObject_CheckBuffer(obj)) {
       Py_buffer v;
       if (PyObject_GetBuffer(obj, &v, PyBUF_ND | PyBUF_FORMAT) == 0) {
@@ -6641,11 +6679,7 @@ static void ixw_node(ixw *w, PyObject *obj) {
           w->plan_suppress = 1;
           ixw_value(w, obj);
           w->plan_suppress = 0;
-          if (!w->decline) {
-            w->plan->cand[w->plan->ncand] = obj;
-            w->plan->size[w->plan->ncand] = w->total - start;
-            w->plan->ncand++;
-          }
+          ixw_plan_add(w, obj, start);
           return;
         }
       } else {

@@ -4380,11 +4380,25 @@ def test_r_peer_echoes_nested_tensors(r_mizu):
     try:
         ch.send({"big": big, "rest": [torch.tensor(7)]})
         y = ch.recv(60)
+        assert _pymizu._tensor_ref(y["big"]).endswith("[1]")
         assert torch.equal(y["big"], big)
         assert type(y["rest"][0]) is torch.Tensor
         assert y["rest"][0].item() == 7
     finally:
         ch.close()
+
+
+def test_r_task_receives_a_large_tensor_by_region(r_mizu):
+    np = pytest.importorskip("numpy")
+    x = np.arange(40000, dtype=np.float32).reshape(200, 200)
+    with pymizu.Pool.create(1, launcher=r_mizu) as pool:
+        y = pool.submit(pymizu.call(source="x", x=_DLPackOnly(x))).collect(60)
+        first = _pymizu._tensor_ref(y)
+        assert first is not None
+        assert np.array_equal(np.asarray(y), x)
+        # the worker's result is the argument's region, not a second copy
+        again = pool.submit(pymizu.call(source="x", x=y)).collect(60)
+        assert _pymizu._tensor_ref(again) == first
 
 
 R_TORCH_IN_PLACE = """

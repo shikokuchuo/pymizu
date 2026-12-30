@@ -60,6 +60,10 @@ int mizu_py_tensor_src_dlpack(PyObject *obj, PyObject *meth, int home,
 int mizu_py_tensor_src_buffer(const Py_buffer *v, mizu_py_tensor_src *src);
 void mizu_py_tensor_src_adopt(mizu_py_tensor_src *src, const Py_buffer *v);
 int mizu_py_tensor_src_view(PyObject *view, mizu_py_tensor_src *src);
+/* An exact _TensorView, or a DLPack producer through its bound __dlpack__
+   (NULL looks it up). */
+int mizu_py_tensor_src_object(PyObject *obj, PyObject *dlpack,
+                              mizu_py_tensor_src *src);
 void mizu_py_tensor_src_clear(mizu_py_tensor_src *src);
 void mizu_py_tensor_src_fill(uint8_t *dst, const mizu_py_tensor_src *src);
 
@@ -72,6 +76,11 @@ mizu_py_stage_rc mizu_py_tensor_stage(const mizu_py_tensor_src *src,
 
 /* The 0x14 leaf of an 'I' stream: a NULL dst sizes. */
 size_t mizu_py_tensor_ix_put(uint8_t *dst, const mizu_py_tensor_src *src);
+
+/* src as one MIZT region in the stage's spill checkout, retained. NULL with
+   nothing checked out on a decline. */
+mizu_shm *mizu_py_tensor_region_stage(const mizu_py_tensor_src *src,
+                                      mizu_handle *h);
 
 /* The region-backed views with elements that are alive in this process. */
 size_t mizu_py_tensor_live(void);
