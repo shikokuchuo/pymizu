@@ -1536,9 +1536,34 @@ typedef enum {
   PYMIZU_FN_PICKLED = 1
 } mizu_py_fn_kind;
 
+/* The numpy row's form byte: 1 a 0-d ndarray, 0 a scalar (numpy scalars
+   and exotic 0-d exporters alike). The buffer probe's cached ndarray
+   type serves the check — one pointer compare, no import. */
+static int np0_form(PyObject *obj) {
+  buffer_types_probe();
+  return mizu_np_ndarray != NULL &&
+         PyObject_TypeCheck(obj, mizu_np_ndarray) != 0;
+}
+
+/* A temporal numpy scalar exports its bytes as uint8: the byte view is not
+   the value. */
+static int buf_is_temporal(PyObject *obj, const Py_buffer *v) {
+  return v->format != NULL && v->format[0] == 'B' &&
+    mizu_py_np_temporal(obj) != 0;
+}
+
+static void np0_put(uint8_t **p, PyObject *obj, const Py_buffer *v, int type) {
+  *(*p)++ = PYMIZU_TAG_NUMPY;
+  *(*p)++ = (uint8_t) type;
+  *(*p)++ = (uint8_t) np0_form(obj);
+  memcpy(*p, v->buf, (size_t) v->len);
+  *p += v->len;
+}
+
 enum {
   PYMIZU_BUFREF_HDR = 11,
   PYMIZU_BUFFER_HDR = 10,
+  PYMIZU_NUMPY_HDR = 3,
   PYMIZU_FRAMEREF_HDR = 10,
   PYMIZU_TENSORREF_HDR = 3,
   PYMIZU_REGION_HDR = 3   /* the magic, the tag and the name length */
@@ -1546,6 +1571,7 @@ enum {
 
 typedef enum {
   FRAME_LEAF_BUFFER,   /* the open view, held from the size pass on */
+  FRAME_LEAF_NUMPY,    /* a numpy scalar or 0-d array: its open view */
   FRAME_LEAF_TENSOR,   /* a tensor's bytes */
   FRAME_LEAF_FRAME,    /* a Frame's columns */
   FRAME_LEAF_RELAY,    /* a live view's identifier */
@@ -1622,6 +1648,7 @@ static void frame_plan_clear(frame_plan *fp) {
     frame_leaf *leaf = &fp->leaves[i];
     switch (leaf->kind) {
     case FRAME_LEAF_BUFFER:
+    case FRAME_LEAF_NUMPY:
       PyBuffer_Release(&leaf->u.view);
       break;
     case FRAME_LEAF_TENSOR:
@@ -1755,13 +1782,16 @@ static int frame_buf_size(PyObject *o, frame_plan *fp) {
   }
   /* a failed add is a decline, not the task's error: the pickle fallback
      restages */
-  frame_leaf *leaf = type == 0 || (size_t) v.len > (SIZE_MAX >> 9) ?
-    NULL : frame_leaf_add(fp, o, FRAME_LEAF_BUFFER);
+  const int np0 = v.ndim == 0;
+  frame_leaf *leaf = type == 0 || buf_is_temporal(o, &v) ||
+      (size_t) v.len > (SIZE_MAX >> 9) ? NULL :
+    frame_leaf_add(fp, o, np0 ? FRAME_LEAF_NUMPY : FRAME_LEAF_BUFFER);
   if (leaf == NULL) {
     PyBuffer_Release(&v);
     return -1;
   }
   leaf->u.view = v;
+  if (np0) fp->sz += PYMIZU_NUMPY_HDR + (uint64_t) v.len;
   return 0;
 }
 
@@ -1866,6 +1896,7 @@ static int frame_settle(frame_plan *fp) {
       span = frame_data_size(((MizuFrame *) leaf->obj)->fc);
       nframes++;
       break;
+    case FRAME_LEAF_NUMPY:
     case FRAME_LEAF_RELAY:
     case FRAME_LEAF_NAMED:
       continue;
@@ -2010,6 +2041,14 @@ static int frame_buf_write(uint8_t **p, const uint8_t *end,
   codec_put64(p, (uint64_t) n);
   memcpy(*p, v->buf, n);
   *p += n;
+  return 0;
+}
+
+static int frame_np0_write(uint8_t **p, const uint8_t *end, PyObject *o,
+                           const Py_buffer *v) {
+  if (!codec_write_fits(*p, end, PYMIZU_NUMPY_HDR + (uint64_t) v->len))
+    return -1;
+  np0_put(p, o, v, wire_type_of(v));
   return 0;
 }
 
@@ -2180,6 +2219,8 @@ static int frame_flat_write(uint8_t **p, const uint8_t *end, PyObject *o,
   case FRAME_LEAF_BUFFER:
     return solo ? frame_bufref_write(p, end, &leaf->u.view, fp, h) :
       frame_buf_write(p, end, &leaf->u.view);
+  case FRAME_LEAF_NUMPY:
+    return frame_np0_write(p, end, o, &leaf->u.view);
   case FRAME_LEAF_TENSOR:
     return shared ? frame_entry_write(p, end) :
       frame_tensor_write(p, end, leaf->u.src);
@@ -2849,15 +2890,6 @@ static int arrow_probe_skip(PyObject *obj) {
          tp == &PyBool_Type || tp == &PyBytes_Type || tp == &PyComplex_Type;
 }
 
-/* The numpy row's form byte: 1 a 0-d ndarray, 0 a scalar (numpy scalars
-   and exotic 0-d exporters alike). The buffer probe's cached ndarray
-   type serves the check — one pointer compare, no import. */
-static int np0_form(PyObject *obj) {
-  buffer_types_probe();
-  return mizu_np_ndarray != NULL &&
-         PyObject_TypeCheck(obj, mizu_np_ndarray) != 0;
-}
-
 /* A 0-d buffer of an identity dtype (a numpy scalar or 0-d array): the
    codec's numpy row — magic, tag, wire type, form, the element bytes — so
    the value crosses exactly, not as the RAWVEC read's 1-D length-1
@@ -2868,13 +2900,11 @@ static mizu_py_stage_rc stage_np0(PyObject *obj, const Py_buffer *v, int type,
                                   uint32_t inline_max, mizu_handle *h) {
   size_t elt = mizu_type_elt_size(type);
   if (elt == 0 || (size_t) v->len != elt) return PY_STAGE_DECLINE;
-  uint8_t row[4 + 16];
-  row[0] = MIZU_PYMIZU_CODEC_MAGIC;
-  row[1] = PYMIZU_TAG_NUMPY;
-  row[2] = (uint8_t) type;
-  row[3] = (uint8_t) np0_form(obj);
-  memcpy(row + 4, v->buf, elt);
-  return stage_bytes(row, 4 + elt, hdr, payload, inline_max, h);
+  uint8_t row[1 + PYMIZU_NUMPY_HDR + 16];
+  uint8_t *p = row;
+  *p++ = MIZU_PYMIZU_CODEC_MAGIC;
+  np0_put(&p, obj, v, type);
+  return stage_bytes(row, (size_t) (p - row), hdr, payload, inline_max, h);
 }
 
 #define PYMIZU_BUNDLE_FORM_SELF_CONTAINED 0
@@ -3186,11 +3216,9 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
           const cvt_row *row = v.ndim <= 1 ?
             cvt_for_buffer(v.format, v.itemsize) : NULL;
           const int type = mizu_py_wire_type_of_row(row);
-          /* a temporal numpy scalar exports its bytes as uint8: the byte
-             view is not the value — leave the buffer tiers entirely so
-             the 'I' writer (foreign) or pickle (same-language) sees it */
-          const int temporal = type != 0 && v.format != NULL &&
-            v.format[0] == 'B' && mizu_py_np_temporal(obj) != 0;
+          /* leave the buffer tiers entirely, so the 'I' writer (foreign) or
+             pickle (same-language) sees the value */
+          const int temporal = type != 0 && buf_is_temporal(obj, &v);
           if (type != 0 && !temporal) {
             if (v.ndim == 0 && !foreign)
               rc = stage_np0(obj, &v, type, hdr, payload, inline_max, h);

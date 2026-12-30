@@ -302,6 +302,9 @@ small `Frame` with nothing past the gate, a past-the-gate buffer of another
 type (`array.array`, `memoryview`) that would have to share, a peer without
 `MIZU_CAP_MIZT`, and a declined checkout all pickle the whole task.
 
+A task's numpy scalar or 0-d array is always inline, as the codec's numpy
+row. A temporal scalar pickles the task: its buffer is bytes, not the value.
+
 The reader (`codec_reader`) opens the region once and wraps every entry under
 one loan, and rejects a stream that leaves entries unread. The region lives
 until the last view of any entry is gone: a worker that keeps one small

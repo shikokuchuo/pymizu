@@ -21,6 +21,7 @@ from tests.helpers import (
     array_sum,
     chan_pair,
     echo,
+    first_leaves,
     frame_and_buffer,
     frames_report,
     identity,
@@ -248,6 +249,38 @@ def test_size_pass_view_carried_into_write(pool):
 def test_container_with_buffer_leaves(pool):
     out = pool.submit(sum_mixed, [np.arange(4.0), 5]).collect(timeout=5)
     assert out == 11.0
+
+
+@pytest.mark.parametrize(
+    "x",
+    [
+        np.float64(3),
+        np.float32(3),
+        np.int32(3),
+        np.int64(3),
+        np.uint8(3),
+        np.int8(3),
+        np.bool_(True),
+        np.complex128(1 + 2j),
+        np.datetime64("2026-01-02"),
+        np.timedelta64(5, "s"),
+        np.array(3.0),
+        np.array(3, dtype=np.int64),
+        np.array(3, dtype=np.uint8),
+    ],
+    ids=lambda x: f"{type(x).__name__}-{x.dtype}",
+)
+def test_numpy_scalar_args_keep_type_and_shape(pool, x):
+    big = np.zeros((2, _pymizu.MIZU_ZC_FLOOR))
+    args = (x, [x], {"k": x}, big)
+    for got in (
+        pool.submit(identity, x).collect(timeout=15),
+        pool.submit(identity, [x]).collect(timeout=15)[0],
+        *pool.submit(first_leaves, *args).collect(timeout=15),
+    ):
+        assert type(got) is type(x)
+        assert (got.dtype, got.shape) == (x.dtype, ())
+        assert got == x
 
 
 def test_many_buffer_leaves(pool):

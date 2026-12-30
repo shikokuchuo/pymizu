@@ -112,6 +112,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Pool.submit()` now runs the intended callable when a function's module or
   qualified name has been changed. Cloudpickle's by-value registration is
   also honored when submitting functions.
+- Numpy scalars and 0-d arrays passed to `Pool.submit()` now reach the task
+  unchanged. They arrived as one-element arrays, and `np.datetime64` and
+  `np.timedelta64` values as arrays of raw bytes.
 - Python channel and task round trips now preserve `bytearray` values as
   writable `bytearray` objects.
 - Malformed incoming payloads are now rejected cleanly instead of being

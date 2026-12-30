@@ -479,6 +479,10 @@ class BufferFailAfterFirst:
         view.release()
 
 
+def first_leaves(x, xs, d, big):
+    return pickle.loads(pickle.dumps((x, xs[0], d["k"])))
+
+
 def two_buffers(a, b):
     """Two buffer arguments' arrival forms: read-only flags and sums."""
     return (

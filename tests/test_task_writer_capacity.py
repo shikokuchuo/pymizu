@@ -37,7 +37,11 @@ def test_task_frame_fill_capacity_canaries(fn):
 @pytest.mark.parametrize("big", [False, True], ids=["inline", "shared"])
 def test_leaf_stream_fill_capacity_canaries(big):
     n = _pymizu.MIZU_ZC_FLOOR if big else 6
-    args = (np.zeros((2, n), dtype=np.int16), np.arange(4.0), [b"x", None])
+    args = (
+        np.zeros((2, n), dtype=np.int16),
+        np.arange(4.0),
+        [b"x", np.float64(1)],
+    )
     h = raw_pool()
     try:
         frame = _pymizu._task_frame(echo, args, {"k": np.float32([[1.5]])})
