@@ -522,6 +522,16 @@ mizu_py_stage_rc pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
                                          uint8_t *payload, uint32_t inline_max,
                                          mizu_handle *h, uint32_t peer_caps);
 
+/* A Frame opened once for a node of a region that holds more than it: sized,
+   then written at a 64-byte-aligned offset. The Frame outlives the node.
+   open returns NULL when the Frame has no list layout (a complex column),
+   and write -1 on a decline; neither leaves an exception set. */
+typedef struct mizu_py_frame_node mizu_py_frame_node;
+mizu_py_frame_node *pymizu_frame_node_open(PyObject *obj, uint32_t caps);
+size_t pymizu_frame_node_size(const mizu_py_frame_node *node);
+int pymizu_frame_node_write(const mizu_py_frame_node *node, uint8_t *dst);
+void pymizu_frame_node_close(mizu_py_frame_node *node);
+
 /* The REF emit shared by the whole-view re-sends and the provenance
    match: REFHELD OR'd, the region name the payload. 0 staged, -1 the name
    cannot ride the payload. */
@@ -782,6 +792,12 @@ int pymizu_tree_ref_path(const uint8_t *base, size_t size, const char *path,
 PyObject *pymizu_tree_walk_path_depth(PyObject *owner, PyObject *loan,
                                       const uint8_t *base, size_t size,
                                       const char *path, unsigned depth);
+
+/* Entry i of a list layout, which must be a Frame's node: NULL with nothing
+   set when it is a list of another shape. */
+PyObject *pymizu_tree_frame_element(PyObject *owner, PyObject *loan,
+                                    const uint8_t *base, size_t size,
+                                    int64_t i);
 
 /* The REF staging helper's Frame half: the region loan anchor of a
    Frame that is its region's root, NULL for anything else (a copy-backed

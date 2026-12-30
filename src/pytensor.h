@@ -110,12 +110,6 @@ mizu_py_stage_rc mizu_py_tensor_stage_relay(PyObject *obj, mizu_slot_hdr *hdr,
                                             uint32_t inline_max,
                                             mizu_handle *h, uint32_t caps);
 
-/* A flat MIZL whose n directory entries are tensor leaves in order: the
-   exact region size (0 on overflow), then the write into a ZC checkout. */
-size_t mizu_py_tensor_pack_size(mizu_py_tensor_src *const *srcs, size_t n);
-int mizu_py_tensor_pack_write(uint8_t *base, size_t size,
-                              mizu_py_tensor_src *const *srcs, size_t n);
-
 /* The region-backed view over a validated layout inside owner's mapping.
    With loan NULL the view takes over the caller's counted add on success;
    with a loan it holds the tree's anchor. NULL with an exception. */

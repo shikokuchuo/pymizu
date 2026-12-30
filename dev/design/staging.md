@@ -106,35 +106,10 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    cloudpickle by-value registration on its module or a parent) or its own
    protocol-4 pickle. The registry is queried only when cloudpickle is
    already loaded. Args/kwargs are codec
-   scalars, None, one flat container level, or buffer leaves — inline
-   bytes, or past the zc floor a SHM_VEC region named by a BUFREF leaf
-   (at most one region leaf per frame, the stream then inline-only:
-   the core's staging seam holds a single spill checkout). An exact
-   `bytearray` leaf declines the frame so the whole task tuple pickles. A
-   BUFREF argument arrives as a read-only view. An exact `Frame` leaf (the
-   same nesting rule) past the zc floor stages as a FRAMEREF leaf
-   (`PYMIZU_TAG_FRAMEREF` 'F': the region's SHM_VEC aux verbatim, then
-   the name) — `pymizu_frame_stage_mizl` writes one MIZL region into
-   the same single checkout (the shared `fp->ref` budget), the size
-   pass gating on `frame_data_size`'s column-body lower bound
-   (interop_frame.c, declared in pyframe.h); a below-floor frame,
-   churn, a declined write (a complex column has no Arrow export), or
-   a second region-sized leaf sends the whole tuple to pickle. The
-   read arm rides `read_shm_vec` (a region-backed Frame, the
-   `ctx->gone` discipline); an adopted (from_arrow) Frame needs no
-   special casing. A region-backed Frame that is its region's root
-   (`mizu_py_frame_loan_borrowed`; `MizuFrame.loan_root` — a frame nested in a
-   received list tree shares the tree's region and never goes by name,
-   here or at the top-level REF) stages by name instead: the same leaf
-   with aux 0 and the region's own name (the REF read's wrap, no
-   cross-check), REFHELD marked at emit. It takes no checkout, so it
-   spends no `fp->ref` budget and the stream may spill; the stage pins
-   the task tuple (`mizu_stage_pin`, released by `py_drop` at the
-   submitter's next submit once the task is collected, or cancelled with
-   no worker holding it, or at teardown) and stamps no keeperless claim,
-   so the region cannot
-   recycle under a name in flight. Tensor leaves, and the one list-layout
-   region a frame's fresh tensors share, are under Tensors below.
+   scalars, None, one flat container level, buffer leaves, `Frame`s or
+   tensors; the forms and the verdict are under Task frames below. An exact
+   `bytearray` leaf, or anything else outside that set, declines the frame so
+   the whole task tuple pickles.
 8. `_MapResult` (the map runner result marker, a tuple subclass built
    only through the `_map_result` / `_batch_result` factories — the
    `_TaskFrame` pattern; the stage hook sits ahead of the foreign
@@ -261,33 +236,6 @@ before REFHELD is set. The sender's object is pinned with `mizu_stage_pin`
 until consumer-done, so dropping it right after the send cannot release the
 region before the receiver's own count lands.
 
-Task frames carry a tensor leaf in one of three forms: `PYMIZU_TAG_TENSOR`,
-one MIZT layout inline; `PYMIZU_TAG_TENSORREF`, a u8 home as in the REF's aux, a u8
-length and a live view's identifier; or an entry of the frame's shared region by position,
-`PYMIZU_TAG_TENSORSET` (a u8 length and the region name) for the first and
-the bare tag `PYMIZU_TAG_TENSORNEXT` for each later one. All are gated on the
-capability word of the frame's reader (`frame_reader_caps`). The plan keeps
-its buffer and tensor leaves in one array (`frame_leaf`) that the write pass
-walks in the same order.
-
-- The size pass parks each fresh tensor's source on the plan. The first fresh
-  leaf past the zc gate claims the frame's single checkout. The verdict is
-  settled once every leaf is seen: when a leaf claimed the checkout and the
-  by-position stream fits inline, every fresh tensor of the frame, large or
-  small, is written into one flat list-layout region of tensor leaves
-  (`mizu_py_tensor_pack_write`). Otherwise every fresh tensor is inline and
-  the stream may spill.
-- A BUFREF or FRAMEREF leaf competes for the same checkout: whichever kind is
-  planned first holds it, and a region-sized leaf of the other kind rejects
-  the frame to pickle. So two large n-D arrays share one region while two
-  large 1-D float64 arrays still pickle.
-- A live view's bytes are written by identifier (REFHELD, the frame pinned)
-  and take no checkout.
-- The reader (`codec_reader`) opens the region once and wraps every entry
-  under one loan. The region lives until the last view of any tensor in it is
-  gone: a worker that keeps one small tensor from a task keeps the whole
-  region.
-
 The 'I' writer (`ixw_tensor`) exports a nested tensor once per walk and emits
 a 0x14 leaf by value or, in a task stream, a live view's bytes as a 0x13 ref.
 Past the zc gate a by-value tensor is also a candidate for the task stream's
@@ -298,6 +246,64 @@ The layout tree writer in `src/layout.c` writes a tensor in a foreign list,
 tuple or dict as a tensor leaf (`leaf_tensor`), so the tree needs
 `MIZU_CAP_MIZT`. Each pass exports the tensor again. A live view in a tree is
 written by value.
+
+## Task frames
+
+The size pass (`frame_size`) parks every non-scalar leaf on the plan
+(`frame_leaf`, in leaf order) with the object it saw, and `frame_settle`
+picks the form once all of them are known. The write pass walks the same
+objects: a leaf that is not the planned one abandons the stage, so a list
+changed by a tensor's `__dlpack__` never publishes a mixed stream.
+
+Leaves that take no region:
+
+- `PYMIZU_TAG_TENSORREF`: a u8 home as in the REF's aux, a u8 length and a
+  live view's identifier.
+- `PYMIZU_TAG_FRAMEREF` with aux 0: the name of a region whose root is the
+  `Frame` (`MizuFrame.loan_root`). A `Frame` nested in a received tree or a
+  shared region is not a root and goes by value.
+
+Both set REFHELD at emit and pin the leaf objects themselves
+(`frame_pins`), not the container, which the sender may change after the
+send. The pin is released at consumer-done, after the reader's own count has
+landed. A pinned stream makes no keeperless claim.
+
+The other leaves (buffers, tensor sources, `Frame`s) settle into one form.
+Past the gate means a data span of at least `max(inline_max, MIZU_ZC_FLOOR)`.
+
+| Form | When | Stream |
+|---|---|---|
+| inline | no leaf past the gate, or churn | `PYMIZU_TAG_BUFFER` and `PYMIZU_TAG_TENSOR` leaves carry their bytes; the stream may spill |
+| solo | exactly one leaf past the gate, a buffer or a `Frame`, no other fresh `Frame`, and the stream fits the slot | a `PYMIZU_TAG_BUFREF` or `PYMIZU_TAG_FRAMEREF` leaf names its own region, which stays re-sendable by name; other leaves inline |
+| shared | anything else past the gate | one list-layout region (`frame_region_write`) |
+
+The stage holds one checkout, which is why there is one region per payload.
+A shared region's directory, in order:
+
+1. The stream, as raw bytes, when it does not fit the slot beside the
+   region's name.
+2. Every tensor source, every fresh `Frame` and every buffer past the gate,
+   in leaf order. A tensor is a tensor leaf. A `Frame` is a complete nested
+   list-layout node (`pymizu_frame_node_open`, `mizu_arrow_write`) whose
+   entry has no attributes of its own. A buffer must be an exact `ndarray`
+   and becomes a tensor leaf with the numpy home, so it arrives writable,
+   where a BUFREF argument is a read-only view.
+
+The slot then holds the magic, `PYMIZU_TAG_REGION`, a u8 length and the
+region name, then the stream. No bytes behind the name means entry 0 holds
+the stream. Each region leaf is the bare tag `PYMIZU_TAG_ENTRY` and takes the
+next entry. The prefix is legal only behind the magic, so a stream cannot
+open a second region or name its own.
+
+A `Frame` has no inline form, and one with a complex column no list layout; a
+small `Frame` with nothing past the gate, a past-the-gate buffer of another
+type (`array.array`, `memoryview`) that would have to share, a peer without
+`MIZU_CAP_MIZT`, and a declined checkout all pickle the whole task.
+
+The reader (`codec_reader`) opens the region once and wraps every entry under
+one loan, and rejects a stream that leaves entries unread. The region lives
+until the last view of any entry is gone: a worker that keeps one small
+tensor from a task keeps the whole region.
 
 ## Labeled strings
 

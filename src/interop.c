@@ -5164,6 +5164,14 @@ PyObject *pymizu_tree_wrap(PyObject *owner, PyObject *loan,
                                 attrs_size, 0);
 }
 
+PyObject *pymizu_tree_frame_element(PyObject *owner, PyObject *loan,
+                                    const uint8_t *base, size_t size,
+                                    int64_t i) {
+  PyObject *out = tree_element(owner, loan, base, size, i, 0);
+  if (out != NULL && Py_TYPE(out) != &MizuFrameType) Py_CLEAR(out);
+  return out;
+}
+
 PyObject *pymizu_tree_walk_path_depth(PyObject *owner, PyObject *loan,
                                       const uint8_t *base, size_t size,
                                       const char *path, unsigned depth) {
@@ -7571,6 +7579,49 @@ mizu_py_stage_rc pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
   int rc = ixs_run_frame_mizl(&x, hdr, payload, inline_max, h, peer_caps);
   ixs_free(&x);
   return (mizu_py_stage_rc) rc;
+}
+
+/* Never moved: x points into itself (cols_stash) and at one. */
+struct mizu_py_frame_node {
+  ixs x;
+  ArrowArray one;
+  ixs_mizl m;
+  mizu_arrow *ar;
+};
+
+mizu_py_frame_node *pymizu_frame_node_open(PyObject *obj, uint32_t caps) {
+  mizu_py_frame_node *node = malloc(sizeof *node);
+  if (node == NULL) return NULL;
+  if (ixs_frame_cached(obj, &node->x, &node->one) < 0) {
+    free(node);
+    return NULL;
+  }
+  node->ar = ixs_mizl_open(&node->x, caps, &node->m);
+  if (node->ar == NULL) {
+    pymizu_frame_node_close(node);
+    PyErr_Clear();
+    return NULL;
+  }
+  return node;
+}
+
+size_t pymizu_frame_node_size(const mizu_py_frame_node *node) {
+  return mizu_arrow_size(node->ar);
+}
+
+int pymizu_frame_node_write(const mizu_py_frame_node *node, uint8_t *dst) {
+  mizu_arrow_warn warn;
+  mizu_arrow_write(node->ar, dst, &warn);
+  if (mizu_py_cvt_warn(&warn, MIZU_LANG_PYTHON) == 0) return 0;
+  PyErr_Clear();
+  return -1;
+}
+
+void pymizu_frame_node_close(mizu_py_frame_node *node) {
+  if (node == NULL) return;
+  ixs_mizl_close(&node->m);
+  ixs_free(&node->x);
+  free(node);
 }
 
 // The Frame.from_arrow builder (pyshmframe.h) --------------------------------------

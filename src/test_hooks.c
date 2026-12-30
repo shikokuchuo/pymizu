@@ -11,7 +11,7 @@ static const char *const sites[] = {
   "stage-bytes-spill", "stage-alignment", "frame-i32-limit",
   "frame-i32-cumulative", "pv-stage-gate",
   "pv-unregister-defer", "pv-last-hit-destroy", "pv-match-cols",
-  "pv-hits-release", "recv-avail", "view-protect"
+  "pv-hits-release", "recv-avail", "view-protect", "region-write"
 };
 extern int mizu_stage_bytes_test_fail;
 extern int (*mizu_view_protect_test_hook)(void *, size_t);

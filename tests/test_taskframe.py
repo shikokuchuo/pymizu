@@ -367,15 +367,14 @@ def test_small_frame_arg_pickles(pool):
     assert head["s"] == [None, "s1", "s2"]
 
 
-def test_frame_args_one_region_budget(pool):
-    # one staging checkout per task: a second region-sized argument (a
-    # second frame, or a big buffer) sends the whole task down the pickle
-    # path — every argument a copy, values exact
+def test_frame_args_share_one_region(pool):
+    before = _pymizu._pickle_dump_count()
     r1, r2 = pool.submit(frames_report, big_frame(), big_frame()).collect(
         timeout=10
     )
-    assert r1[0]["i"] != "_ShmView" and r2[0]["i"] != "_ShmView"
-    assert math.isnan(r1[1]["i"][0]) and r1[1]["i"][1:] == [1.0, 2.0]
+    assert _pymizu._pickle_dump_count() == before
+    assert r1[0]["i"] == r2[0]["i"] == "_ShmView"
+    assert r1[1]["i"] == [-(2**31), 1, 2]
     assert r2[1]["s"] == [None, "s1", "s2"]
 
 
@@ -398,20 +397,21 @@ def test_large_string_frame_arg(pool):
     assert head["s"] == ["x" * 100] * 3
 
 
-def test_two_buffer_leaves_one_region_budget(pool):
-    # a second region-sized buffer leaf inside a flat container declines:
-    # the whole task tuple pickles, values exact on the copies
+def test_two_buffer_leaves_share_one_region(pool):
+    before = _pymizu._pickle_dump_count()
     a = np.arange(past_floor(np.float64), dtype=np.float64)
     b = np.arange(past_floor(np.float64), dtype=np.float64) * 2
     out = pool.submit(sum_pair, [a, b]).collect(timeout=10)
+    assert _pymizu._pickle_dump_count() == before
     assert out == float(a.sum() + b.sum())
 
 
-def test_two_buffer_leaves_dict_one_region_budget(pool):
-    # the dict container arm of the same size-pass decline
+def test_two_buffer_leaves_in_a_dict_share_one_region(pool):
+    before = _pymizu._pickle_dump_count()
     a = np.arange(past_floor(np.float64), dtype=np.float64)
     b = np.arange(past_floor(np.float64), dtype=np.float64) * 2
     out = pool.submit(sum_dict, {"a": a, "b": b}).collect(timeout=10)
+    assert _pymizu._pickle_dump_count() == before
     assert out == float(a.sum() + b.sum())
 
 
@@ -427,9 +427,9 @@ def test_container_leaf_buffer_decline_pickles(pool):
     (backing, head), writable, total = pool.submit(
         frame_and_buffer, big_frame(), a
     ).collect(timeout=10)
-    assert backing["i"] != "_ShmView" and writable is False
+    assert backing["i"] == "_ShmView" and writable is False
     assert total == float(a.sum())
-    assert math.isnan(head["i"][0]) and head["i"][1:] == [1.0, 2.0]
+    assert head["i"] == [-(2**31), 1, 2]
 
 
 def test_frame_arg_from_arrow_adopted(pool):

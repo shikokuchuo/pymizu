@@ -378,52 +378,6 @@ mizu_py_stage_rc mizu_py_tensor_stage(const mizu_py_tensor_src *src,
   return stage_stream(src, hdr, payload, inline_max, h);
 }
 
-static int pack_align(size_t n, size_t *out) {
-  if (n > SIZE_MAX - 63) return 0;
-  *out = (n + 63) & ~(size_t) 63;
-  return 1;
-}
-
-size_t mizu_py_tensor_pack_size(mizu_py_tensor_src *const *srcs, size_t n) {
-  size_t total;
-  if (n > (size_t) INT32_MAX ||
-      !pack_align(MIZU_MIZL_ENTRY_OFF(n), &total))
-    return 0;
-  for (size_t i = 0; i < n; i++) {
-    size_t leaf;
-    if (!pack_align(srcs[i]->total, &leaf) || leaf > SIZE_MAX - total)
-      return 0;
-    total += leaf;
-  }
-  return total;
-}
-
-int mizu_py_tensor_pack_write(uint8_t *base, size_t size,
-                              mizu_py_tensor_src *const *srcs, size_t n) {
-  if (mizu_py_tensor_pack_size(srcs, n) != size || size == 0) return -1;
-  size_t cur = (MIZU_MIZL_ENTRY_OFF(n) + 63) & ~(size_t) 63;
-  for (size_t i = 0; i < n; i++) {
-    const mizu_py_tensor_src *s = srcs[i];
-    const int64_t ent[2] = { (int64_t) cur, (int64_t) s->total };
-    const int32_t tag[2] = { MIZU_TYPE_TENSOR, 0 };
-    uint8_t *e = base + MIZU_MIZL_ENTRY_OFF(i);
-    memcpy(e + MIZU_MIZL_DATA_OFFSET_OFF, ent, sizeof ent);
-    memcpy(e + MIZU_MIZL_SEXPTYPE_OFF, tag, sizeof tag);
-    memcpy(e + MIZU_MIZL_LENGTH_OFF, &s->numel, 8);
-    uint8_t *data = (uint8_t *) mizu_mizt_write(base + cur, &s->desc);
-    if (data == NULL) return -1;
-    mizu_py_tensor_src_fill(data, s);
-    cur += (s->total + 63) & ~(size_t) 63;
-  }
-  const uint32_t magic = MIZU_MAGIC_LIST;
-  const int32_t n32 = (int32_t) n;
-  const int64_t attrs[2] = { (int64_t) cur, 0 };
-  memcpy(base, &magic, 4);
-  memcpy(base + MIZU_MIZL_COUNT_OFF, &n32, 4);
-  memcpy(base + MIZU_MIZL_ATTRS_OFF, attrs, sizeof attrs);
-  return 0;
-}
-
 // The live-view table ------------------------------------------------------------
 
 /* Region-backed views by data pointer, so a tensor or array over a view's

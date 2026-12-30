@@ -66,6 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   array over shared memory. Several such arrays and tensors in one
   `Pool.submit()` call share one shared-memory region, which stays allocated
   while a worker keeps any of them.
+- Faster `Pool.submit()` calls with more than one large array or `Frame`
+  argument, or with one beside a callable defined in `__main__` or another
+  long argument. The large arguments no longer pickle and are read in place.
 - Faster channel and `Pool.submit()` round trips for NumPy arrays, pandas
   DataFrames, and similar objects. Received data is writable. Older workers
   reject the new task format with a standard task error.

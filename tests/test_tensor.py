@@ -2,7 +2,9 @@
 relay, the numpy home, the task-frame leaves and their shared region, the
 ``_TensorView`` exports, and the wrap policy."""
 
+import array
 import ctypes
+import functools
 import gc
 import os
 import pathlib
@@ -977,13 +979,28 @@ def test_many_tensors_share_one_region(pool):
 
 
 @needs_torch
-def test_tensors_past_the_inline_budget_ride_the_stream(pool):
+def test_long_stream_joins_the_shared_region(pool):
     big = torch.arange(_past("float32"), dtype=torch.float32)
     filler = bytes(1 << 16)
     before = _pickle_dump_count()
     out = pool.submit(tensor_refs, filler, big, big[:2]).collect(timeout=30)
     assert _pickle_dump_count() == before
-    assert out == [None] * 3
+    assert len(_frame_names(out[1:])) == 1
+    # entry 1 holds the stream
+    assert out[0] is None and [i[-3:] for i in out[1:]] == ["[2]", "[3]"]
+    report = pool.submit(tensor_report, big, k=np.full(3000, 2, "uint8"))
+    assert [row[3] for row in report.collect(timeout=30)] == [
+        float(big.sum()),
+        6000.0,
+    ]
+
+
+def test_long_stream_without_a_region_leaf_spills_alone(pool):
+    small = np.ones((2, 2), dtype=np.float32)
+    before = _pickle_dump_count()
+    out = pool.submit(tensor_refs, bytes(1 << 16), small).collect(timeout=30)
+    assert _pickle_dump_count() == before
+    assert out == [None, None]
 
 
 @needs_torch
@@ -1000,18 +1017,142 @@ def test_relays_buffers_and_shared_tensors_keep_their_order(pool):
     assert [row[3] for row in out] == [6.0, 0.0, total, 2.0 * n, 3.0, total]
 
 
-def test_buffer_region_and_tensor_region_do_not_share(pool):
-    # one checkout per frame: a second region-sized leaf of the other kind
-    # leaves the whole tuple to pickle
+@pytest.mark.parametrize("dtype", ["float64", "int32", "uint8", "complex128"])
+def test_vector_beside_a_tensor_is_a_writable_entry(pair, dtype):
+    h, p = pair
+    vec = np.arange(_past(dtype)).astype(dtype)
+    big = np.ones((2, _past("float32")), dtype=np.float32)
+    small = np.arange(3.0)
+    before = _pickle_dump_count()
+    assert h.send(_task_frame(len, (small, vec, big), {})) is None
+    _, args, _ = p.recv(timeout=10)
+    assert _pickle_dump_count() == before
+    assert np.array_equal(args[0], small) and _tensor_ref(args[0]) is None
+    assert args[1].dtype == vec.dtype and np.array_equal(args[1], vec)
+    assert args[1].flags.writeable
+    assert [_tensor_ref(a)[-3:] for a in args[1:]] == ["[1]", "[2]"]
+    # alone it keeps its own region, which relays by name
+    assert h.send(_task_frame(len, (vec,), {})) is None
+    _, (sole,), _ = p.recv(timeout=10)
+    assert not sole.flags.writeable
+    assert type(sole.base).__name__ == "_ShmView"
+
+
+def test_other_buffers_keep_a_shared_task_on_pickle(pool):
     vec = np.arange(_past("float64"), dtype=np.float64)
     big = np.ones((2, _past("float32")), dtype=np.float32)
-    for args in ((vec, big), (big, vec)):
+    for args in ((array.array("d", vec), big), (big, memoryview(vec))):
         before = _pickle_dump_count()
-        out = pool.submit(tensor_report, *args).collect(timeout=30)
+        out = pool.submit(tensor_refs, *args).collect(timeout=30)
         assert _pickle_dump_count() == before + 1
-        assert sorted(row[3] for row in out) == sorted(
-            [float(vec.sum()), float(big.sum())]
-        )
+        assert out == [None, None]
+
+
+def _table(n, extra=None):
+    cols = [("i", list(range(n))), ("s", [f"s{k}" for k in range(n)])]
+    return _pymizu._frame_rebuild(["i", "s"], cols, extra)
+
+
+def _region(frame):
+    return _pymizu._frame_debug(frame)["region"][0]
+
+
+def test_frames_and_tensors_share_one_region(pair):
+    h, p = pair
+    n = _past("float32")
+    big = np.arange(2 * n, dtype=np.float32).reshape(2, n)
+    wide, tiny = _table(n), _table(3, ["a", "b", "c"])
+    before = _pickle_dump_count()
+    assert h.send(_task_frame(len, (wide, big), {"k": tiny})) is None
+    _, (wide2, big2), kwargs = p.recv(timeout=10)
+    tiny2 = kwargs.pop("k")
+    assert _pickle_dump_count() == before
+    ident = _tensor_ref(big2)
+    name = ident.split("[")[0]
+    assert ident.endswith("[2]")
+    assert np.array_equal(big2, big)
+    assert np.array_equal(wide2.to_dict()["i"], np.arange(n))
+    assert wide2.to_dict()["s"][-1] == f"s{n - 1}"
+    assert tiny2.to_dict()["s"] == ["s0", "s1", "s2"]
+    assert tiny2.row_names == tiny.row_names
+    # a nested Frame has no name of its own: it goes on by value
+    assert h.send(_task_frame(len, (tiny2, wide2), {})) is None
+    _, again, _ = p.recv(timeout=10)
+    assert _zc(name)[1] == 0
+    assert again[0].to_dict()["s"] == ["s0", "s1", "s2"]
+    del big2, wide2
+    gc.collect()
+    _reap(h, p)
+    assert _zc(name) == (1, 0)
+    assert tiny2.to_dict()["i"].tolist() == [0, 1, 2]
+    del tiny2
+    gc.collect()
+    assert _zc(name)[0] == 0
+
+
+def test_sole_frame_still_relays_by_name(pair):
+    h, p = pair
+    assert h.send(_task_frame(len, (_table(_past("float32")),), {})) is None
+    got = p.recv(timeout=10)[1][0]
+    name = _region(got)
+    # beside a shared region too, where it takes no entry
+    big = np.ones((2, _past("float32")), dtype=np.float32)
+    for args in ((got,), (got, big)):
+        assert h.send(_task_frame(len, args, {})) is None
+        again = p.recv(timeout=10)[1]
+        assert _region(again[0]) == name
+        assert _zc(name)[1] == REFHELD
+    assert _tensor_ref(again[1]).endswith("[1]")
+
+
+def test_frame_without_a_list_layout_pickles_the_task(pool):
+    z = _pymizu._frame_rebuild(["z"], [("Z", [1j, 2j])], None)
+    big = np.ones((2, _past("float32")), dtype=np.float32)
+    before = _pickle_dump_count()
+    out = pool.submit(identity, [z, big]).collect(timeout=30)
+    assert _pickle_dump_count() == before + 1
+    assert out[0].to_dict()["z"].tolist() == [1j, 2j]
+
+
+@needs_torch
+@pytest.mark.parametrize("long", [False, True])
+def test_pickled_callable_keeps_region_arguments(pool, long):
+    big = torch.arange(_past("float32"), dtype=torch.float32)
+    fn = functools.partial(tensor_refs, *([b"x" * 2000] if long else []))
+    before = _pickle_dump_count()
+    pickle.dumps(fn)
+    out = pool.submit(fn, big, np.ones(_past("float64"))).collect(timeout=30)
+    assert _pickle_dump_count() == before + 1
+    assert len(_frame_names(out[-2:])) == 1
+
+
+@needs_torch
+def test_task_changed_by_an_export_is_not_published(pair, monkeypatch):
+    h, p = pair
+    export = torch.Tensor.__dlpack__
+    hook = [None]
+
+    def exporting(self, *args, **kwargs):
+        act, hook[0] = hook[0], None
+        if act is not None:
+            act()
+        return export(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "__dlpack__", exporting)
+    big = torch.ones(_past("float32"))
+
+    def swap(x):
+        x[0] = torch.zeros(_past("float32"))
+
+    for act, want in ((swap, [0.0, 1.0]), (list.clear, [])):
+        x = [big, torch.ones(3)]
+        hook[0] = functools.partial(act, x)
+        before = _pickle_dump_count()
+        assert h.send(_task_frame(len, (x,), {})) is None
+        _, (got,), _ = p.recv(timeout=10)
+        # the plan no longer matches the list, so the pickle's view of it wins
+        assert _pickle_dump_count() == before + 1
+        assert [float(t[0]) for t in got] == want
 
 
 @needs_torch
@@ -1286,25 +1427,82 @@ def test_hostile_shared_tensor_regions(pair):
     got = p.recv(timeout=10)
     table = _pymizu._frame_debug(got)["region"][0]
     counts = [_zc(i) for i in (name, _tensor_ref(single), table)]
-    first = _named(b"S", name)
-    out = _read_stream(_leaf_frame(first, b"N"))[1]
+    entries = _leaf_frame(b"N", b"N")
+
+    def prefixed(region, stream=entries):
+        return b"P" + _named(b"S", region) + stream[1:]
+
+    out = _read_stream(prefixed(name))[1]
     assert np.array_equal(out[0], a) and out[1].tolist() == [[1, 1], [1, 1]]
     del out
-    for leaves in (
-        (b"N",),
-        (b"N", first),
-        (first, b"N", b"N"),
-        (first, first),
-        (_named(b"S", b""),),
-        (_named(b"S", name + "[1]"),),
-        (_named(b"S", _tensor_ref(single)),),
-        (_named(b"S", table),),
-        (b"S\xff" + name.encode(),),
+    for bad in (
+        entries,
+        prefixed(name, _leaf_frame(b"N")),
+        prefixed(name, _leaf_frame(b"N", b"N", b"N")),
+        prefixed(name, _leaf_frame()),
+        prefixed(name, _leaf_frame(_named(b"S", name), b"N")),
+        prefixed(name, prefixed(name)),
+        # entry 1 is a tensor, not a stream
+        prefixed(name, b"P"),
+        prefixed(b""),
+        prefixed(name + "[1]"),
+        prefixed(_tensor_ref(single)),
+        prefixed(table),
+        prefixed(table, b"P"),
+        b"PS",
+        b"PS\xff" + name.encode(),
     ):
         with pytest.raises(pymizu.MizuError, match="corrupt"):
-            _read_stream(_leaf_frame(*leaves))
+            _read_stream(bad)
     gc.collect()
     assert [_zc(i) for i in (name, _tensor_ref(single), table)] == counts
+
+
+def test_hostile_stream_entry(pair):
+    h, p = pair
+    n = _past("float32")
+    big = np.ones((2, n), dtype=np.float32)
+    nested = _table(2)
+    assert h.send(_task_frame(len, (big, nested, "x" * 5000), {})) is None
+    _, args, _ = p.recv(timeout=10)
+    name = _tensor_ref(args[0]).split("[")[0]
+    assert _tensor_ref(args[0]).endswith("[2]")
+    form = b"P" + _named(b"S", name)
+    count = _zc(name)
+    assert _read_stream(form)[1][2] == "x" * 5000
+    shm = args[0].__array_interface__["data"][0] - 128
+    offs = ctypes.c_int64.from_address
+    base = next(
+        b
+        for b in range(shm - 64, shm - (1 << 20), -64)
+        if ctypes.c_uint32.from_address(b).value == 0x4D495A4C
+    )
+
+    def poked(addr, kind, value):
+        cell = kind.from_address(addr)
+        old, cell.value = cell.value, value
+        try:
+            with pytest.raises(pymizu.MizuError, match="corrupt"):
+                _read_stream(form)
+        finally:
+            cell.value = old
+
+    entry = base + _pymizu.MIZU_HEADER_SIZE
+    body = base + offs(entry).value
+    # the stream names a region again, is not raw bytes, is longer than its
+    # span or shorter than its content
+    assert ctypes.string_at(body, 1) == b"k"
+    poked(body, ctypes.c_uint8, ord("S"))
+    poked(body, ctypes.c_uint8, ord("N"))
+    poked(entry + 16, ctypes.c_int32, 14)
+    poked(entry + 24, ctypes.c_int64, 0)
+    poked(entry + 8, ctypes.c_int64, offs(entry + 8).value - 1)
+    # the nested Frame's node loses its data.frame attributes
+    node = base + offs(entry + 64).value
+    poked(node + 16, ctypes.c_int64, 0)
+    assert _read_stream(form)[1][1].to_dict()["s"] == ["s0", "s1"]
+    gc.collect()
+    assert _zc(name) == count
 
 
 def test_truncated_inline_tensor_leaf():
