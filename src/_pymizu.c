@@ -930,8 +930,11 @@ enum {
   PYMIZU_TAG_MAPRES = 'm',    /* a map runner result: form, the hist pairs,
                                  typed or pickled batch leaves */
   PYMIZU_TAG_TENSOR = 'T',    /* a tensor leaf: one MIZT layout, inline */
-  PYMIZU_TAG_TENSORREF = 'R'  /* a tensor leaf by identifier: a MIZT
+  PYMIZU_TAG_TENSORREF = 'R', /* a tensor leaf by identifier: a MIZT
                                  region's name, or name[i,j] */
+  PYMIZU_TAG_TENSORSET = 'S', /* the frame's shared tensor region by name,
+                                 and its first entry as this leaf */
+  PYMIZU_TAG_TENSORNEXT = 'N' /* the shared region's next entry */
 };
 
 /* Exact-type checks throughout: a subclass (IntEnum, a str subclass) keeps
@@ -1522,7 +1525,7 @@ static int fn_ref_parts(PyObject *fn, PyObject **mod_out, PyObject **qual_out) {
   return 0;
 }
 
-#define PYMIZU_TF_VIEWS_SEED 4
+#define PYMIZU_TF_LEAVES_SEED 4
 
 typedef enum {
   PYMIZU_FN_REF = 0,
@@ -1534,24 +1537,23 @@ enum {
   PYMIZU_BUFFER_HDR = 10,
   PYMIZU_FRAMEREF_HDR = 10,
   PYMIZU_TENSORREF_HDR = 2,
-  /* name[i]: the index is a frame's leaf ordinal, ten digits at most */
-  PYMIZU_TENSORREF_MAX = PYMIZU_TENSORREF_HDR + (MIZU_NAME_MAX - 1) + 12,
-  PYMIZU_TF_KINDS_SEED = 16
+  PYMIZU_TENSORSET_HDR = 2
 };
 
 typedef enum {
-  FRAME_LEAF_BUFFER = 0,
-  FRAME_LEAF_TENSOR = 1
+  FRAME_LEAF_BUFFER,   /* the open view, held from the size pass on */
+  FRAME_LEAF_FRESH,    /* a tensor's bytes */
+  FRAME_LEAF_RELAY     /* a live view's identifier */
 } frame_leaf_kind;
 
-/* One tensor leaf of a frame: a fresh tensor's source, parked from the size
-   pass to the write pass, or a live view's identifier. */
 typedef struct {
-  mizu_py_tensor_src *src;   /* owned; NULL for a relay */
-  mizu_shm *shm;
-  uint8_t id_len;
-  char id[MIZU_REF_ID_MAX];
-} frame_tensor;
+  frame_leaf_kind kind;
+  union {              /* owned */
+    Py_buffer view;
+    mizu_py_tensor_src *src;
+    mizu_py_tensor_ref *ref;
+  } u;
+} frame_leaf;
 
 typedef struct {
   uint64_t sz;
@@ -1569,109 +1571,86 @@ typedef struct {
                              task tuple */
   int raised;             /* a leaf's own exception is set: an error, not
                              a decline */
-  uint8_t *kinds;         /* a frame_leaf_kind per buffer or tensor leaf,
-                             in leaf order */
-  Py_ssize_t nkinds;
-  Py_ssize_t kind_next;
-  Py_ssize_t kinds_cap;
-  uint8_t skinds[PYMIZU_TF_KINDS_SEED];
-  frame_tensor *tens;     /* the tensor leaves in leaf order (owned) */
-  Py_ssize_t ntens;
-  Py_ssize_t tens_next;
-  Py_ssize_t tens_cap;
-  mizu_py_tensor_src **fresh;   /* the fresh leaves' sources: the shared
-                                   region's entries, in order (borrowed) */
-  Py_ssize_t nfresh;
-  Py_ssize_t fresh_next;
-  uint64_t t_inline;      /* the fresh leaves' bytes written inline */
-  uint64_t t_named;       /* their budget written by name */
+  Py_ssize_t nfresh;      /* the fresh tensor leaves */
+  uint64_t t_inline;      /* their bytes written inline */
   int t_gate;             /* a fresh leaf past the zc gate holds ref */
-  int t_share;            /* the verdict: every fresh leaf names the
-                             frame's one list-layout region */
-  mizu_shm *t_shm;
+  int t_share;            /* the verdict: the fresh leaves are the entries
+                             of the frame's one list-layout region */
+  int t_open;             /* the write pass has named that region */
   mizu_py_fn_kind fn_kind;
   PyObject *fn_mod;       /* PYMIZU_FN_REF (owned) */
   PyObject *fn_qual;      /* PYMIZU_FN_REF (owned) */
   PyObject *fn_pickled;   /* PYMIZU_FN_PICKLED (owned) */
-  Py_buffer *views;       /* buffer leaves' open views in open order;
-                             [view_next, nviews) still held (owned) */
-  Py_ssize_t nviews;
-  Py_ssize_t view_next;   /* consumed by the write pass */
-  Py_ssize_t views_cap;
-  Py_buffer sviews[PYMIZU_TF_VIEWS_SEED];  /* the common small task stays
-                                              malloc-free */
+  frame_leaf *leaves;     /* the buffer and tensor leaves in leaf order */
+  Py_ssize_t nleaves;
+  Py_ssize_t leaf_next;   /* the write pass's cursor */
+  Py_ssize_t leaves_cap;
+  frame_leaf sleaves[PYMIZU_TF_LEAVES_SEED];   /* the common small task
+                                                  stays malloc-free */
 } frame_plan;
+
+static void frame_src_free(mizu_py_tensor_src *src) {
+  mizu_py_tensor_src_clear(src);
+  PyMem_Free(src);
+}
 
 static void frame_plan_clear(frame_plan *fp) {
   Py_XDECREF(fp->fn_mod);
   Py_XDECREF(fp->fn_qual);
   Py_XDECREF(fp->fn_pickled);
-  for (Py_ssize_t i = fp->view_next; i < fp->nviews; i++)
-    PyBuffer_Release(&fp->views[i]);
-  if (fp->views != fp->sviews) PyMem_Free(fp->views);
-  for (Py_ssize_t i = 0; i < fp->ntens; i++)
-    if (fp->tens[i].src != NULL) {
-      mizu_py_tensor_src_clear(fp->tens[i].src);
-      PyMem_Free(fp->tens[i].src);
+  for (Py_ssize_t i = 0; i < fp->nleaves; i++) {
+    frame_leaf *leaf = &fp->leaves[i];
+    switch (leaf->kind) {
+    case FRAME_LEAF_BUFFER:
+      PyBuffer_Release(&leaf->u.view);
+      break;
+    case FRAME_LEAF_FRESH:
+      frame_src_free(leaf->u.src);
+      break;
+    case FRAME_LEAF_RELAY:
+      PyMem_Free(leaf->u.ref);
+      break;
     }
-  PyMem_Free(fp->tens);
-  PyMem_Free(fp->fresh);
-  if (fp->kinds != fp->skinds) PyMem_Free(fp->kinds);
-}
-
-static int frame_kind_add(frame_plan *fp, frame_leaf_kind kind) {
-  if (fp->nkinds == fp->kinds_cap) {
-    const Py_ssize_t cap = fp->kinds_cap * 2;
-    uint8_t *nk = fp->kinds == fp->skinds ? PyMem_Malloc((size_t) cap) :
-      PyMem_Realloc(fp->kinds, (size_t) cap);
-    if (nk == NULL) return -1;
-    if (fp->kinds == fp->skinds) memcpy(nk, fp->skinds, (size_t) fp->nkinds);
-    fp->kinds = nk;
-    fp->kinds_cap = cap;
   }
-  fp->kinds[fp->nkinds++] = (uint8_t) kind;
-  return 0;
+  if (fp->leaves != fp->sleaves) PyMem_Free(fp->leaves);
 }
 
-static frame_tensor *frame_tensor_add(frame_plan *fp) {
-  if (fp->ntens == fp->tens_cap) {
-    const Py_ssize_t cap = fp->tens_cap != 0 ? fp->tens_cap * 2 : 4;
-    frame_tensor *nt = PyMem_Realloc(fp->tens, (size_t) cap * sizeof *nt);
-    if (nt == NULL) return NULL;
-    fp->tens = nt;
-    mizu_py_tensor_src **nf =
-      PyMem_Realloc(fp->fresh, (size_t) cap * sizeof *nf);
-    if (nf == NULL) return NULL;
-    fp->fresh = nf;
-    fp->tens_cap = cap;
+/* The caller fills the payload: frame_plan_clear releases it by kind. */
+static frame_leaf *frame_leaf_add(frame_plan *fp, frame_leaf_kind kind) {
+  if (fp->nleaves == fp->leaves_cap) {
+    const Py_ssize_t cap = fp->leaves_cap * 2;
+    const int seeded = fp->leaves == fp->sleaves;
+    frame_leaf *grown = PyMem_Realloc(seeded ? NULL : fp->leaves,
+                                      (size_t) cap * sizeof *grown);
+    if (grown == NULL) return NULL;
+    if (seeded) memcpy(grown, fp->sleaves, sizeof fp->sleaves);
+    fp->leaves = grown;
+    fp->leaves_cap = cap;
   }
-  frame_tensor *ft = &fp->tens[fp->ntens++];
-  memset(ft, 0, sizeof *ft);
-  return ft;
+  frame_leaf *leaf = &fp->leaves[fp->nleaves++];
+  leaf->kind = kind;
+  return leaf;
 }
 
-/* A fresh tensor leaf, size pass. Both forms are counted: the frame's
-   verdict is known only once every leaf is seen. The first leaf past the
-   zc gate claims the frame's checkout for the shared region. Takes over
-   src. 0 ok, -1 reject. */
+/* A fresh tensor leaf, size pass. The frame's verdict is known only once
+   every leaf is seen; the first leaf past the zc gate claims the frame's
+   checkout for the shared region. Takes over src. 0 ok, -1 reject. */
 static int frame_tensor_fresh(frame_plan *fp, mizu_py_tensor_src *src) {
-  frame_tensor *ft = src->total <= (SIZE_MAX >> 9) ?
-    frame_tensor_add(fp) : NULL;
-  if (ft == NULL) {
-    mizu_py_tensor_src_clear(src);
-    PyMem_Free(src);
+  frame_leaf *leaf = src->total <= (SIZE_MAX >> 9) ?
+    frame_leaf_add(fp, FRAME_LEAF_FRESH) : NULL;
+  if (leaf == NULL) {
+    frame_src_free(src);
     return -1;
   }
-  ft->src = src;
-  fp->fresh[fp->nfresh++] = src;
+  leaf->u.src = src;
+  fp->nfresh++;
   fp->t_inline += 1 + (uint64_t) src->total;
-  fp->t_named += PYMIZU_TENSORREF_MAX;
   if (!fp->churn && !fp->ref &&
       (uint64_t) src->span >= (uint64_t) mizu_py_zc_gate(fp->inline_max)) {
     fp->ref = 1;
     fp->t_gate = 1;
   }
-  return frame_kind_add(fp, FRAME_LEAF_TENSOR);
+  return 0;
 }
 
 /* Tensor leaf, size pass: an exact _TensorView or torch.Tensor, and any
@@ -1684,16 +1663,14 @@ static int frame_tensor_size(PyObject *o, frame_plan *fp) {
   if (!direct && !live) return 0;
   if ((fp->caps & MIZU_CAP_MIZT) == 0) return direct ? -1 : 0;
   mizu_py_tensor_src *src = NULL;
-  char id[MIZU_REF_ID_MAX];
-  size_t id_len = 0;
-  mizu_shm *shm = NULL;
+  mizu_py_tensor_ref ref;
   int hit;
   if (direct) {
     src = PyMem_Malloc(sizeof *src);
     if (src == NULL) return -1;
     const int built = mizu_py_tensor_view_check(o) ?
       mizu_py_tensor_src_view(o, src) :
-      mizu_py_tensor_src_dlpack(o, NULL, PYMIZU_TENSOR_HOME_TORCH, src);
+      mizu_py_tensor_src_dlpack(o, NULL, MIZU_TENSOR_HOME_TORCH, src);
     if (built != 0) {
       /* a tensor that does not export (requires_grad, a device, a dtype
          outside the table) leaves the whole tuple to pickle */
@@ -1705,24 +1682,25 @@ static int frame_tensor_size(PyObject *o, frame_plan *fp) {
       PyMem_Free(src);
       return -1;
     }
-    hit = live && mizu_py_tensor_ref_id(src, fp->caps, &shm, id, &id_len);
+    hit = live && mizu_py_tensor_ref_id(src, fp->caps, &ref);
   } else {
-    hit = mizu_py_tensor_ref_probe(o, fp->caps, &shm, id, &id_len);
+    hit = mizu_py_tensor_ref_probe(o, fp->caps, &ref);
     if (!hit) return 0;
   }
   if (!hit) return frame_tensor_fresh(fp, src) < 0 ? -1 : 1;
-  if (src != NULL) {
-    mizu_py_tensor_src_clear(src);
-    PyMem_Free(src);
+  if (src != NULL) frame_src_free(src);
+  mizu_py_tensor_ref *held = PyMem_Malloc(sizeof *held);
+  frame_leaf *leaf = held != NULL ?
+    frame_leaf_add(fp, FRAME_LEAF_RELAY) : NULL;
+  if (leaf == NULL) {
+    PyMem_Free(held);
+    return -1;
   }
-  frame_tensor *ft = frame_tensor_add(fp);
-  if (ft == NULL) return -1;
-  ft->shm = shm;
-  ft->id_len = (uint8_t) id_len;
-  memcpy(ft->id, id, id_len);
+  *held = ref;
+  leaf->u.ref = held;
   fp->named = 1;
-  fp->sz += PYMIZU_TENSORREF_HDR + (uint64_t) id_len;
-  return frame_kind_add(fp, FRAME_LEAF_TENSOR) < 0 ? -1 : 1;
+  fp->sz += PYMIZU_TENSORREF_HDR + (uint64_t) ref.len;
+  return 1;
 }
 
 /* Buffer leaf, size pass: the same gate as stage_raw (wire_type_of, the
@@ -1754,41 +1732,22 @@ static int frame_buf_size(PyObject *o, frame_plan *fp) {
     }
     PyMem_Free(src);
   }
-  if (type == 0 || n > (SIZE_MAX >> 9) ||
-      frame_kind_add(fp, FRAME_LEAF_BUFFER) < 0) {
+  const int by_ref = !fp->churn && n >= mizu_py_zc_gate(fp->inline_max);
+  /* one staging checkout per frame. A failed add is a decline, not the
+     task's error: the pickle fallback restages */
+  frame_leaf *leaf = type == 0 || n > (SIZE_MAX >> 9) || (by_ref && fp->ref) ?
+    NULL : frame_leaf_add(fp, FRAME_LEAF_BUFFER);
+  if (leaf == NULL) {
     PyBuffer_Release(&v);
     return -1;
   }
-  const size_t zc_gate = mizu_py_zc_gate(fp->inline_max);
-  if (!fp->churn && n >= zc_gate) {
-    if (fp->ref) {
-      PyBuffer_Release(&v);
-      return -1;   /* one staging checkout per frame */
-    }
+  leaf->u.view = v;
+  if (by_ref) {
     fp->ref = 1;
     fp->sz += PYMIZU_BUFREF_HDR + MIZU_NAME_MAX;
   } else {
     fp->sz += PYMIZU_BUFFER_HDR + (uint64_t) n;
   }
-  if (fp->nviews == fp->views_cap) {
-    Py_ssize_t cap = fp->views_cap * 2;
-    Py_buffer *nv;
-    if (fp->views == fp->sviews) {
-      nv = PyMem_Malloc((size_t) cap * sizeof *nv);
-      if (nv != NULL)
-        memcpy(nv, fp->sviews, (size_t) fp->nviews * sizeof *nv);
-    } else {
-      nv = PyMem_Realloc(fp->views, (size_t) cap * sizeof *nv);
-    }
-    if (nv == NULL) {
-      /* a decline, not the task's error: the pickle fallback restages */
-      PyBuffer_Release(&v);
-      return -1;
-    }
-    fp->views = nv;
-    fp->views_cap = cap;
-  }
-  fp->views[fp->nviews++] = v;
   return 0;
 }
 
@@ -1887,10 +1846,8 @@ static uint32_t frame_reader_caps(mizu_handle *h) {
 static int frame_size(PyObject *frame, frame_plan *fp, uint32_t inline_max,
                       mizu_handle *h) {
   memset(fp, 0, sizeof(*fp));
-  fp->views = fp->sviews;
-  fp->views_cap = (Py_ssize_t) (sizeof fp->sviews / sizeof *fp->sviews);
-  fp->kinds = fp->skinds;
-  fp->kinds_cap = PYMIZU_TF_KINDS_SEED;
+  fp->leaves = fp->sleaves;
+  fp->leaves_cap = PYMIZU_TF_LEAVES_SEED;
   fp->sz = 2;   /* magic + task tag */
   fp->inline_max = inline_max;
   fp->caps = frame_reader_caps(h);
@@ -1927,9 +1884,11 @@ static int frame_size(PyObject *frame, frame_plan *fp, uint32_t inline_max,
     }
   }
   if (fp->nfresh > 0) {
-    if (fp->t_gate && fp->sz + fp->t_named <= (uint64_t) inline_max) {
+    const uint64_t shared = PYMIZU_TENSORSET_HDR + MIZU_NAME_MAX +
+      (uint64_t) (fp->nfresh - 1);
+    if (fp->t_gate && fp->sz + shared <= (uint64_t) inline_max) {
       fp->t_share = 1;
-      fp->sz += fp->t_named;
+      fp->sz += shared;
     } else {
       /* the leaves ride the stream, which may spill: the checkout the
          region would have held is the stream's again */
@@ -1946,25 +1905,19 @@ reject:
   return fp->raised ? 1 : -1;
 }
 
-/* Buffer leaf, write pass: consumes the view the size pass left open for
-   this leaf (open order — the write re-walk is deterministic), so only
-   the BUFREF spill get can fail (a churn race) — return -1 to abandon
+/* Buffer leaf, write pass, off the view the size pass left open: only the
+   BUFREF spill get can fail (a churn race) — return -1 to abandon
    the stage. Nothing is retained yet at that point (the failed get
    leaves no checkout, and a frame carries at most one BUFREF leaf), so
    the pickle fallback starts clean. */
-static int frame_buf_write(uint8_t **p, const uint8_t *end, frame_plan *fp,
+static int frame_buf_write(uint8_t **p, const uint8_t *end,
+                           const Py_buffer *v, frame_plan *fp,
                            mizu_handle *h) {
-  if (fp->view_next >= fp->nviews) return -1;
-  Py_buffer *v = &fp->views[fp->view_next++];
   int type = wire_type_of(v);
   size_t n = (size_t) v->len;
-  const size_t zc_gate = mizu_py_zc_gate(fp->inline_max);
-  int rc = 0;
-  if (!fp->churn && n >= zc_gate) {
-    if (!codec_write_fits(*p, end, PYMIZU_BUFREF_HDR + MIZU_NAME_MAX)) {
-      rc = -1;
-      goto out;
-    }
+  if (!fp->churn && n >= mizu_py_zc_gate(fp->inline_max)) {
+    if (!codec_write_fits(*p, end, PYMIZU_BUFREF_HDR + MIZU_NAME_MAX))
+      return -1;
     /* the stage_shm_vec body minus the slot-header writes: one MIZH
        layout write into a spill region, retained ZC (the producer loan
        releases at the frame's collect; the region recycles when the
@@ -1974,10 +1927,8 @@ static int frame_buf_write(uint8_t **p, const uint8_t *end, frame_plan *fp,
 #ifdef MIZU_DEBUG
     fp->ref_written = 1;
 #endif
-    if (mizu_stage_spill_get_zc(h, MIZU_HEADER_SIZE + n, &shm) != MIZU_OK) {
-      rc = -1;
-      goto out;
-    }
+    if (mizu_stage_spill_get_zc(h, MIZU_HEADER_SIZE + n, &shm) != MIZU_OK)
+      return -1;
     uint8_t *base = (uint8_t *) shm->addr;
     mizu_py_mizh_write_staged(base, type,
                               (int64_t) (n / mizu_type_elt_size(type)));
@@ -1993,19 +1944,15 @@ static int frame_buf_write(uint8_t **p, const uint8_t *end, frame_plan *fp,
     memcpy(*p, shm->name, shm->name_len);
     *p += shm->name_len;
   } else {
-    if (!codec_write_fits(*p, end, PYMIZU_BUFFER_HDR + (uint64_t) n)) {
-      rc = -1;
-      goto out;
-    }
+    if (!codec_write_fits(*p, end, PYMIZU_BUFFER_HDR + (uint64_t) n))
+      return -1;
     *(*p)++ = PYMIZU_TAG_BUFFER;
     *(*p)++ = (uint8_t) type;
     codec_put64(p, (uint64_t) n);
     memcpy(*p, v->buf, n);
     *p += n;
   }
-out:
-  PyBuffer_Release(v);
-  return rc;
+  return 0;
 }
 
 /* Frame leaf, write pass: the size pass planned the FRAMEREF, so the slot
@@ -2057,67 +2004,74 @@ static int frame_ref_write(uint8_t **p, const uint8_t *end, PyObject *o,
   return 0;
 }
 
-static void frame_put_id(uint8_t **p, const char *id, size_t id_len) {
+static int frame_relay_write(uint8_t **p, const uint8_t *end,
+                             const mizu_py_tensor_ref *ref) {
+  if (!codec_write_fits(*p, end, PYMIZU_TENSORREF_HDR + (uint64_t) ref->len))
+    return -1;
+  atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(ref->shm)),
+                           MIZU_ZC_FLAG_REFHELD, memory_order_acq_rel);
   *(*p)++ = PYMIZU_TAG_TENSORREF;
-  *(*p)++ = (uint8_t) id_len;
-  memcpy(*p, id, id_len);
-  *p += id_len;
+  *(*p)++ = ref->len;
+  memcpy(*p, ref->id, ref->len);
+  *p += ref->len;
+  return 0;
 }
 
-/* Tensor leaf, write pass, consuming the size pass's record. A relay
-   writes its identifier and marks the region REFHELD. A fresh leaf writes
-   its layout inline, or under the shared verdict names its entry of the
-   frame's one list-layout region, which the first such leaf checks out,
-   fills with every fresh tensor and retains. -1 abandons the stage: the
-   caller rolls the checkout back and the whole tuple pickles. */
-static int frame_tensor_write(uint8_t **p, const uint8_t *end, frame_plan *fp,
-                              mizu_handle *h) {
-  if (fp->tens_next >= fp->ntens) return -1;
-  const frame_tensor *ft = &fp->tens[fp->tens_next++];
-  if (ft->src == NULL) {
-    if (!codec_write_fits(*p, end,
-                          PYMIZU_TENSORREF_HDR + (uint64_t) ft->id_len))
-      return -1;
-    atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(ft->shm)),
-                             MIZU_ZC_FLAG_REFHELD, memory_order_acq_rel);
-    frame_put_id(p, ft->id, ft->id_len);
-    return 0;
-  }
+/* Every fresh tensor of the frame into one checkout, in leaf order. NULL
+   on a decline. */
+static mizu_shm *frame_tensors_share(const frame_plan *fp, mizu_handle *h) {
+  mizu_py_tensor_src **srcs =
+    PyMem_Malloc((size_t) fp->nfresh * sizeof *srcs);
+  if (srcs == NULL) return NULL;
+  size_t n = 0;
+  for (Py_ssize_t i = 0; i < fp->nleaves; i++)
+    if (fp->leaves[i].kind == FRAME_LEAF_FRESH)
+      srcs[n++] = fp->leaves[i].u.src;
+  const size_t total = mizu_py_tensor_pack_size(srcs, n);
+  mizu_shm *shm = NULL;
+  if (total == 0 || mizu_stage_spill_get_zc(h, total, &shm) != MIZU_OK ||
+      mizu_py_tensor_pack_write((uint8_t *) shm->addr, total, srcs, n) != 0 ||
+      mizu_stage_retain_zc(h, shm) != MIZU_OK)
+    shm = NULL;
+  PyMem_Free(srcs);
+  return shm;
+}
+
+/* A fresh tensor leaf, write pass: its layout inline, or under the shared
+   verdict its entry of the frame's region, by position: the first leaf
+   names the region, each later one is its tag alone. -1 abandons the
+   stage: the caller rolls the checkout back and the whole tuple pickles. */
+static int frame_fresh_write(uint8_t **p, const uint8_t *end,
+                             const mizu_py_tensor_src *src, frame_plan *fp,
+                             mizu_handle *h) {
   if (!fp->t_share) {
-    if (!codec_write_fits(*p, end, 1 + (uint64_t) ft->src->total)) return -1;
+    if (!codec_write_fits(*p, end, 1 + (uint64_t) src->total)) return -1;
     *(*p)++ = PYMIZU_TAG_TENSOR;
-    uint8_t *data = mizu_mizt_write(*p, &ft->src->desc);
+    uint8_t *data = mizu_mizt_write(*p, &src->desc);
     if (data == NULL) return -1;
-    mizu_py_tensor_src_fill(data, ft->src);
-    *p += ft->src->total;
+    mizu_py_tensor_src_fill(data, src);
+    *p += src->total;
     return 0;
   }
-  if (!codec_write_fits(*p, end, PYMIZU_TENSORREF_MAX)) return -1;
-  if (fp->t_shm == NULL) {
-    PYMIZU_ASSERT(!fp->ref_written);
-#ifdef MIZU_DEBUG
-    fp->ref_written = 1;
-#endif
-    const size_t total =
-      mizu_py_tensor_pack_size(fp->fresh, (size_t) fp->nfresh);
-    mizu_shm *shm;
-    if (total == 0 || mizu_stage_spill_get_zc(h, total, &shm) != MIZU_OK)
-      return -1;
-    if (mizu_py_tensor_pack_write((uint8_t *) shm->addr, total, fp->fresh,
-                                  (size_t) fp->nfresh) != 0 ||
-        mizu_stage_retain_zc(h, shm) != MIZU_OK)
-      return -1;
-    fp->t_shm = shm;
+  if (fp->t_open) {
+    if (!codec_write_fits(*p, end, 1)) return -1;
+    *(*p)++ = PYMIZU_TAG_TENSORNEXT;
+    return 0;
   }
-  char id[PYMIZU_TENSORREF_MAX];
-  const int id_len = snprintf(id, sizeof id, "%.*s[%zd]",
-                              (int) fp->t_shm->name_len, fp->t_shm->name,
-                              ++fp->fresh_next);
-  if (id_len < 0 || PYMIZU_TENSORREF_HDR + (size_t) id_len >
-        (size_t) PYMIZU_TENSORREF_MAX)
+  if (!codec_write_fits(*p, end, PYMIZU_TENSORSET_HDR + MIZU_NAME_MAX))
     return -1;
-  frame_put_id(p, id, (size_t) id_len);
-  fp->slack += PYMIZU_TENSORREF_MAX - PYMIZU_TENSORREF_HDR - (size_t) id_len;
+  PYMIZU_ASSERT(!fp->ref_written);
+#ifdef MIZU_DEBUG
+  fp->ref_written = 1;
+#endif
+  const mizu_shm *shm = frame_tensors_share(fp, h);
+  if (shm == NULL) return -1;
+  fp->t_open = 1;
+  fp->slack += MIZU_NAME_MAX - (size_t) shm->name_len;
+  *(*p)++ = PYMIZU_TAG_TENSORSET;
+  *(*p)++ = (uint8_t) shm->name_len;
+  memcpy(*p, shm->name, (size_t) shm->name_len);
+  *p += shm->name_len;
   return 0;
 }
 
@@ -2128,9 +2082,17 @@ static int frame_flat_write(uint8_t **p, const uint8_t *end, PyObject *o,
   if (Py_TYPE(o) == &MizuFrameType)
     return frame_ref_write(p, end, o, fp, h);
   /* the plan is the size pass's: a container mutated since has no record */
-  if (fp->kind_next >= fp->nkinds) return -1;
-  return fp->kinds[fp->kind_next++] == FRAME_LEAF_TENSOR ?
-    frame_tensor_write(p, end, fp, h) : frame_buf_write(p, end, fp, h);
+  if (fp->leaf_next >= fp->nleaves) return -1;
+  const frame_leaf *leaf = &fp->leaves[fp->leaf_next++];
+  switch (leaf->kind) {
+  case FRAME_LEAF_BUFFER:
+    return frame_buf_write(p, end, &leaf->u.view, fp, h);
+  case FRAME_LEAF_FRESH:
+    return frame_fresh_write(p, end, leaf->u.src, fp, h);
+  case FRAME_LEAF_RELAY:
+    return frame_relay_write(p, end, leaf->u.ref);
+  }
+  return -1;
 }
 
 static int frame_leaf_write(uint8_t **p, const uint8_t *end, PyObject *o,
@@ -2857,7 +2819,7 @@ static mizu_py_stage_rc stage_dlpack(PyObject *obj, PyObject *meth,
     return PY_STAGE_RAISED;
   }
   mizu_py_tensor_src src;
-  const int home = mizu_py_torch_exact(obj) ? PYMIZU_TENSOR_HOME_TORCH : 0;
+  const int home = mizu_py_torch_exact(obj) ? MIZU_TENSOR_HOME_TORCH : 0;
   const int built = mizu_py_tensor_src_dlpack(obj, meth, home, &src);
   if (built > 0) {
     if (foreign || !PyErr_ExceptionMatches(PyExc_Exception) ||
@@ -5660,11 +5622,61 @@ static PyObject *codec_read_scalar(const uint8_t **p, const uint8_t *end) {
   return NULL;
 }
 
+/* One stream's read state. A frame's shared tensor region is opened by its
+   TENSORSET leaf and its entries are read in order, all under one loan. */
+typedef struct {
+  mizu_read_ctx *ctx;
+  MizuShmOwner *tensors;
+  PyObject *loan;
+  int64_t ntensors;
+  int64_t tensor_next;
+} codec_reader;
+
+static void codec_reader_clear(codec_reader *rd) {
+  Py_CLEAR(rd->loan);
+  Py_CLEAR(rd->tensors);
+}
+
+/* 0 with nothing set is a corrupt stream, the frame readers' discipline. */
+static int tensors_open(codec_reader *rd, const uint8_t *name,
+                        uint32_t name_len) {
+  if (rd->tensors != NULL) return 0;
+  MizuShmOwner *owner = open_region_owner(name, name_len, rd->ctx);
+  if (owner == NULL) return 0;
+  zc_loan open_loan;
+  zc_loan_init(&open_loan, owner->shm);
+  rd->loan = loan_new(owner);
+  if (rd->loan == NULL) {
+    zc_loan_drop(&open_loan);
+    Py_DECREF(owner);
+    return 0;
+  }
+  zc_loan_disarm(&open_loan);
+  rd->tensors = owner;
+  int64_t attrs_off, attrs_size, valid[2];
+  return mizu_mizl_check(mizu_shm_addr(owner->shm), mizu_shm_size(owner->shm),
+                         &rd->ntensors, &attrs_off, &attrs_size, valid) == 0;
+}
+
+static PyObject *tensors_next(codec_reader *rd) {
+  if (rd->tensor_next >= rd->ntensors) return NULL;
+  const uint8_t *base = (const uint8_t *) mizu_shm_addr(rd->tensors->shm);
+  const size_t size = mizu_shm_size(rd->tensors->shm);
+  mizu_mizl_entry e;
+  mizu_mizt_geom g;
+  if (mizu_mizl_elem(base, size, rd->tensor_next++, &e) != 0 ||
+      mizu_mizl_tensor(base, size, &e, &g) != 0)
+    return NULL;
+  PyObject *view = mizu_py_tensor_view_region(
+    (PyObject *) rd->tensors, rd->loan, base + e.data_offset, &g);
+  return view != NULL ? mizu_py_tensor_home_steal(view) : NULL;
+}
+
 /* Frame leaf readers (the task-frame wire tags). NULL with no error set
    is a corrupt stream; NULL with ctx->gone is a vanished BUFREF region —
    both propagate unchanged through the frame readers. */
 static PyObject *frame_read_flat(const uint8_t **p, const uint8_t *end,
-                                 mizu_read_ctx *ctx,
+                                 codec_reader *rd,
                                  unsigned Py_UNUSED(depth)) {
   if (*p >= end) return NULL;
   switch (**p) {
@@ -5691,7 +5703,7 @@ static PyObject *frame_read_flat(const uint8_t **p, const uint8_t *end,
       return NULL;
     /* the SHM_VEC aux shape: the staged type and the exact byte count */
     uint64_t aux = mizu_aux_shm_vec((int) type, MIZU_HEADER_SIZE + n);
-    PyObject *r = read_shm_vec(*p, name_len, aux, ctx);
+    PyObject *r = read_shm_vec(*p, name_len, aux, rd->ctx);
     if (r != NULL) *p += name_len;
     return r;
   }
@@ -5707,7 +5719,7 @@ static PyObject *frame_read_flat(const uint8_t **p, const uint8_t *end,
        for a by-name leaf: the REF read's wrap, no cross-check): the
        SHM_VEC dispatch wraps it as a region-backed Frame, the vanished-
        region case riding ctx->gone — both the BUFREF discipline */
-    PyObject *r = read_shm_vec(*p, name_len, aux, ctx);
+    PyObject *r = read_shm_vec(*p, name_len, aux, rd->ctx);
     if (r != NULL) *p += name_len;
     return r;
   }
@@ -5725,10 +5737,22 @@ static PyObject *frame_read_flat(const uint8_t **p, const uint8_t *end,
     (*p)++;
     const uint32_t id_len = *(*p)++;
     if (id_len == 0 || (size_t) (end - *p) < id_len) return NULL;
-    PyObject *r = mizu_py_view_resolve_tensor((const char *) *p, id_len, ctx);
+    PyObject *r = mizu_py_view_resolve_tensor((const char *) *p, id_len, rd->ctx);
     if (r != NULL) *p += id_len;
     return r;
   }
+  case PYMIZU_TAG_TENSORSET: {
+    if ((size_t) (end - *p) < PYMIZU_TENSORSET_HDR) return NULL;
+    (*p)++;
+    const uint32_t name_len = *(*p)++;
+    if ((size_t) (end - *p) < name_len || !tensors_open(rd, *p, name_len))
+      return NULL;
+    *p += name_len;
+    return tensors_next(rd);
+  }
+  case PYMIZU_TAG_TENSORNEXT:
+    (*p)++;
+    return tensors_next(rd);
   default:
     return codec_read_scalar(p, end);
   }
@@ -5744,10 +5768,10 @@ static PyObject *frame_read_flat(const uint8_t **p, const uint8_t *end,
    malformed body — the caller's error discipline (silent for the frame
    readers, codec_read's corrupt); a reader's own error propagates. */
 typedef PyObject *(*codec_leaf_fn)(const uint8_t **, const uint8_t *,
-                                   mizu_read_ctx *, unsigned);
+                                   codec_reader *, unsigned);
 
 static PyObject *codec_read_seq(const uint8_t **p, const uint8_t *end,
-                                mizu_read_ctx *ctx, int want,
+                                codec_reader *rd, int want,
                                 codec_leaf_fn read_elt, int str_keys,
                                 unsigned depth) {
   if (depth >= PYMIZU_CODEC_MAXDEPTH || (size_t) (end - *p) < 5)
@@ -5768,7 +5792,7 @@ static PyObject *codec_read_seq(const uint8_t **p, const uint8_t *end,
         Py_DECREF(k);
         k = NULL;
       }
-      PyObject *v = k != NULL ? read_elt(p, end, ctx, depth) : NULL;
+      PyObject *v = k != NULL ? read_elt(p, end, rd, depth) : NULL;
       if (k == NULL || v == NULL) {
         Py_XDECREF(k);
         Py_XDECREF(v);
@@ -5789,7 +5813,7 @@ static PyObject *codec_read_seq(const uint8_t **p, const uint8_t *end,
     PyTuple_New((Py_ssize_t) count);
   if (out == NULL) return NULL;
   for (uint32_t i = 0; i < count; i++) {
-    PyObject *it = read_elt(p, end, ctx, depth);
+    PyObject *it = read_elt(p, end, rd, depth);
     if (it == NULL) {
       Py_DECREF(out);
       return NULL;
@@ -5806,27 +5830,27 @@ static PyObject *codec_read_seq(const uint8_t **p, const uint8_t *end,
    a scalar (the depth bound is codec_read_seq's entry check — NULL with
    nothing set, the corrupt discipline). */
 static PyObject *codec_read_node_leaf(const uint8_t **p, const uint8_t *end,
-                                      mizu_read_ctx *ctx, unsigned depth) {
+                                      codec_reader *rd, unsigned depth) {
   if (*p >= end) return NULL;
   switch (**p) {
   case PYMIZU_TAG_LIST:
   case PYMIZU_TAG_TUPLE:
   case PYMIZU_TAG_DICT:
-    return codec_read_seq(p, end, ctx, 0, codec_read_node_leaf, 0,
+    return codec_read_seq(p, end, rd, 0, codec_read_node_leaf, 0,
                           depth + 1);
   }
   return codec_read_scalar(p, end);
 }
 
 static PyObject *frame_read_leaf(const uint8_t **p, const uint8_t *end,
-                                 mizu_read_ctx *ctx,
+                                 codec_reader *rd,
                                  unsigned Py_UNUSED(depth)) {
   if (*p >= end) return NULL;
   int tag = **p;
   if (tag == PYMIZU_TAG_LIST || tag == PYMIZU_TAG_TUPLE ||
       tag == PYMIZU_TAG_DICT)
-    return codec_read_seq(p, end, ctx, 0, frame_read_flat, 1, 0);
-  return frame_read_flat(p, end, ctx, 0);
+    return codec_read_seq(p, end, rd, 0, frame_read_flat, 1, 0);
+  return frame_read_flat(p, end, rd, 0);
 }
 
 /* A by-reference fn: resolve the module through sys.modules first, the
@@ -5909,7 +5933,7 @@ static PyObject *fn_resolve(PyObject *mod, PyObject *qual) {
    tuple, the kwargs dict. Decodes to a plain exact-type
    (fn, args, kwargs) tuple, so py_exec's shape validation is unchanged. */
 static PyObject *frame_read_task(const uint8_t **p, const uint8_t *end,
-                                 mizu_read_ctx *ctx) {
+                                 codec_reader *rd) {
   if ((size_t) (end - *p) < 1) return NULL;
   mizu_py_fn_kind kind = (mizu_py_fn_kind) *(*p)++;
   PyObject *fn = NULL;
@@ -5939,13 +5963,13 @@ static PyObject *frame_read_task(const uint8_t **p, const uint8_t *end,
   if (fn == NULL) return NULL;
   /* args: a tuple of leaves (elements may be one container level);
      kwargs: a dict of str keys to leaves */
-  PyObject *args = codec_read_seq(p, end, ctx, PYMIZU_TAG_TUPLE,
+  PyObject *args = codec_read_seq(p, end, rd, PYMIZU_TAG_TUPLE,
                                   frame_read_leaf, 0, 0);
   if (args == NULL) {
     Py_DECREF(fn);
     return NULL;
   }
-  PyObject *kwargs = codec_read_seq(p, end, ctx, PYMIZU_TAG_DICT,
+  PyObject *kwargs = codec_read_seq(p, end, rd, PYMIZU_TAG_DICT,
                                     frame_read_leaf, 1, 0);
   if (kwargs == NULL) {
     Py_DECREF(fn);
@@ -6191,12 +6215,14 @@ static PyObject *map_result_read(const uint8_t **p, const uint8_t *end) {
 
 static PyObject *codec_read(const uint8_t *src, size_t n, mizu_read_ctx *ctx) {
   const uint8_t *p = src + 1, *end = src + n;
+  codec_reader rd = { .ctx = ctx };
+  PyObject *out = NULL;
   if (p >= end) goto corrupt;
   int tag = *p++;
-  PyObject *out = NULL;
   switch (tag) {
   case PYMIZU_TAG_TASK:
-    out = frame_read_task(&p, end, ctx);
+    out = frame_read_task(&p, end, &rd);
+    codec_reader_clear(&rd);
     if (out == NULL) {
       if (ctx != NULL && ctx->gone && !PyErr_Occurred()) return NULL;
       if (!PyErr_Occurred()) goto corrupt;
@@ -6207,7 +6233,7 @@ static PyObject *codec_read(const uint8_t *src, size_t n, mizu_read_ctx *ctx) {
   case PYMIZU_TAG_TUPLE:
   case PYMIZU_TAG_DICT:
     p--;   /* the shared reader consumes its own tag */
-    out = codec_read_seq(&p, end, ctx, 0, codec_read_node_leaf, 0, 0);
+    out = codec_read_seq(&p, end, &rd, 0, codec_read_node_leaf, 0, 0);
     if (out == NULL) {
       if (!PyErr_Occurred()) goto corrupt;
       return NULL;
@@ -11949,7 +11975,7 @@ static PyObject *pymizu_test_task_frame_fill(PyObject *Py_UNUSED(module),
                       "pymizu: task frame is outside the compact subset");
     return NULL;
   }
-  if (fp.nkinds != 0 || fp.ref || fp.named) {
+  if (fp.nleaves != 0 || fp.ref || fp.named) {
     frame_plan_clear(&fp);
     PyErr_SetString(PyExc_ValueError,
                     "pymizu: task canary accepts scalar leaves only");
@@ -12443,9 +12469,7 @@ static int add_constants(PyObject *m) {
   PYMIZU_ADD_INT_CONSTANT(PYMIZU_CODEC_SEEN_INLINE);
   PYMIZU_ADD_INT_CONSTANT(PYMIZU_REF_HOPS);
   PYMIZU_ADD_INT_CONSTANT(PYMIZU_MAP_STACK_PLAN_MAX);
-  PYMIZU_ADD_INT_CONSTANT(PYMIZU_TF_VIEWS_SEED);
-  PYMIZU_ADD_INT_CONSTANT(PYMIZU_TF_KINDS_SEED);
-  PYMIZU_ADD_INT_CONSTANT(PYMIZU_TENSORREF_MAX);
+  PYMIZU_ADD_INT_CONSTANT(PYMIZU_TF_LEAVES_SEED);
   PYMIZU_ADD_INT_CONSTANT(PYMIZU_PV_MAX);
   PYMIZU_ADD_INT_CONSTANT(MIZU_EXIT_SHUTDOWN);
   PYMIZU_ADD_INT_CONSTANT(MIZU_EXIT_OWNER_GONE);

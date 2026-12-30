@@ -307,7 +307,7 @@ def test_two_wraps_share_one_mapping(pair):
     again = p.recv(timeout=10)
     # the REF read hit the mapping the SHM_VEC read cached
     assert again.data_ptr() == out.data_ptr()
-    assert _tensor_live() == live + 1
+    assert _tensor_live() == live + 2
     again[3] = -1.0
     assert out[3] == -1.0
     del out
@@ -838,14 +838,42 @@ def test_small_tensors_ride_the_stream(pool):
 
 
 @needs_torch
-def test_many_tensors_past_the_inline_budget_ride_the_stream(pool):
+def test_many_tensors_share_one_region(pool):
     big = torch.arange(_past("float32"), dtype=torch.float32)
     xs = [big] + [torch.full((4,), float(i)) for i in range(40)]
     before = _pickle_dump_count()
-    out = pool.submit(tensor_report, *xs).collect(timeout=30)
+    idents = pool.submit(tensor_refs, *xs).collect(timeout=30)
     assert _pickle_dump_count() == before
+    assert len(_frame_names(idents)) == 1
+    assert [i[i.index("[") :] for i in idents] == [
+        f"[{i}]" for i in range(1, len(xs) + 1)
+    ]
+    out = pool.submit(tensor_report, *xs).collect(timeout=30)
     assert [row[3] for row in out[1:]] == [4.0 * i for i in range(40)]
-    assert pool.submit(tensor_refs, *xs[:2]).collect(timeout=30)[0]
+
+
+@needs_torch
+def test_tensors_past_the_inline_budget_ride_the_stream(pool):
+    big = torch.arange(_past("float32"), dtype=torch.float32)
+    filler = bytes(1 << 16)
+    before = _pickle_dump_count()
+    out = pool.submit(tensor_refs, filler, big, big[:2]).collect(timeout=30)
+    assert _pickle_dump_count() == before
+    assert out == [None] * 3
+
+
+@needs_torch
+def test_relays_buffers_and_shared_tensors_keep_their_order(pool):
+    n = _past("float32")
+    live = pool.submit(torch_arange, n).collect(timeout=30)
+    big = torch.ones(2, n)
+    xs = [np.arange(4.0), torch.zeros(2), live, big, np.arange(3.0), live]
+    idents = pool.submit(tensor_refs, *xs).collect(timeout=30)
+    assert idents[2] == idents[5] == _tensor_ref(live)
+    assert (idents[1][-3:], idents[3][-3:]) == ("[1]", "[2]")
+    out = pool.submit(tensor_report, *xs).collect(timeout=30)
+    total = float(live.sum())
+    assert [row[3] for row in out] == [6.0, 0.0, total, 2.0 * n, 3.0, total]
 
 
 def test_buffer_region_and_tensor_region_do_not_share(pool):
@@ -934,6 +962,32 @@ def test_spec_task_arguments(pool):
 
 
 @needs_torch
+def test_spec_exports_a_tensor_once_per_walk(pool, monkeypatch):
+    # the 'I' writer sizes, then writes
+    calls = []
+    export = torch.Tensor.__dlpack__
+
+    def counted(self, *args, **kwargs):
+        calls.append(None)
+        return export(self, *args, **kwargs)
+
+    big = pool.submit(torch_arange, _past("float32")).collect(timeout=30)
+    monkeypatch.setattr(torch.Tensor, "__dlpack__", counted)
+
+    def exports(x):
+        calls.clear()
+        spec = pymizu.call("tests.helpers.tensor_refs", x)
+        out = pool.submit(spec).collect(timeout=30)
+        return out, len(calls)
+
+    small = torch.ones(3)
+    fresh, value_calls = exports(small)
+    relayed, ref_calls = exports(big)
+    assert (fresh, relayed) == ([None], [_tensor_ref(big)])
+    assert ref_calls == value_calls
+
+
+@needs_torch
 def test_region_result_relays_as_an_argument(pool):
     n = _past("float32")
     t = pool.submit(torch_arange, n).collect(timeout=30)
@@ -998,7 +1052,7 @@ def test_frame_region_lives_until_its_last_view(pair):
     assert (ia[-3:], ib[-3:]) == ("[1]", "[2]")
     assert np.array_equal(args[0], a) and np.array_equal(kwargs["k"], b)
     _reap(h, p)
-    assert _zc(ia) == (2, 0)
+    assert _zc(ia) == (1, 0)
     del args
     gc.collect()
     assert _zc(ia) == (1, 0)
@@ -1013,20 +1067,26 @@ def _s(text):
     return b"s" + len(raw).to_bytes(4, "little") + raw
 
 
-def _ref_frame(ident):
-    raw = ident.encode() if isinstance(ident, str) else ident
+def _leaf_frame(*leaves):
     return (
         b"Pk\x00"
         + _s("builtins")
         + _s("len")
         + b"t"
-        + (1).to_bytes(4, "little")
-        + b"R"
-        + bytes([len(raw)])
-        + raw
+        + len(leaves).to_bytes(4, "little")
+        + b"".join(leaves)
         + b"d"
         + (0).to_bytes(4, "little")
     )
+
+
+def _named(tag, name):
+    raw = name.encode() if isinstance(name, str) else name
+    return tag + bytes([len(raw)]) + raw
+
+
+def _ref_frame(ident):
+    return _leaf_frame(_named(b"R", ident))
 
 
 def test_hostile_tensor_references(pair):
@@ -1065,6 +1125,41 @@ def test_hostile_tensor_references(pair):
     finally:
         reserved.value = 0
     assert _zc(ident) == count
+
+
+def test_hostile_shared_tensor_regions(pair):
+    h, p = pair
+    n = _past("float32")
+    a = np.arange(2 * n, dtype=np.float32).reshape(2, n)
+    h.send(_task_frame(len, (a, np.ones((2, 2), dtype=np.int16)), {}))
+    _, args, _ = p.recv(timeout=10)
+    name = _tensor_ref(args[0]).split("[")[0]
+    h.send(np.arange(2 * n, dtype=np.float32).reshape(2, n))
+    single = p.recv(timeout=10)
+    frame = _pymizu._frame_rebuild(["g"], [("g", [0.5] * n)], None)
+    assert h.send(frame) is None
+    got = p.recv(timeout=10)
+    table = _pymizu._frame_debug(got)["region"][0]
+    counts = [_zc(i) for i in (name, _tensor_ref(single), table)]
+    first = _named(b"S", name)
+    out = _read_stream(_leaf_frame(first, b"N"))[1]
+    assert np.array_equal(out[0], a) and out[1].tolist() == [[1, 1], [1, 1]]
+    del out
+    for leaves in (
+        (b"N",),
+        (b"N", first),
+        (first, b"N", b"N"),
+        (first, first),
+        (_named(b"S", b""),),
+        (_named(b"S", name + "[1]"),),
+        (_named(b"S", _tensor_ref(single)),),
+        (_named(b"S", table),),
+        (b"S\xff" + name.encode(),),
+    ):
+        with pytest.raises(pymizu.MizuError, match="corrupt"):
+            _read_stream(_leaf_frame(*leaves))
+    gc.collect()
+    assert [_zc(i) for i in (name, _tensor_ref(single), table)] == counts
 
 
 def test_truncated_inline_tensor_leaf():

@@ -6,15 +6,8 @@
 
 #include "pyinterop.h"
 
-#define PYMIZU_TENSOR_NDIM_MAX 64
 #define PYMIZU_REF_PATH_MAX 128
-#define PYMIZU_TENSOR_HOME_TORCH 1
-#define PYMIZU_TENSOR_HOME_NUMPY 2
 
-MIZU_STATIC_ASSERT(
-  PYMIZU_TENSOR_NDIM_MAX ==
-    sizeof ((mizu_mizt_geom *) 0)->shape / sizeof(int64_t),
-  "the tensor source holds the core's maximum dimension count");
 MIZU_STATIC_ASSERT(sizeof(Py_ssize_t) == sizeof(int64_t),
                    "tensor extents are 64-bit on every supported platform");
 MIZU_STATIC_ASSERT(MIZU_NAME_MAX + PYMIZU_REF_PATH_MAX <= MIZU_REF_ID_MAX,
@@ -26,8 +19,8 @@ MIZU_STATIC_ASSERT(MIZU_NAME_MAX + PYMIZU_REF_PATH_MAX <= MIZU_REF_ID_MAX,
    so the wire never carries more than numel * itemsize. */
 typedef struct {
   mizu_tensor_desc desc;
-  int64_t shape[PYMIZU_TENSOR_NDIM_MAX];
-  int64_t strides[PYMIZU_TENSOR_NDIM_MAX];   /* the source's, in elements */
+  int64_t shape[MIZU_TENSOR_NDIM_MAX];
+  int64_t strides[MIZU_TENSOR_NDIM_MAX];   /* the source's, in elements */
   const uint8_t *data;
   size_t itemsize;
   int64_t numel;
@@ -40,6 +33,13 @@ typedef struct {
   PyObject *keep;
   const char *why;    /* the decline reason, a static string */
 } mizu_py_tensor_src;
+
+/* A live view's identifier, not NUL-terminated, and the region it names. */
+typedef struct {
+  mizu_shm *shm;
+  uint8_t len;
+  char id[MIZU_REF_ID_MAX];
+} mizu_py_tensor_ref;
 
 /* 1 when obj's type is exactly torch.Tensor. The type resolves from
    sys.modules, never by import. */
@@ -73,19 +73,18 @@ mizu_py_stage_rc mizu_py_tensor_stage(const mizu_py_tensor_src *src,
 /* The 0x14 leaf of an 'I' stream: a NULL dst sizes. */
 size_t mizu_py_tensor_ix_put(uint8_t *dst, const mizu_py_tensor_src *src);
 
-/* Views registered in the live-view table. */
+/* The region-backed views with elements that are alive in this process. */
 size_t mizu_py_tensor_live(void);
 
 /* The by-reference verdict: 1 when src is the exact bytes and geometry of a
-   live region-backed view and caps admits its identifier, written to id
-   (MIZU_REF_ID_MAX bytes at most, not NUL-terminated). */
+   live region-backed view and caps admits its identifier, written to ref. */
 int mizu_py_tensor_ref_id(const mizu_py_tensor_src *src, uint32_t caps,
-                          mizu_shm **shm, char *id, size_t *id_len);
+                          mizu_py_tensor_ref *ref);
 
 /* The same verdict for an arbitrary object: an exact _TensorView, an exact
    torch.Tensor, or an exact ndarray or memoryview over a view's bytes. */
-int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps, mizu_shm **shm,
-                             char *id, size_t *id_len);
+int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps,
+                             mizu_py_tensor_ref *ref);
 
 /* REF with the sender pinned until consumer-done: for a built source, and
    for an object probed as mizu_py_tensor_ref_probe does. PY_STAGE_DECLINE

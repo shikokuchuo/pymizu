@@ -138,12 +138,11 @@ static int src_settle(mizu_py_tensor_src *src, const int64_t *strides,
   src->desc.shape = src->shape;
   src->desc.strides = NULL;
   int64_t dense = 0;
-  const size_t dense_total = mizu_mizt_size(&src->desc, &dense);
+  const size_t dense_total = mizu_mizt_size(&src->desc, &dense, &src->numel);
   if (dense_total == 0)
     return src_decline(src, "a tensor of this dtype or shape has no "
                        "portable home");
   src->itemsize = (size_t) src->desc.bits / 8;
-  src->numel = dense / (int64_t) src->itemsize;
   int64_t run = 1;
   for (uint32_t i = src->desc.ndim; i-- > 0;) {
     src->strides[i] = strides != NULL ? strides[i] : run;
@@ -154,7 +153,7 @@ static int src_settle(mizu_py_tensor_src *src, const int64_t *strides,
   if (strides == NULL) return 0;
   src->desc.strides = src->strides;
   int64_t span = 0;
-  const size_t total = mizu_mizt_size(&src->desc, &span);
+  const size_t total = mizu_mizt_size(&src->desc, &span, NULL);
   if (total == 0)
     return src_decline(src, "a tensor with negative strides has no "
                        "portable home");
@@ -195,7 +194,7 @@ int mizu_py_tensor_src_dlpack(PyObject *obj, PyObject *meth, int home,
     return src_decline(src, "a tensor on a non-CPU device has no portable "
                        "home (move it with .cpu())");
   if (t->dtype.lanes != 1 || t->ndim < 0 ||
-      t->ndim > PYMIZU_TENSOR_NDIM_MAX)
+      t->ndim > (int) MIZU_TENSOR_NDIM_MAX)
     return src_decline(src, "a tensor of this dtype or shape has no "
                        "portable home");
   src->desc.code = t->dtype.code;
@@ -234,15 +233,15 @@ static int dtype_of_format(const char *f, Py_ssize_t itemsize, uint8_t *code,
 int mizu_py_tensor_src_buffer(const Py_buffer *v, mizu_py_tensor_src *src) {
   memset(src, 0, sizeof *src);
   if (v->suboffsets != NULL || v->ndim < 0 ||
-      v->ndim > PYMIZU_TENSOR_NDIM_MAX ||
+      v->ndim > (int) MIZU_TENSOR_NDIM_MAX ||
       (v->ndim != 0 && v->shape == NULL) ||
       !dtype_of_format(v->format, v->itemsize, &src->desc.code,
                        &src->desc.bits))
     return src_decline(src, "a buffer of this dtype or shape has no "
                        "tensor form");
   src->desc.ndim = (uint32_t) v->ndim;
-  src->desc.home = PYMIZU_TENSOR_HOME_NUMPY;
-  int64_t strides[PYMIZU_TENSOR_NDIM_MAX];
+  src->desc.home = MIZU_TENSOR_HOME_NUMPY;
+  int64_t strides[MIZU_TENSOR_NDIM_MAX];
   for (int i = 0; i < v->ndim; i++) {
     src->shape[i] = (int64_t) v->shape[i];
     if (v->strides == NULL) continue;
@@ -274,7 +273,7 @@ static void tensor_gather(uint8_t *dst, const mizu_py_tensor_src *src) {
     outer--;
   }
   const size_t run_bytes = (size_t) run * src->itemsize;
-  int64_t idx[PYMIZU_TENSOR_NDIM_MAX] = { 0 };
+  int64_t idx[MIZU_TENSOR_NDIM_MAX] = { 0 };
   const uint8_t *p = src->data;
   for (;;) {
     memcpy(dst, p, run_bytes);
@@ -415,102 +414,57 @@ int mizu_py_tensor_pack_write(uint8_t *base, size_t size,
 // The live-view table ------------------------------------------------------------
 
 /* Region-backed views by data pointer, so a tensor or array over a view's
-   exact bytes re-sends by reference. Entries are non-owning: a registered
-   view holds its mapping, and a mapping's address is never reused while it
-   lives, so a hit is never stale. Two views of one layout share an entry.
-   The GIL serializes every access. */
-typedef struct {
-  const uint8_t *data;       /* NULL marks a free slot */
+   exact bytes re-sends by reference. Entries live inside their views and are
+   chained per bucket: a registered view holds its mapping, and a mapping's
+   address is never reused while it lives, so a hit is never stale. The GIL
+   serializes every access. */
+typedef struct live_ent_s {
+  const uint8_t *data;
   const uint8_t *layout;
   size_t layout_size;
   mizu_shm *shm;
-  uint32_t count;
+  struct live_ent_s *next;
+  struct live_ent_s **link;  /* what points here; NULL while unregistered */
 } live_ent;
 
-static struct {
-  live_ent *tab;
-  size_t cap;                /* a power of two, or 0 */
-  size_t n;
-} live;
+#define LIVE_BITS 10
 
-#define LIVE_CAP_MIN 16
+static live_ent *live_tab[1 << LIVE_BITS];
+static size_t live_n;
 
 /* The product's top bits: data pointers share their low bits (a page-aligned
    base plus a small data offset), which the low bits of a multiplicative
    hash would keep. */
-static size_t live_slot(const uint8_t *data, size_t cap) {
-  PYMIZU_ASSERT(cap >= LIVE_CAP_MIN && (cap & (cap - 1)) == 0);
-  const unsigned bits = (unsigned) __builtin_ctzll((unsigned long long) cap);
-  return (size_t) (((uint64_t) (uintptr_t) data *
-                    UINT64_C(0x9E3779B97F4A7C15)) >> (64 - bits));
+static live_ent **live_bucket(const uint8_t *data) {
+  return &live_tab[((uint64_t) (uintptr_t) data *
+                    UINT64_C(0x9E3779B97F4A7C15)) >> (64 - LIVE_BITS)];
 }
 
-static live_ent *live_find(const uint8_t *data) {
-  if (live.n == 0) return NULL;
-  for (size_t i = live_slot(data, live.cap);; i = (i + 1) & (live.cap - 1)) {
-    live_ent *e = &live.tab[i];
-    if (e->data == NULL) return NULL;
-    if (e->data == data) return e;
-  }
+static const live_ent *live_find(const uint8_t *data) {
+  const live_ent *e = *live_bucket(data);
+  while (e != NULL && e->data != data) e = e->next;
+  return e;
 }
 
-static int live_grow(void) {
-  const size_t cap = live.cap != 0 ? live.cap * 2 : LIVE_CAP_MIN;
-  live_ent *tab = (live_ent *) PyMem_Calloc(cap, sizeof *tab);
-  if (tab == NULL) return -1;
-  for (size_t i = 0; i < live.cap; i++) {
-    const live_ent *e = &live.tab[i];
-    if (e->data == NULL) continue;
-    size_t j = live_slot(e->data, cap);
-    while (tab[j].data != NULL) j = (j + 1) & (cap - 1);
-    tab[j] = *e;
-  }
-  PyMem_Free(live.tab);
-  live.tab = tab;
-  live.cap = cap;
-  return 0;
+static void live_add(live_ent *e) {
+  live_ent **bucket = live_bucket(e->data);
+  e->next = *bucket;
+  e->link = bucket;
+  if (e->next != NULL) e->next->link = &e->next;
+  *bucket = e;
+  live_n++;
 }
 
-/* 1 registered, 0 left out, -1 out of memory. A crafted region can overlap
-   two layouts on one data pointer: the second is left out and its bytes
-   then re-send by value. */
-static int live_add(const uint8_t *data, const uint8_t *layout,
-                    size_t layout_size, mizu_shm *shm) {
-  live_ent *e = live_find(data);
-  if (e != NULL) {
-    if (e->layout != layout || e->shm != shm) return 0;
-    e->count++;
-    return 1;
-  }
-  if (2 * (live.n + 1) > live.cap && live_grow() != 0) return -1;
-  size_t i = live_slot(data, live.cap);
-  while (live.tab[i].data != NULL) i = (i + 1) & (live.cap - 1);
-  live.tab[i] = (live_ent) { data, layout, layout_size, shm, 1 };
-  live.n++;
-  return 1;
-}
-
-static void live_remove(const uint8_t *data) {
-  live_ent *e = live_find(data);
-  PYMIZU_ASSERT(e != NULL);
-  if (e == NULL || --e->count != 0) return;
-  /* backward-shift deletion keeps every probe chain unbroken */
-  const size_t mask = live.cap - 1;
-  size_t hole = (size_t) (e - live.tab);
-  for (size_t j = (hole + 1) & mask; live.tab[j].data != NULL;
-       j = (j + 1) & mask) {
-    const size_t home = live_slot(live.tab[j].data, live.cap);
-    if (((j - home) & mask) >= ((j - hole) & mask)) {
-      live.tab[hole] = live.tab[j];
-      hole = j;
-    }
-  }
-  live.tab[hole].data = NULL;
-  live.n--;
+static void live_remove(live_ent *e) {
+  if (e->link == NULL) return;
+  *e->link = e->next;
+  if (e->next != NULL) e->next->link = e->link;
+  e->link = NULL;
+  live_n--;
 }
 
 size_t mizu_py_tensor_live(void) {
-  return live.n;
+  return live_n;
 }
 
 /* The "[i,j,...]" path from the list-layout node at `node` to the tensor
@@ -547,12 +501,12 @@ static int path_find(const uint8_t *node, size_t size, const uint8_t *target,
 
 /* A view's identifier: its region's name for a MIZT region, name[i,j] for
    a list-layout leaf. *path reports the second form. */
-static int live_ident(const live_ent *e, char *id, size_t *id_len,
-                      int *path) {
+static int live_ident(const live_ent *e, mizu_py_tensor_ref *ref, int *path) {
   mizu_shm *shm = e->shm;
   const uint8_t *base = (const uint8_t *) mizu_shm_addr(shm);
   if (shm->name_len <= 0 || shm->name_len >= MIZU_NAME_MAX) return 0;
   size_t len = (size_t) shm->name_len;
+  char *id = ref->id;
   memcpy(id, shm->name, len);
   *path = e->layout != base;
   if (*path) {
@@ -562,12 +516,13 @@ static int live_ident(const live_ent *e, char *id, size_t *id_len,
       return 0;
     id[len++] = ']';
   }
-  *id_len = len;
+  ref->shm = shm;
+  ref->len = (uint8_t) len;
   return 1;
 }
 
 int mizu_py_tensor_ref_id(const mizu_py_tensor_src *src, uint32_t caps,
-                          mizu_shm **shm, char *id, size_t *id_len) {
+                          mizu_py_tensor_ref *ref) {
   if ((caps & MIZU_CAP_MIZT) == 0 || src->gather) return 0;
   const live_ent *e = live_find(src->data);
   if (e == NULL) return 0;
@@ -579,21 +534,19 @@ int mizu_py_tensor_ref_id(const mizu_py_tensor_src *src, uint32_t caps,
       memcmp(g.strides, src->strides, 8 * (size_t) nd) != 0)
     return 0;
   int path = 0;
-  if (!live_ident(e, id, id_len, &path)) return 0;
-  if (path && (caps & MIZU_CAP_MIZL) == 0) return 0;
-  *shm = e->shm;
-  return 1;
+  return live_ident(e, ref, &path) &&
+    (!path || (caps & MIZU_CAP_MIZL) != 0);
 }
 
-int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps, mizu_shm **shm,
-                             char *id, size_t *id_len) {
-  if (live.n == 0) return 0;
+int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps,
+                             mizu_py_tensor_ref *ref) {
+  if (live_n == 0) return 0;
   mizu_py_tensor_src src;
   int built = -1;
   if (mizu_py_tensor_view_check(obj)) {
     built = mizu_py_tensor_src_view(obj, &src);
   } else if (mizu_py_torch_exact(obj)) {
-    built = mizu_py_tensor_src_dlpack(obj, NULL, PYMIZU_TENSOR_HOME_TORCH,
+    built = mizu_py_tensor_src_dlpack(obj, NULL, MIZU_TENSOR_HOME_TORCH,
                                       &src);
     if (built > 0) PyErr_Clear();
   } else if (Py_IS_TYPE(obj, &PyMemoryView_Type) ||
@@ -613,7 +566,7 @@ int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps, mizu_shm **shm,
     }
   }
   if (built != 0) return 0;
-  const int hit = mizu_py_tensor_ref_id(&src, caps, shm, id, id_len);
+  const int hit = mizu_py_tensor_ref_id(&src, caps, ref);
   mizu_py_tensor_src_clear(&src);
   return hit;
 }
@@ -621,17 +574,16 @@ int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps, mizu_shm **shm,
 /* REFHELD before the identifier goes out, then the sender's home pinned:
    it keeps the view, and so the region's count, until the receiver's own
    add lands. */
-static mizu_py_stage_rc ref_emit(mizu_shm *shm, const char *id, size_t id_len,
-                                 PyObject *pin, mizu_slot_hdr *hdr,
-                                 uint8_t *payload, uint32_t inline_max,
-                                 mizu_handle *h) {
-  if (id_len > (size_t) inline_max) return PY_STAGE_DECLINE;
-  atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(shm)),
+static mizu_py_stage_rc ref_emit(const mizu_py_tensor_ref *ref, PyObject *pin,
+                                 mizu_slot_hdr *hdr, uint8_t *payload,
+                                 uint32_t inline_max, mizu_handle *h) {
+  if ((uint32_t) ref->len > inline_max) return PY_STAGE_DECLINE;
+  atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(ref->shm)),
                            MIZU_ZC_FLAG_REFHELD, memory_order_acq_rel);
   hdr->kind = MIZU_KIND_REF;
-  hdr->len = (uint32_t) id_len;
+  hdr->len = ref->len;
   hdr->aux = 0;
-  memcpy(payload, id, id_len);
+  memcpy(payload, ref->id, ref->len);
   Py_INCREF(pin);
   mizu_stage_pin(h, (void *) pin);
   return PY_STAGE_OK;
@@ -641,12 +593,9 @@ mizu_py_stage_rc mizu_py_tensor_stage_relay(PyObject *obj, mizu_slot_hdr *hdr,
                                             uint8_t *payload,
                                             uint32_t inline_max,
                                             mizu_handle *h, uint32_t caps) {
-  char id[MIZU_REF_ID_MAX];
-  size_t id_len = 0;
-  mizu_shm *shm = NULL;
-  if (!mizu_py_tensor_ref_probe(obj, caps, &shm, id, &id_len))
-    return PY_STAGE_DECLINE;
-  return ref_emit(shm, id, id_len, obj, hdr, payload, inline_max, h);
+  mizu_py_tensor_ref ref;
+  if (!mizu_py_tensor_ref_probe(obj, caps, &ref)) return PY_STAGE_DECLINE;
+  return ref_emit(&ref, obj, hdr, payload, inline_max, h);
 }
 
 mizu_py_stage_rc mizu_py_tensor_stage_ref(const mizu_py_tensor_src *src,
@@ -654,12 +603,9 @@ mizu_py_stage_rc mizu_py_tensor_stage_ref(const mizu_py_tensor_src *src,
                                           uint8_t *payload,
                                           uint32_t inline_max, mizu_handle *h,
                                           uint32_t caps) {
-  char id[MIZU_REF_ID_MAX];
-  size_t id_len = 0;
-  mizu_shm *shm = NULL;
-  if (live.n == 0 || !mizu_py_tensor_ref_id(src, caps, &shm, id, &id_len))
-    return PY_STAGE_DECLINE;
-  return ref_emit(shm, id, id_len, pin, hdr, payload, inline_max, h);
+  mizu_py_tensor_ref ref;
+  if (!mizu_py_tensor_ref_id(src, caps, &ref)) return PY_STAGE_DECLINE;
+  return ref_emit(&ref, pin, hdr, payload, inline_max, h);
 }
 
 // _TensorView --------------------------------------------------------------------
@@ -675,13 +621,11 @@ typedef struct {
   PyObject *loan;
   long pid;
   void *owned;
-  const uint8_t *layout;
-  size_t layout_size;
+  live_ent live;         /* registered for a region view with elements */
   uint8_t *data;
   int64_t numel;
   uint8_t code, bits, home, contig;
   int ndim;
-  int registered;
   int64_t dims[];
 } MizuTensorView;
 
@@ -775,17 +719,9 @@ PyObject *mizu_py_tensor_view_region(PyObject *owner, PyObject *loan,
   }
   MizuTensorView *v = tv_alloc(g);
   if (v == NULL) return NULL;
-  v->layout = layout;
-  v->layout_size = g->total;
   v->data = (uint8_t *) g->data;
-  if (g->numel != 0) {
-    const int added = live_add(g->data, layout, g->total, shm);
-    if (added < 0) {
-      Py_DECREF(v);
-      return PyErr_NoMemory();
-    }
-    v->registered = added;
-  }
+  v->live = (live_ent) { g->data, layout, g->total, shm, NULL, NULL };
+  if (g->numel != 0) live_add(&v->live);
   v->owner = Py_NewRef(owner);
   v->loan = Py_XNewRef(loan);
   v->pid = mizu_self_pid();
@@ -829,7 +765,7 @@ int mizu_py_tensor_src_view(PyObject *view, mizu_py_tensor_src *src) {
 
 static void tv_dealloc(PyObject *obj) {
   MizuTensorView *v = (MizuTensorView *) obj;
-  if (v->registered) live_remove(v->data);
+  live_remove(&v->live);
   if (v->owner != NULL) mizu_py_view_owner_release(v->owner, v->loan, v->pid);
   PyMem_RawFree(v->owned);
   Py_TYPE(obj)->tp_free(obj);
@@ -1025,13 +961,10 @@ static PyObject *tv_get_flags(PyObject *obj, void *Py_UNUSED(closure)) {
 static PyObject *tv_get_identifier(PyObject *obj, void *Py_UNUSED(closure)) {
   MizuTensorView *v = (MizuTensorView *) obj;
   if (v->owner == NULL) Py_RETURN_NONE;
-  const live_ent e = { v->data, v->layout, v->layout_size,
-                       mizu_py_owner_shm(v->owner), 1 };
-  char id[MIZU_REF_ID_MAX];
-  size_t id_len = 0;
+  mizu_py_tensor_ref ref;
   int path = 0;
-  if (!live_ident(&e, id, &id_len, &path)) Py_RETURN_NONE;
-  return PyUnicode_FromStringAndSize(id, (Py_ssize_t) id_len);
+  if (!live_ident(&v->live, &ref, &path)) Py_RETURN_NONE;
+  return PyUnicode_FromStringAndSize(ref.id, ref.len);
 }
 
 static PyObject *tv_repr(PyObject *obj) {
@@ -1111,7 +1044,7 @@ static PyObject *home_numpy(MizuTensorView *v) {
 static PyObject *home_torch(MizuTensorView *v) {
   if (torch_from_dlpack == NULL) {
     PyObject *mod = torch_loaded();
-    if (mod == NULL && v->home == PYMIZU_TENSOR_HOME_TORCH &&
+    if (mod == NULL && v->home == MIZU_TENSOR_HOME_TORCH &&
         !torch_import_failed) {
       mod = PyImport_ImportModule("torch");
       if (mod == NULL) {
@@ -1136,7 +1069,7 @@ static PyObject *home_torch(MizuTensorView *v) {
 PyObject *mizu_py_tensor_home_steal(PyObject *view) {
   MizuTensorView *v = (MizuTensorView *) view;
   PyObject *out = NULL;
-  const int numpy_first = v->home == PYMIZU_TENSOR_HOME_NUMPY;
+  const int numpy_first = v->home == MIZU_TENSOR_HOME_NUMPY;
   if (numpy_first) out = home_numpy(v);
   if (out == NULL && !PyErr_Occurred()) out = home_torch(v);
   if (out == NULL && !PyErr_Occurred() && !numpy_first) out = home_numpy(v);
@@ -1171,12 +1104,12 @@ static PyObject *pymizu_tensor_view(PyObject *Py_UNUSED(m), PyObject *arg) {
 
 PyDoc_STRVAR(tensor_live_doc,
 "_tensor_live() -> int\n\n\
-Test-only: the number of distinct region-backed tensor layouts with a live\n\
-view in this process.");
+Test-only: the number of region-backed tensor views with elements that are\n\
+alive in this process.");
 
 static PyObject *pymizu_tensor_live(PyObject *Py_UNUSED(m),
                                     PyObject *Py_UNUSED(dummy)) {
-  return PyLong_FromSize_t(live.n);
+  return PyLong_FromSize_t(live_n);
 }
 
 PyDoc_STRVAR(tensor_ref_doc,
@@ -1185,12 +1118,9 @@ Test-only: the identifier obj would re-send by reference under this\n\
 build's capabilities, or None when it would cross by value.");
 
 static PyObject *pymizu_tensor_ref(PyObject *Py_UNUSED(m), PyObject *obj) {
-  char id[MIZU_REF_ID_MAX];
-  size_t id_len = 0;
-  mizu_shm *shm = NULL;
-  if (!mizu_py_tensor_ref_probe(obj, MIZU_PY_CAPS, &shm, id, &id_len))
-    Py_RETURN_NONE;
-  return PyUnicode_FromStringAndSize(id, (Py_ssize_t) id_len);
+  mizu_py_tensor_ref ref;
+  if (!mizu_py_tensor_ref_probe(obj, MIZU_PY_CAPS, &ref)) Py_RETURN_NONE;
+  return PyUnicode_FromStringAndSize(ref.id, ref.len);
 }
 
 static PyMethodDef tensor_methods[] = {

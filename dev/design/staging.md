@@ -256,31 +256,37 @@ before REFHELD is set. The sender's object is pinned with `mizu_stage_pin`
 until consumer-done, so dropping it right after the send cannot release the
 region before the receiver's own count lands.
 
-Task frames carry two tensor leaves: `PYMIZU_TAG_TENSOR`, one MIZT layout
-inline, and `PYMIZU_TAG_TENSORREF`, a u8 length and an identifier. Both are
-gated on the capability word of the frame's reader (`frame_reader_caps`).
+Task frames carry a tensor leaf in one of three forms: `PYMIZU_TAG_TENSOR`,
+one MIZT layout inline; `PYMIZU_TAG_TENSORREF`, a u8 length and a live view's
+identifier; or an entry of the frame's shared region by position,
+`PYMIZU_TAG_TENSORSET` (a u8 length and the region name) for the first and
+the bare tag `PYMIZU_TAG_TENSORNEXT` for each later one. All are gated on the
+capability word of the frame's reader (`frame_reader_caps`). The plan keeps
+its buffer and tensor leaves in one array (`frame_leaf`) that the write pass
+walks in the same order.
 
-- The size pass parks each fresh tensor's source on the plan and counts both
-  forms. The first fresh leaf past the zc gate claims the frame's single
-  checkout. The verdict is settled once every leaf is seen: when a leaf
-  claimed the checkout and the by-name stream fits inline, every fresh
-  tensor of the frame, large or small, is written into one flat list-layout
-  region of tensor leaves (`mizu_py_tensor_pack_write`) and named
-  `name[i]`. Otherwise every fresh tensor is inline and the stream may
-  spill.
+- The size pass parks each fresh tensor's source on the plan. The first fresh
+  leaf past the zc gate claims the frame's single checkout. The verdict is
+  settled once every leaf is seen: when a leaf claimed the checkout and the
+  by-position stream fits inline, every fresh tensor of the frame, large or
+  small, is written into one flat list-layout region of tensor leaves
+  (`mizu_py_tensor_pack_write`). Otherwise every fresh tensor is inline and
+  the stream may spill.
 - A BUFREF or FRAMEREF leaf competes for the same checkout: whichever kind is
   planned first holds it, and a region-sized leaf of the other kind rejects
   the frame to pickle. So two large n-D arrays share one region while two
   large 1-D float64 arrays still pickle.
 - A live view's bytes are written by identifier (REFHELD, the frame pinned)
   and take no checkout.
-- The region lives until the last view of any tensor in it is gone: a worker
-  that keeps one small tensor from a task keeps the whole region.
+- The reader (`codec_reader`) opens the region once and wraps every entry
+  under one loan. The region lives until the last view of any tensor in it is
+  gone: a worker that keeps one small tensor from a task keeps the whole
+  region.
 
-The 'I' writer emits a nested tensor as a 0x14 leaf by value (`ixw_tensor`)
-and, in a task stream, a live view's bytes as a 0x13 ref. The layout tree
-writer in `src/layout.c` has no tensor leaf: a foreign list that holds a
-tensor declines to the 'I' writer.
+The 'I' writer (`ixw_tensor`) exports a nested tensor once per walk and emits
+a 0x14 leaf by value or, in a task stream, a live view's bytes as a 0x13 ref.
+The layout tree writer in `src/layout.c` has no tensor leaf: a foreign list
+that holds a tensor declines to the 'I' writer.
 
 ## Labeled strings
 

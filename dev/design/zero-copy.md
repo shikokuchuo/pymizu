@@ -83,9 +83,9 @@ absent or declining backend falls to the next home and never fails the
 receive.
 
 The live-view table maps a region-backed view's data pointer to its layout
-and mapping. Entries are non-owning and counted per registration, so two
-wraps of one cached mapping share an entry and the first to die does not
-end by-reference relay for the other. A hit is never stale: a registered
-view holds its mapping, and the address cannot be reused while it lives.
-Empty tensors are not registered. `mizu_py_tensor_live` is the count; while
-it is zero the send paths skip the probe.
+and mapping. Entries are embedded in their views and chained in a fixed
+bucket array, so registering cannot fail and two wraps of one cached mapping
+are two entries: the first to die does not end by-reference relay for the
+other. A hit is never stale: a registered view holds its mapping, and the
+address cannot be reused while it lives. Empty tensors are not registered. `mizu_py_tensor_live` is the number of
+registered views; while it is zero the send paths skip the probe.

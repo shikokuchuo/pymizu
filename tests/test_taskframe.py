@@ -251,8 +251,8 @@ def test_container_with_buffer_leaves(pool):
 
 
 def test_many_buffer_leaves(pool):
-    # past the stack-seeded view array, the frame plan grows to the heap
-    n = _pymizu.PYMIZU_TF_VIEWS_SEED + 2
+    # past the stack-seeded leaf array, the frame plan grows to the heap
+    n = _pymizu.PYMIZU_TF_LEAVES_SEED + 2
     xs = [np.full(4, float(i)) for i in range(1, n + 1)]
     expected = 4 * sum(range(1, n + 1))
     assert pool.submit(sum_list, xs).collect(timeout=5) == expected
