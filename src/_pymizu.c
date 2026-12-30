@@ -1635,6 +1635,12 @@ static void frame_plan_init(frame_plan *fp, uint32_t inline_max,
   fp->churn = mizu_handle_churn(h);
 }
 
+/* A tensor export's exception that no pickle fallback may swallow. */
+static int tensor_raise_is_fatal(void) {
+  return !PyErr_ExceptionMatches(PyExc_Exception) ||
+    PyErr_ExceptionMatches(PyExc_MemoryError);
+}
+
 static void frame_src_free(mizu_py_tensor_src *src) {
   mizu_py_tensor_src_clear(src);
   PyMem_Free(src);
@@ -1687,9 +1693,10 @@ static frame_leaf *frame_leaf_add(frame_plan *fp, PyObject *obj,
   return leaf;
 }
 
-/* Takes over src. 0 ok, -1 reject. */
+/* Takes over src, NULL a failed allocation. 0 ok, -1 reject. */
 static int frame_tensor_fresh(frame_plan *fp, PyObject *o,
                               mizu_py_tensor_src *src) {
+  if (src == NULL) return -1;
   frame_leaf *leaf = src->total <= (SIZE_MAX >> 9) ?
     frame_leaf_add(fp, o, FRAME_LEAF_TENSOR) : NULL;
   if (leaf == NULL) {
@@ -1702,40 +1709,31 @@ static int frame_tensor_fresh(frame_plan *fp, PyObject *o,
 
 /* Tensor leaf, size pass: an exact _TensorView or torch.Tensor, and any
    buffer over a live view's exact bytes. A live view's bytes go by
-   identifier and join no region. 1 planned, 0 not a tensor leaf, -1
-   reject. */
+   identifier and join no region. One that does not export (requires_grad, a
+   device, a dtype outside the table) leaves the whole tuple to pickle.
+   1 planned, 0 not a tensor leaf, -1 reject. */
 static int frame_tensor_size(PyObject *o, frame_plan *fp) {
-  const int direct = mizu_py_tensor_view_check(o) || mizu_py_torch_exact(o);
-  const int live = mizu_py_tensor_live() != 0;
-  if (!direct && !live) return 0;
-  if ((fp->caps & MIZU_CAP_MIZT) == 0) return direct ? -1 : 0;
-  mizu_py_tensor_src *src = NULL;
+  mizu_py_tensor_src src;
   mizu_py_tensor_ref ref;
-  int hit;
-  if (direct) {
-    src = PyMem_Malloc(sizeof *src);
-    if (src == NULL) return -1;
-    const int built = mizu_py_tensor_view_check(o) ?
-      mizu_py_tensor_src_view(o, src) :
-      mizu_py_tensor_src_dlpack(o, NULL, MIZU_TENSOR_HOME_TORCH, src);
-    if (built != 0) {
-      /* a tensor that does not export (requires_grad, a device, a dtype
-         outside the table) leaves the whole tuple to pickle */
-      if (built > 0 && (!PyErr_ExceptionMatches(PyExc_Exception) ||
-                        PyErr_ExceptionMatches(PyExc_MemoryError)))
-        fp->raised = 1;
-      else
-        PyErr_Clear();
-      PyMem_Free(src);
-      return -1;
-    }
-    hit = live && mizu_py_tensor_ref_id(src, fp->caps, &ref);
-  } else {
-    hit = mizu_py_tensor_ref_probe(o, fp->caps, &ref);
-    if (!hit) return 0;
+  switch (mizu_py_tensor_classify(
+    o, PY_TENSOR_VIEW | PY_TENSOR_TORCH | PY_TENSOR_BUFFER, fp->caps, &src,
+    &ref)) {
+  case PY_TENSOR_KIND_NONE:
+    return 0;
+  case PY_TENSOR_KIND_DECLINED:
+    return -1;
+  case PY_TENSOR_KIND_RAISED:
+    if (tensor_raise_is_fatal())
+      fp->raised = 1;
+    else
+      PyErr_Clear();
+    return -1;
+  case PY_TENSOR_KIND_VALUE:
+    return frame_tensor_fresh(fp, o, mizu_py_tensor_src_own(&src)) < 0 ? -1 : 1;
+  case PY_TENSOR_KIND_REF:
+    break;
   }
-  if (!hit) return frame_tensor_fresh(fp, o, src) < 0 ? -1 : 1;
-  if (src != NULL) frame_src_free(src);
+  mizu_py_tensor_src_clear(&src);
   mizu_py_tensor_ref *held = PyMem_Malloc(sizeof *held);
   frame_leaf *leaf = held != NULL ?
     frame_leaf_add(fp, o, FRAME_LEAF_RELAY) : NULL;
@@ -3017,48 +3015,38 @@ raised:
   return PY_STAGE_RAISED;
 }
 
-/* A tensor source: by reference when it is a live view's exact bytes, else
-   one copy onto the region or stream carrier. pin is the sender's object. */
-static mizu_py_stage_rc stage_tensor_src(const mizu_py_tensor_src *src,
-                                         PyObject *pin, mizu_slot_hdr *hdr,
-                                         uint8_t *payload,
-                                         uint32_t inline_max, mizu_handle *h,
-                                         uint32_t caps) {
-  const mizu_py_stage_rc rc =
-    mizu_py_tensor_stage_ref(src, pin, hdr, payload, inline_max, h, caps);
-  return rc != PY_STAGE_DECLINE ? rc :
-    mizu_py_tensor_stage(src, hdr, payload, inline_max, h, caps);
-}
-
-/* A DLPack producer as MIZT. A same-language decline (-1) leaves the object
-   to pickle, so nothing that pickles today stops crossing; a foreign one
-   raises, since no other tier can carry it. */
-static mizu_py_stage_rc stage_dlpack(PyObject *obj, PyObject *meth,
+/* A top-level tensor: by reference when it is a live view's exact bytes,
+   else one copy onto the region or stream carrier. PY_STAGE_DECLINE leaves
+   the object to the caller's later tiers. A same-language tensor that does
+   not export keeps pickle; a foreign one raises, since no other tier can
+   carry it. */
+static mizu_py_stage_rc stage_tensor(PyObject *obj, unsigned accept,
                                      mizu_slot_hdr *hdr, uint8_t *payload,
                                      uint32_t inline_max, mizu_handle *h,
                                      uint32_t caps, int foreign) {
-  if ((caps & MIZU_CAP_MIZT) == 0) {
-    if (!foreign) return PY_STAGE_DECLINE;
-    mizu_py_decline_value("a tensor needs a peer that reads tensors");
-    return PY_STAGE_RAISED;
-  }
   mizu_py_tensor_src src;
-  const int home = mizu_py_torch_exact(obj) ? MIZU_TENSOR_HOME_TORCH : 0;
-  const int built = mizu_py_tensor_src_dlpack(obj, meth, home, &src);
-  if (built > 0) {
-    if (foreign || !PyErr_ExceptionMatches(PyExc_Exception) ||
-        PyErr_ExceptionMatches(PyExc_MemoryError))
-      return PY_STAGE_RAISED;
-    PyErr_Clear();
+  mizu_py_tensor_ref ref;
+  mizu_py_stage_rc rc = PY_STAGE_DECLINE;
+  switch (mizu_py_tensor_classify(obj, accept, caps, &src, &ref)) {
+  case PY_TENSOR_KIND_NONE:
     return PY_STAGE_DECLINE;
-  }
-  if (built < 0) {
+  case PY_TENSOR_KIND_DECLINED:
     if (!foreign) return PY_STAGE_DECLINE;
     mizu_py_decline_value(src.why);
     return PY_STAGE_RAISED;
+  case PY_TENSOR_KIND_RAISED:
+    if (foreign || tensor_raise_is_fatal()) return PY_STAGE_RAISED;
+    PyErr_Clear();
+    return PY_STAGE_DECLINE;
+  case PY_TENSOR_KIND_REF:
+    rc = mizu_py_tensor_stage_ref(&ref, obj, hdr, payload, inline_max, h);
+    /* a buffer has its own by-value tiers */
+    if (rc != PY_STAGE_DECLINE || src.has_view) break;
+    /* fall through */
+  case PY_TENSOR_KIND_VALUE:
+    rc = mizu_py_tensor_stage(&src, hdr, payload, inline_max, h, caps);
+    break;
   }
-  const mizu_py_stage_rc rc =
-    stage_tensor_src(&src, obj, hdr, payload, inline_max, h, caps);
   mizu_py_tensor_src_clear(&src);
   return rc;
 }
@@ -3148,18 +3136,9 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     /* a bare tensor view keeps its rank and dtype: its region's identifier
        when it is region-backed, its bytes as MIZT otherwise, never the
        buffer tier */
-    mizu_py_stage_rc trc = PY_STAGE_DECLINE;
-    mizu_py_tensor_src src;
-    if ((caps & MIZU_CAP_MIZT) != 0 &&
-        mizu_py_tensor_src_view(obj, &src) == 0) {
-      trc = stage_tensor_src(&src, obj, hdr, payload, inline_max, h, caps);
-      mizu_py_tensor_src_clear(&src);
-    }
+    const mizu_py_stage_rc trc = stage_tensor(
+      obj, PY_TENSOR_VIEW, hdr, payload, inline_max, h, caps, foreign);
     if (trc != PY_STAGE_DECLINE) return trc;
-    if (foreign) {
-      mizu_py_decline_value("a tensor needs a peer that reads tensors");
-      return 1;
-    }
     return stage_pickle_bundle(obj, hdr, payload, inline_max, h);
   }
   if (PyBytes_CheckExact(obj)) {
@@ -3181,7 +3160,8 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
       /* an array over a live tensor view's exact bytes crosses as the
          view's identifier, at any strides */
       const mizu_py_stage_rc trc =
-        mizu_py_tensor_stage_relay(obj, hdr, payload, inline_max, h, caps);
+        stage_tensor(obj, PY_TENSOR_BUFFER, hdr, payload, inline_max, h, caps,
+                     foreign);
       if (trc != PY_STAGE_DECLINE) return trc;
     }
     Py_buffer v;
@@ -3310,13 +3290,9 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
       if (src >= 0) return src;
       /* below the Arrow front-ends, so an Arrow producer that also has
          __dlpack__ keeps its Arrow form and its nulls */
-      PyObject *dlpack = NULL;
-      if (mizu_py_dlpack_probe(obj, &dlpack)) {
-        const mizu_py_stage_rc drc = stage_dlpack(
-          obj, dlpack, hdr, payload, inline_max, h, caps, 1);
-        Py_DECREF(dlpack);
-        return drc;
-      }
+      const mizu_py_stage_rc drc = stage_tensor(
+        obj, PY_TENSOR_DLPACK, hdr, payload, inline_max, h, caps, foreign);
+      if (drc != PY_STAGE_DECLINE) return drc;
     }
     /* the layout tiers past the zc floor: one layout write into a spill
        region, the peer wrapping a view — a list[str | None] as MIZS, a
@@ -3380,11 +3356,11 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     Py_DECREF(plain);
     return rc;
   }
-  if (mizu_py_torch_exact(obj)) {
+  {
     /* the exact type alone: a subclass and every other DLPack producer
        keep their type through pickle */
-    const mizu_py_stage_rc drc =
-      stage_dlpack(obj, NULL, hdr, payload, inline_max, h, caps, 0);
+    const mizu_py_stage_rc drc = stage_tensor(
+      obj, PY_TENSOR_TORCH, hdr, payload, inline_max, h, caps, foreign);
     if (drc != PY_STAGE_DECLINE) return drc;
   }
   /* a Frame past the zc floor stages MIZL on same-language handles too

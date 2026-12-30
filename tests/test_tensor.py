@@ -44,6 +44,7 @@ from pymizu._pymizu import (
     _read_stream,
     _region_zc,
     _task_frame,
+    _tensor_classify,
     _tensor_live,
     _tensor_ref,
     _tensor_view,
@@ -756,6 +757,65 @@ def test_arrow_producer_keeps_its_arrow_form(pair):
     finally:
         fh.destroy()
         fp.destroy()
+
+
+# --- the classifier ----------------------------------------------------------
+
+VIEW, TORCH, DLPACK, BUFFER = 1, 2, 4, 8
+NONE = ("none", None)
+
+
+class _ArrowProducer(_Producer):
+    def __arrow_c_array__(self, requested_schema=None):
+        raise NotImplementedError
+
+
+def _verdicts(x):
+    return [_tensor_classify(x, a) for a in (VIEW, TORCH, DLPACK, BUFFER)]
+
+
+def test_classify_views_arrays_and_producers(pair):
+    owned = _tensor_view(mizt_layout(2, 32, 2, [2], [1], bytes(8)))
+    # a view exports a buffer, so it is no DLPack producer
+    assert _verdicts(owned) == [("value", 2), NONE, NONE, NONE]
+
+    a = np.ones((2, _past("float32")), dtype=np.float32)
+    live = _send(pair, a)
+    ref = ("ref", _tensor_ref(live))
+    assert ref[1] is not None
+    assert _verdicts(live) == [NONE, NONE, NONE, ref]
+    assert _verdicts(memoryview(live)) == [NONE, NONE, NONE, ref]
+    for x in (a, memoryview(a), live[1:], live.view(CarryArray), [live], 1):
+        assert _verdicts(x) == [NONE] * 4
+
+    assert _verdicts(_Producer(a)) == [NONE, NONE, ("value", 0), NONE]
+    assert _verdicts(_ArrowProducer(a)) == [NONE] * 4
+    kind, why = _tensor_classify(_Producer(a[:, ::-1]), DLPACK)
+    assert kind == "declined" and "negative strides" in why
+
+
+@needs_torch
+def test_classify_torch(pair):
+    x = torch.ones(3)
+    value = ("value", 1)
+    assert _verdicts(x) == [NONE, value, value, NONE]
+    live = _send(pair, torch.ones(_past("float32")))
+    ref = ("ref", _tensor_ref(live))
+    assert _verdicts(live) == [NONE, ref, ref, NONE]
+    assert _verdicts(live[1:]) == [NONE, value, value, NONE]
+    sub = x.as_subclass(_SubTensor)
+    assert _verdicts(sub) == [NONE, NONE, ("value", 0), NONE]
+    grad = torch.ones(3, requires_grad=True)
+    assert _tensor_classify(grad, VIEW | BUFFER) == NONE
+    for accept in (TORCH, DLPACK):
+        with pytest.raises(BufferError, match="detach"):
+            _tensor_classify(grad, accept)
+
+
+@pytest.mark.skipif(_device() is None, reason="no non-CPU torch device")
+def test_classify_device_tensor():
+    kind, why = _tensor_classify(torch.ones(4, device=_device()), TORCH)
+    assert kind == "declined" and ".cpu()" in why
 
 
 # --- the capability gate -----------------------------------------------------

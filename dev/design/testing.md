@@ -75,7 +75,8 @@ after the send, the numpy home, the
 shared region, hostile by-name leaves, and homes with torch or numpy blocked
 in a subprocess. Its seams are test-only module functions present in every
 build: `_tensor_view` (a bare view over layout bytes), `_tensor_ref` (the
-identifier an object would re-send under, or None), `_tensor_live`, and
+identifier an object would re-send under, or None), `_tensor_classify` (the
+classifier's verdict under a mask of accepted kinds), `_tensor_live`, and
 `_pickle_dump_count`, which counts every dump the transport makes so a test
 can assert a payload never reached pickle. `mizt_layout` in
 `tests/helpers.py` encodes a layout independently of the writer. The

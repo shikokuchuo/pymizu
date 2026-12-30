@@ -16,6 +16,7 @@
 
 static PyObject *MizuErr;   /* pymizu.MizuError (incref'd at registration) */
 static PyTypeObject MizuTensorViewType;
+static int src_view(PyObject *view, mizu_py_tensor_src *src);
 
 static PyObject *str_dlpack;        /* __dlpack__ */
 static PyObject *str_torch;
@@ -93,7 +94,9 @@ int mizu_py_torch_exact(PyObject *obj) {
   return tp == torch_tensor_type;
 }
 
-int mizu_py_dlpack_probe(PyObject *obj, PyObject **meth) {
+/* 1 with a new reference to obj's __dlpack__. Never leaves an exception
+   set. */
+static int dlpack_probe(PyObject *obj, PyObject **meth) {
   *meth = NULL;
   if (PyObject_CheckBuffer(obj)) return 0;
   PyObject *names[2] = { mizu_py_str_arrow_c_array,
@@ -174,8 +177,10 @@ static int src_settle(mizu_py_tensor_src *src, const int64_t *strides,
   return 0;
 }
 
-int mizu_py_tensor_src_dlpack(PyObject *obj, PyObject *meth, int home,
-                              mizu_py_tensor_src *src) {
+/* The builders return 0 built, -1 no MIZT form with src->why set, and 1 with
+   the producer's own exception set. A NULL meth is looked up. */
+static int src_dlpack(PyObject *obj, PyObject *meth, int home,
+                      mizu_py_tensor_src *src) {
   memset(src, 0, sizeof *src);
   PyObject *cap = meth != NULL ? PyObject_CallNoArgs(meth) :
     PyObject_CallMethodNoArgs(obj, str_dlpack);
@@ -266,6 +271,18 @@ int mizu_py_tensor_src_buffer(const Py_buffer *v, mizu_py_tensor_src *src) {
 void mizu_py_tensor_src_adopt(mizu_py_tensor_src *src, const Py_buffer *v) {
   src->view = *v;
   src->has_view = 1;
+}
+
+mizu_py_tensor_src *mizu_py_tensor_src_own(mizu_py_tensor_src *src) {
+  mizu_py_tensor_src *own = PyMem_Malloc(sizeof *own);
+  if (own == NULL) {
+    mizu_py_tensor_src_clear(src);
+    return NULL;
+  }
+  *own = *src;
+  own->desc.shape = own->shape;
+  if (src->desc.strides != NULL) own->desc.strides = own->strides;
+  return own;
 }
 
 /* Copy the source's elements in C order: one memcpy per innermost
@@ -441,15 +458,6 @@ size_t mizu_py_tensor_live(void) {
   return live_n;
 }
 
-int mizu_py_tensor_src_object(PyObject *obj, PyObject *dlpack,
-                              mizu_py_tensor_src *src) {
-  if (mizu_py_tensor_view_check(obj)) return mizu_py_tensor_src_view(obj, src);
-  return mizu_py_tensor_src_dlpack(
-    obj, dlpack,
-    mizu_py_torch_exact(obj) ? MIZU_TENSOR_HOME_TORCH : MIZU_TENSOR_HOME_NONE,
-    src);
-}
-
 /* The "[i,j,...]" path from the list-layout node at `node` to the tensor
    leaf whose layout starts at `target`, appended at out[*len]. */
 static int path_find(const uint8_t *node, size_t size, const uint8_t *target,
@@ -504,9 +512,11 @@ static int live_ident(const live_ent *e, mizu_py_tensor_ref *ref, int *path) {
   return 1;
 }
 
-int mizu_py_tensor_ref_id(const mizu_py_tensor_src *src, uint32_t caps,
-                          mizu_py_tensor_ref *ref) {
-  if ((caps & MIZU_CAP_MIZT) == 0 || src->gather) return 0;
+/* The by-reference verdict: 1 when src is the exact bytes and geometry of a
+   live region-backed view and caps admits its identifier. */
+static int src_ref(const mizu_py_tensor_src *src, uint32_t caps,
+                   mizu_py_tensor_ref *ref) {
+  if (live_n == 0 || src->gather) return 0;
   const live_ent *e = live_find(src->data);
   if (e == NULL) return 0;
   mizu_mizt_geom g;
@@ -522,47 +532,73 @@ int mizu_py_tensor_ref_id(const mizu_py_tensor_src *src, uint32_t caps,
     (!path || (caps & MIZU_CAP_MIZL) != 0);
 }
 
-int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps,
-                             mizu_py_tensor_ref *ref) {
-  if (live_n == 0) return 0;
-  mizu_py_tensor_src src;
-  int built = -1;
-  if (mizu_py_tensor_view_check(obj)) {
-    built = mizu_py_tensor_src_view(obj, &src);
-  } else if (mizu_py_torch_exact(obj)) {
-    built = mizu_py_tensor_src_dlpack(obj, NULL, MIZU_TENSOR_HOME_TORCH,
-                                      &src);
-    if (built > 0) PyErr_Clear();
-  } else if (Py_IS_TYPE(obj, &PyMemoryView_Type) ||
-             (mizu_py_np_kind(obj) == NP_ARRAY &&
-              !mizu_py_dimarray_check(obj))) {
-    /* the homes the wrap policy hands out, never a subclass: a mask or a
-       label set rides the object, not the region */
-    Py_buffer v;
-    if (PyObject_GetBuffer(obj, &v, PyBUF_FULL_RO) != 0) {
-      PyErr_Clear();
-    } else {
-      built = mizu_py_tensor_src_buffer(&v, &src);
-      if (built == 0)
-        mizu_py_tensor_src_adopt(&src, &v);
-      else
-        PyBuffer_Release(&v);
-    }
+/* An exact ndarray or memoryview, never a subclass: a mask or a label set
+   rides the object, not the region. */
+static mizu_py_tensor_kind classify_buffer(PyObject *obj, uint32_t caps,
+                                           mizu_py_tensor_src *src,
+                                           mizu_py_tensor_ref *ref) {
+  const int mv = Py_IS_TYPE(obj, &PyMemoryView_Type);
+  if (!mv && (mizu_py_np_kind(obj) != NP_ARRAY || mizu_py_dimarray_check(obj)))
+    return PY_TENSOR_KIND_NONE;
+  Py_buffer v;
+  if (PyObject_GetBuffer(obj, &v, PyBUF_FULL_RO) != 0) {
+    PyErr_Clear();
+    return PY_TENSOR_KIND_NONE;
   }
-  if (built != 0) return 0;
-  const int hit = mizu_py_tensor_ref_id(&src, caps, ref);
-  if (hit && Py_IS_TYPE(obj, &PyMemoryView_Type))
-    ref->home = MIZU_TENSOR_HOME_NONE;
-  mizu_py_tensor_src_clear(&src);
-  return hit;
+  if (mizu_py_tensor_src_buffer(&v, src) != 0) {
+    PyBuffer_Release(&v);
+    return PY_TENSOR_KIND_NONE;
+  }
+  mizu_py_tensor_src_adopt(src, &v);
+  if (!src_ref(src, caps, ref)) {
+    mizu_py_tensor_src_clear(src);
+    return PY_TENSOR_KIND_NONE;
+  }
+  if (mv) ref->home = MIZU_TENSOR_HOME_NONE;
+  return PY_TENSOR_KIND_REF;
+}
+
+mizu_py_tensor_kind mizu_py_tensor_classify(PyObject *obj, unsigned accept,
+                                            uint32_t caps,
+                                            mizu_py_tensor_src *src,
+                                            mizu_py_tensor_ref *ref) {
+  const int readable = (caps & MIZU_CAP_MIZT) != 0;
+  const int view = (accept & PY_TENSOR_VIEW) != 0 &&
+    mizu_py_tensor_view_check(obj);
+  const int torch = !view &&
+    (accept & (PY_TENSOR_TORCH | PY_TENSOR_DLPACK)) != 0 &&
+    mizu_py_torch_exact(obj);
+  PyObject *meth = NULL;
+  if (!view && !torch &&
+      ((accept & PY_TENSOR_DLPACK) == 0 || !dlpack_probe(obj, &meth)))
+    return (accept & PY_TENSOR_BUFFER) != 0 && ref != NULL && live_n != 0 &&
+      readable ? classify_buffer(obj, caps, src, ref) : PY_TENSOR_KIND_NONE;
+  if (!readable) {
+    Py_XDECREF(meth);
+    src->why = "a tensor needs a peer that reads tensors";
+    return PY_TENSOR_KIND_DECLINED;
+  }
+  /* the export runs Python code, which may drop obj's last reference */
+  Py_INCREF(obj);
+  const int built = view ? src_view(obj, src) :
+    src_dlpack(obj, meth,
+               torch ? MIZU_TENSOR_HOME_TORCH : MIZU_TENSOR_HOME_NONE, src);
+  Py_DECREF(obj);
+  Py_XDECREF(meth);
+  if (built != 0)
+    return built < 0 ? PY_TENSOR_KIND_DECLINED : PY_TENSOR_KIND_RAISED;
+  return ref != NULL && src_ref(src, caps, ref) ? PY_TENSOR_KIND_REF :
+    PY_TENSOR_KIND_VALUE;
 }
 
 /* REFHELD before the identifier goes out, then the sender's home pinned:
    it keeps the view, and so the region's count, until the receiver's own
    add lands. */
-static mizu_py_stage_rc ref_emit(const mizu_py_tensor_ref *ref, PyObject *pin,
-                                 mizu_slot_hdr *hdr, uint8_t *payload,
-                                 uint32_t inline_max, mizu_handle *h) {
+mizu_py_stage_rc mizu_py_tensor_stage_ref(const mizu_py_tensor_ref *ref,
+                                          PyObject *pin, mizu_slot_hdr *hdr,
+                                          uint8_t *payload,
+                                          uint32_t inline_max,
+                                          mizu_handle *h) {
   if ((uint32_t) ref->len > inline_max) return PY_STAGE_DECLINE;
   atomic_fetch_or_explicit(mizu_zc_flags_(mizu_shm_addr(ref->shm)),
                            MIZU_ZC_FLAG_REFHELD, memory_order_acq_rel);
@@ -573,25 +609,6 @@ static mizu_py_stage_rc ref_emit(const mizu_py_tensor_ref *ref, PyObject *pin,
   Py_INCREF(pin);
   mizu_stage_pin(h, (void *) pin);
   return PY_STAGE_OK;
-}
-
-mizu_py_stage_rc mizu_py_tensor_stage_relay(PyObject *obj, mizu_slot_hdr *hdr,
-                                            uint8_t *payload,
-                                            uint32_t inline_max,
-                                            mizu_handle *h, uint32_t caps) {
-  mizu_py_tensor_ref ref;
-  if (!mizu_py_tensor_ref_probe(obj, caps, &ref)) return PY_STAGE_DECLINE;
-  return ref_emit(&ref, obj, hdr, payload, inline_max, h);
-}
-
-mizu_py_stage_rc mizu_py_tensor_stage_ref(const mizu_py_tensor_src *src,
-                                          PyObject *pin, mizu_slot_hdr *hdr,
-                                          uint8_t *payload,
-                                          uint32_t inline_max, mizu_handle *h,
-                                          uint32_t caps) {
-  mizu_py_tensor_ref ref;
-  if (!mizu_py_tensor_ref_id(src, caps, &ref)) return PY_STAGE_DECLINE;
-  return ref_emit(&ref, pin, hdr, payload, inline_max, h);
 }
 
 // _TensorView --------------------------------------------------------------------
@@ -734,7 +751,7 @@ PyObject *mizu_py_tensor_view_stream(const uint8_t *layout, size_t size,
   return (PyObject *) v;
 }
 
-int mizu_py_tensor_src_view(PyObject *view, mizu_py_tensor_src *src) {
+static int src_view(PyObject *view, mizu_py_tensor_src *src) {
   MizuTensorView *v = (MizuTensorView *) view;
   memset(src, 0, sizeof *src);
   src->desc.code = v->code;
@@ -1104,14 +1121,57 @@ Test-only: the identifier obj would re-send by reference under this\n\
 build's capabilities, or None when it would cross by value.");
 
 static PyObject *pymizu_tensor_ref(PyObject *Py_UNUSED(m), PyObject *obj) {
+  mizu_py_tensor_src src;
   mizu_py_tensor_ref ref;
-  if (!mizu_py_tensor_ref_probe(obj, MIZU_PY_CAPS, &ref)) Py_RETURN_NONE;
+  const mizu_py_tensor_kind kind = mizu_py_tensor_classify(
+    obj, PY_TENSOR_VIEW | PY_TENSOR_TORCH | PY_TENSOR_BUFFER, MIZU_PY_CAPS,
+    &src, &ref);
+  if (kind == PY_TENSOR_KIND_RAISED) PyErr_Clear();
+  if (kind == PY_TENSOR_KIND_REF || kind == PY_TENSOR_KIND_VALUE)
+    mizu_py_tensor_src_clear(&src);
+  if (kind != PY_TENSOR_KIND_REF) Py_RETURN_NONE;
   return PyUnicode_FromStringAndSize(ref.id, ref.len);
+}
+
+PyDoc_STRVAR(tensor_classify_doc,
+"_tensor_classify(obj, accept) -> tuple[str, str | int | None]\n\n\
+Test-only: the writers' verdict on obj under this build's capabilities and\n\
+an accept mask (1 view, 2 torch, 4 DLPack, 8 buffer): the kind, then the\n\
+identifier, the home of a value or the decline reason. A producer's own\n\
+exception propagates.");
+
+static PyObject *pymizu_tensor_classify(PyObject *Py_UNUSED(m),
+                                        PyObject *args) {
+  PyObject *obj;
+  unsigned accept;
+  if (!PyArg_ParseTuple(args, "OI:_tensor_classify", &obj, &accept))
+    return NULL;
+  mizu_py_tensor_src src;
+  mizu_py_tensor_ref ref;
+  PyObject *out = NULL;
+  switch (mizu_py_tensor_classify(obj, accept, MIZU_PY_CAPS, &src, &ref)) {
+  case PY_TENSOR_KIND_NONE:
+    return Py_BuildValue("(sO)", "none", Py_None);
+  case PY_TENSOR_KIND_DECLINED:
+    return Py_BuildValue("(ss)", "declined", src.why);
+  case PY_TENSOR_KIND_RAISED:
+    return NULL;
+  case PY_TENSOR_KIND_REF:
+    out = Py_BuildValue("(ss#)", "ref", ref.id, (Py_ssize_t) ref.len);
+    break;
+  case PY_TENSOR_KIND_VALUE:
+    out = Py_BuildValue("(si)", "value", (int) src.desc.home);
+    break;
+  }
+  mizu_py_tensor_src_clear(&src);
+  return out;
 }
 
 static PyMethodDef tensor_methods[] = {
   { "_tensor_view", pymizu_tensor_view, METH_O, tensor_view_doc },
   { "_tensor_ref", pymizu_tensor_ref, METH_O, tensor_ref_doc },
+  { "_tensor_classify", pymizu_tensor_classify, METH_VARARGS,
+    tensor_classify_doc },
   { "_tensor_live", pymizu_tensor_live, METH_NOARGS, tensor_live_doc },
   { NULL, NULL, 0, NULL }
 };

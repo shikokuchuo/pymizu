@@ -178,9 +178,25 @@ there, `../libmizu/DESIGN.md`).
 
 A tensor is staged from a `mizu_py_tensor_src`: the wire descriptor, the
 source bytes, and whatever keeps them alive until
-`mizu_py_tensor_src_clear`. Three builders fill it.
+`mizu_py_tensor_src_clear`.
 
-- `mizu_py_tensor_src_dlpack` calls `__dlpack__()` with no arguments and
+`mizu_py_tensor_classify` is the one place that decides whether an object is
+a tensor and whether it crosses by reference or by value. Each writer passes
+the object kinds it accepts and keeps its own policy for a decline, which
+differ on purpose:
+
+| Writer | Accepts | On a decline |
+|---|---|---|
+| Top level, `stage_tensor` | a `_TensorView`; a buffer over a live view; an exact `torch.Tensor` (same language) or any producer (foreign) | pickle on a same-language handle; an error with the reason on a foreign one |
+| Task frames and containers, `frame_tensor_size` | a `_TensorView`, an exact `torch.Tensor`, a buffer over a live view | the whole value pickles; an exception outside `Exception`, or a `MemoryError`, raises |
+| The 'I' writer, `ixw_tensor` | a `_TensorView`, any producer, and in a task stream a buffer over a live view | the walk declines, naming the producer's own reason |
+| List layouts, `leaf_tensor` | a `_TensorView`, any producer; by value only | the tree falls to the 'I' writer |
+
+A numpy array that the raw tier declines is a tensor by its dtype, not by its
+type, so the buffer paths build its source themselves
+(`mizu_py_tensor_src_buffer`). Three builders fill a source.
+
+- `src_dlpack` calls `__dlpack__()` with no arguments and
   consumes the legacy `dltensor` capsule: renamed `used_dltensor`, its
   deleter run exactly once by the clear. The device is read off the capsule,
   so there is no `__dlpack_device__` call. A versioned capsule, a non-CPU
@@ -188,7 +204,7 @@ source bytes, and whatever keeps them alive until
   strides have no MIZT form.
 - `mizu_py_tensor_src_buffer` reads a buffer. It borrows the `Py_buffer`
   unless the caller hands it over with `mizu_py_tensor_src_adopt`.
-- `mizu_py_tensor_src_view` reads an exact `_TensorView` and keeps its
+- `src_view` reads an exact `_TensorView` and keeps its
   strides and home byte.
 
 Compaction bound: a DLPack or buffer source whose strided span is at most its
@@ -204,7 +220,7 @@ Gates:
   subclass and every other DLPack producer keep pickle. The home byte is 1.
 - Same-language numpy, home byte 2: an exact C-contiguous `ndarray` whose
   native-order dtype is in the MIZT table, on a `wire_type_of` decline.
-- Foreign, `mizu_py_dlpack_probe`: a `__dlpack__` producer with no buffer
+- Foreign, `PY_TENSOR_DLPACK`: a `__dlpack__` producer with no buffer
   export and neither Arrow dunder, below the Arrow front-end. The home byte
   is 1 for an exact `torch.Tensor`, else 0.
 - An exact `_TensorView`, ahead of the buffer tier on both handle kinds.
@@ -222,8 +238,8 @@ or on a declined checkout, the 0x14 item of an 'I' stream, written straight
 into the slot payload or the `mizu_py_stage_reserve` reservation.
 
 By reference: a region-backed `_TensorView` registers its data pointer in the
-live-view table (Zero-copy views). `mizu_py_tensor_stage_ref` and
-`mizu_py_tensor_stage_relay` emit REF when a source is a registered view's
+live-view table (Zero-copy views). The classifier answers by reference, and
+`mizu_py_tensor_stage_ref` emits REF, when a source is a registered view's
 exact bytes and geometry, whatever the home: the view, the `torch.Tensor`
 `torch.from_dlpack` made, or an exact `ndarray` or `memoryview` over the
 buffer export. An array subclass over the same bytes goes by value: a mask

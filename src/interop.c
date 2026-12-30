@@ -6530,53 +6530,62 @@ static void ixw_ref(ixw *w, mizu_shm *shm, const char *id, uint32_t len) {
   w->ref_emitted = 1;
 }
 
-/* 1 with src built, else the walk declines with the reason. */
-static int ixw_tensor_src(ixw *w, PyObject *obj, PyObject *dlpack,
-                          mizu_py_tensor_src *src) {
-  const int built = mizu_py_tensor_src_object(obj, dlpack, src);
-  if (built > 0) {
-    /* the producer's own refusal (torch names .detach()) is the reason */
-    PyObject *exc = PyErr_GetRaisedException();
-    PyObject *es = PyObject_Str(exc);
-    const char *rs = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
-    if (rs == NULL) PyErr_Clear();
-    ixw_decline(w, rs != NULL ? rs : "a tensor that does not export");
-    Py_XDECREF(es);
-    Py_DECREF(exc);
-  } else if (built < 0) {
+/* A tensor with no portable form declines the walk with the reason, the
+   producer's own refusal included (torch names .detach()). */
+static void ixw_tensor_refuse(ixw *w, mizu_py_tensor_kind kind,
+                              const mizu_py_tensor_src *src) {
+  if (kind == PY_TENSOR_KIND_DECLINED) {
     ixw_decline(w, src->why);
-  }
-  return built == 0;
-}
-
-/* A tensor. In a task stream a live view's exact bytes are the 0x13 leaf;
-   anything else is the 0x14 leaf by value, recorded as a zero-copy
-   candidate past the gate. Each walk consumes its own capsule. */
-static void ixw_tensor(ixw *w, PyObject *obj, PyObject *dlpack) {
-  if ((w->caps & MIZU_CAP_MIZT) == 0) {
-    ixw_decline(w, "a tensor needs a peer that reads tensors");
     return;
   }
+  PyObject *exc = PyErr_GetRaisedException();
+  PyObject *es = PyObject_Str(exc);
+  const char *rs = es != NULL ? PyUnicode_AsUTF8(es) : NULL;
+  if (rs == NULL) PyErr_Clear();
+  ixw_decline(w, rs != NULL ? rs : "a tensor that does not export");
+  Py_XDECREF(es);
+  Py_DECREF(exc);
+}
+
+/* 0 when obj is not a tensor under accept. In a task stream a live view's
+   exact bytes are the 0x13 leaf; anything else is the 0x14 leaf by value,
+   recorded as a zero-copy candidate past the gate. */
+static int ixw_tensor(ixw *w, PyObject *obj, unsigned accept) {
   mizu_py_tensor_src src;
-  if (!ixw_tensor_src(w, obj, dlpack, &src)) return;
   mizu_py_tensor_ref ref;
-  if (w->refs && w->h != NULL && mizu_py_tensor_ref_id(&src, w->caps, &ref)) {
+  const mizu_py_tensor_kind kind = mizu_py_tensor_classify(
+    obj, accept, w->caps, &src, w->refs && w->h != NULL ? &ref : NULL);
+  if (kind == PY_TENSOR_KIND_NONE) return 0;
+  if (kind == PY_TENSOR_KIND_REF) {
     ixw_ref(w, ref.shm, ref.id, ref.len);
-  } else {
+  } else if (kind == PY_TENSOR_KIND_VALUE) {
     const int candidate = ixw_plan_open(w) &&
       (uint64_t) src.span >= (uint64_t) mizu_py_zc_gate(w->inline_max);
     if (candidate) w->dst = NULL;
     const size_t start = w->total;
     IXW_PUT(w, mizu_py_tensor_ix_put(IXW_DST(w), &src));
     if (candidate) ixw_plan_add(w, obj, start);
+  } else {
+    ixw_tensor_refuse(w, kind, &src);
+    return 1;
   }
   mizu_py_tensor_src_clear(&src);
+  return 1;
 }
 
 /* The plan's candidate when it is a tensor: one MIZT region. */
 static void ixw_zc_tensor(ixw *w, PyObject *obj) {
   mizu_py_tensor_src src;
-  if (!ixw_tensor_src(w, obj, NULL, &src)) return;
+  const mizu_py_tensor_kind kind = mizu_py_tensor_classify(
+    obj, PY_TENSOR_VIEW | PY_TENSOR_DLPACK, w->caps, &src, NULL);
+  if (kind == PY_TENSOR_KIND_NONE) {
+    ixw_decline(w, "the recorded zero-copy node is no longer eligible");
+    return;
+  }
+  if (kind != PY_TENSOR_KIND_VALUE) {
+    ixw_tensor_refuse(w, kind, &src);
+    return;
+  }
   const mizu_shm *shm = mizu_py_tensor_region_stage(&src, w->h);
   mizu_py_tensor_src_clear(&src);
   if (shm == NULL) {
@@ -6624,19 +6633,10 @@ static void ixw_node(ixw *w, PyObject *obj) {
       IXW_PUT(w, mizu_ix_put_ref(IXW_DST(w), ms, (uint32_t) mn));
       return;
     }
-    if (w->h != NULL) {
-      if (mizu_py_tensor_view_check(obj) || mizu_py_torch_exact(obj)) {
-        ixw_tensor(w, obj, NULL);
-        return;
-      }
-      /* an array or memoryview over a live tensor view's exact bytes */
-      mizu_py_tensor_ref ref;
-      if (mizu_py_tensor_live() != 0 &&
-          mizu_py_tensor_ref_probe(obj, w->caps, &ref)) {
-        ixw_ref(w, ref.shm, ref.id, ref.len);
-        return;
-      }
-    }
+    if (w->h != NULL &&
+        ixw_tensor(w, obj,
+                   PY_TENSOR_VIEW | PY_TENSOR_TORCH | PY_TENSOR_BUFFER))
+      return;
     PyObject *save = NULL;
     mizu_shm *shm = NULL;
     uint32_t need = 0;
@@ -6850,22 +6850,12 @@ static void ixw_value(ixw *w, PyObject *obj) {
     ixw_stdlib_timedelta(w, obj);
     return;
   }
-  if (mizu_py_tensor_view_check(obj)) {
-    ixw_tensor(w, obj, NULL);
-    return;
-  }
+  if (ixw_tensor(w, obj, PY_TENSOR_VIEW)) return;
   if (PyObject_CheckBuffer(obj) || mizu_py_np_kind(obj) != 0) {
     ixw_buffer(w, obj);
     return;
   }
-  {
-    PyObject *dlpack = NULL;
-    if (mizu_py_dlpack_probe(obj, &dlpack)) {
-      ixw_tensor(w, obj, dlpack);
-      Py_DECREF(dlpack);
-      return;
-    }
-  }
+  if (ixw_tensor(w, obj, PY_TENSOR_DLPACK)) return;
   ixw_decline_type(w, obj, "a value of this type has no portable home");
 }
 

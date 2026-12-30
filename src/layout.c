@@ -894,20 +894,13 @@ static int tree_dict_keys_ok(PyObject *obj) {
   return 1;
 }
 
-/* A tensor element, by the 'I' writer's dispatch: 1 with src built. The
-   export runs Python code, so elt is held across it. */
+/* A tensor element, by the 'I' writer's dispatch: 1 with src built. */
 static int leaf_tensor(PyObject *elt, mizu_py_tensor_src *src) {
-  PyObject *dlpack = NULL;
-  if (!mizu_py_tensor_view_check(elt) && !mizu_py_torch_exact(elt) &&
-      (mizu_py_np_kind(elt) != NP_NONE ||
-       !mizu_py_dlpack_probe(elt, &dlpack)))
-    return 0;
-  Py_INCREF(elt);
-  const int built = mizu_py_tensor_src_object(elt, dlpack, src);
-  Py_DECREF(elt);
-  Py_XDECREF(dlpack);
-  if (built > 0) PyErr_Clear();   /* the 'I' writer names the refusal */
-  return built == 0;
+  const mizu_py_tensor_kind kind = mizu_py_tensor_classify(
+    elt, PY_TENSOR_VIEW | PY_TENSOR_DLPACK, MIZU_CAP_MIZT, src, NULL);
+  if (kind == PY_TENSOR_KIND_RAISED)
+    PyErr_Clear();   /* the 'I' writer names the refusal */
+  return kind == PY_TENSOR_KIND_VALUE;
 }
 
 /* The element veto/size walk: 1 tree material (size takes the exact

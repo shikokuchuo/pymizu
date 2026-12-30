@@ -50,25 +50,40 @@ int mizu_py_torch_present(void);
    sys.modules, never by import. */
 int mizu_py_torch_exact(PyObject *obj);
 
-/* 1 with a new reference to obj's __dlpack__ when obj is a DLPack producer
-   that exports neither a buffer nor Arrow, 0 otherwise. Never leaves an
-   exception set. */
-int mizu_py_dlpack_probe(PyObject *obj, PyObject **meth);
-
 int mizu_py_tensor_view_check(PyObject *obj);
 
-/* The source builders. 0 built (the caller clears it); -1 no MIZT form, with
-   src->why set and no exception; 1 the producer's own exception is set.
-   The buffer form borrows v unless the caller hands it over with adopt. */
-int mizu_py_tensor_src_dlpack(PyObject *obj, PyObject *meth, int home,
-                              mizu_py_tensor_src *src);
+/* What a writer accepts as a tensor. */
+enum {
+  PY_TENSOR_VIEW = 1,    /* an exact _TensorView */
+  PY_TENSOR_TORCH = 2,   /* an exact torch.Tensor */
+  PY_TENSOR_DLPACK = 4,  /* any __dlpack__ producer, torch.Tensor included,
+                            that exports neither a buffer nor Arrow */
+  PY_TENSOR_BUFFER = 8   /* an exact ndarray or memoryview over a live view's
+                            exact bytes: by reference or not a tensor */
+};
+
+typedef enum {
+  PY_TENSOR_KIND_NONE,      /* not a tensor under accept */
+  PY_TENSOR_KIND_REF,       /* ref is filled and src is built */
+  PY_TENSOR_KIND_VALUE,     /* src is built */
+  PY_TENSOR_KIND_DECLINED,  /* src->why is set, no exception */
+  PY_TENSOR_KIND_RAISED     /* the producer's exception is set */
+} mizu_py_tensor_kind;
+
+/* Whether obj is a tensor for a peer with caps, and how it crosses. The
+   caller clears a built src. A NULL ref asks for the value alone. A producer
+   is not called for a peer that reads no tensors. */
+mizu_py_tensor_kind mizu_py_tensor_classify(PyObject *obj, unsigned accept,
+                                            uint32_t caps,
+                                            mizu_py_tensor_src *src,
+                                            mizu_py_tensor_ref *ref);
+
+/* A buffer as a source: 0 built, -1 no MIZT form, with src->why set. It
+   borrows v unless the caller hands it over with adopt. */
 int mizu_py_tensor_src_buffer(const Py_buffer *v, mizu_py_tensor_src *src);
 void mizu_py_tensor_src_adopt(mizu_py_tensor_src *src, const Py_buffer *v);
-int mizu_py_tensor_src_view(PyObject *view, mizu_py_tensor_src *src);
-/* An exact _TensorView, or a DLPack producer through its bound __dlpack__
-   (NULL looks it up). */
-int mizu_py_tensor_src_object(PyObject *obj, PyObject *dlpack,
-                              mizu_py_tensor_src *src);
+/* src moved into its own PyMem block; NULL, with src cleared, on failure. */
+mizu_py_tensor_src *mizu_py_tensor_src_own(mizu_py_tensor_src *src);
 void mizu_py_tensor_src_clear(mizu_py_tensor_src *src);
 void mizu_py_tensor_src_fill(uint8_t *dst, const mizu_py_tensor_src *src);
 
@@ -90,28 +105,12 @@ mizu_shm *mizu_py_tensor_region_stage(const mizu_py_tensor_src *src,
 /* The region-backed views with elements that are alive in this process. */
 size_t mizu_py_tensor_live(void);
 
-/* The by-reference verdict: 1 when src is the exact bytes and geometry of a
-   live region-backed view and caps admits its identifier, written to ref. */
-int mizu_py_tensor_ref_id(const mizu_py_tensor_src *src, uint32_t caps,
-                          mizu_py_tensor_ref *ref);
-
-/* The same verdict for an arbitrary object: an exact _TensorView, an exact
-   torch.Tensor, or an exact ndarray or memoryview over a view's bytes. */
-int mizu_py_tensor_ref_probe(PyObject *obj, uint32_t caps,
-                             mizu_py_tensor_ref *ref);
-
-/* REF with the sender pinned until consumer-done: for a built source, and
-   for an object probed as mizu_py_tensor_ref_probe does. PY_STAGE_DECLINE
-   on a miss. */
-mizu_py_stage_rc mizu_py_tensor_stage_ref(const mizu_py_tensor_src *src,
+/* REF with the sender's object pinned until consumer-done. PY_STAGE_DECLINE
+   when the identifier does not fit the slot. */
+mizu_py_stage_rc mizu_py_tensor_stage_ref(const mizu_py_tensor_ref *ref,
                                           PyObject *pin, mizu_slot_hdr *hdr,
                                           uint8_t *payload,
-                                          uint32_t inline_max, mizu_handle *h,
-                                          uint32_t caps);
-mizu_py_stage_rc mizu_py_tensor_stage_relay(PyObject *obj, mizu_slot_hdr *hdr,
-                                            uint8_t *payload,
-                                            uint32_t inline_max,
-                                            mizu_handle *h, uint32_t caps);
+                                          uint32_t inline_max, mizu_handle *h);
 
 /* The region-backed view over a validated layout inside owner's mapping.
    With loan NULL the view takes over the caller's counted add on success;
