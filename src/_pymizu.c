@@ -3387,11 +3387,6 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
       stage_dlpack(obj, NULL, hdr, payload, inline_max, h, caps, 0);
     if (drc != PY_STAGE_DECLINE) return drc;
   }
-  {
-    const mizu_py_stage_rc krc =
-      stage_container(obj, hdr, payload, inline_max, h, caps);
-    if (krc != PY_STAGE_DECLINE) return krc;
-  }
   /* a Frame past the zc floor stages MIZL on same-language handles too
      (container-exact: it reads back as a region-backed Frame); below the
      floor or on a decline it pickles */
@@ -3399,6 +3394,11 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     return 0;
   int crc = stage_codec(obj, hdr, payload, inline_max, h);
   if (crc >= 0) return crc;
+  /* behind the codec: it takes no tensor, and a container it takes skips the
+     scan for one */
+  const mizu_py_stage_rc krc =
+    stage_container(obj, hdr, payload, inline_max, h, caps);
+  if (krc != PY_STAGE_DECLINE) return krc;
   return stage_pickle_bundle(obj, hdr, payload, inline_max, h);
 }
 
@@ -6118,6 +6118,13 @@ static PyObject *codec_read_node_leaf(const uint8_t **p, const uint8_t *end,
   case PYMIZU_TAG_DICT:
     return codec_read_seq(p, end, rd, 0, codec_read_node_leaf, 0,
                           depth + 1);
+  case PYMIZU_TAG_NONE:
+  case PYMIZU_TAG_BOOL:
+  case PYMIZU_TAG_INT:
+  case PYMIZU_TAG_FLOAT:
+  case PYMIZU_TAG_STR:
+  case PYMIZU_TAG_BYTES:
+    return codec_read_scalar(p, end);
   }
   return frame_read_flat(p, end, rd, 0);
 }

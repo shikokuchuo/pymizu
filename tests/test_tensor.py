@@ -1153,9 +1153,9 @@ def test_value_changed_by_an_export_is_not_published(pair, monkeypatch, task):
         assert h.send(value) is None
         out = p.recv(timeout=10)
         got = out[1][0] if task else out["k"]
-        # the plan no longer matches the list, so a fallback's view of it
-        # wins: pickle, or the codec for a container left without a tensor
-        assert _pickle_dump_count() == before + (task or act is swap)
+        # the plan no longer matches the list, so the pickle fallback's view
+        # of it wins
+        assert _pickle_dump_count() == before + 1
         assert [float(t[0]) for t in got] == want
 
 
