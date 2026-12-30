@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a numpy array. The receiving process imports torch
   when the first tensor arrives. A tensor that requires grad, is on another
   device or is a `torch.Tensor` subclass still pickles.
+- A list, tuple or dict that holds a `torch.Tensor`, sent on a channel or
+  returned from a task, crosses without pickling, with its large tensors,
+  arrays and `Frame`s over shared memory. The same tensor in two places, or
+  two views of one tensor, arrive as independent tensors.
 - Tensors received over shared memory are writable, and an in-place write is
   visible to every process holding the same tensor. Nothing synchronizes
   concurrent access: use a single writer.

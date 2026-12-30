@@ -131,6 +131,8 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    reader errors loudly on the tag, the numpy row's discipline.
 9. Same-language, an exact `torch.Tensor` -> MIZT (Tensors, below), after
    the marker frames so no other payload pays for the type compare.
+   Then, same-language, an exact list, tuple or dict that holds one
+   (`stage_container`; Containers of tensors, below).
 10. The compact binary codec (`MIZU_PYMIZU_CODEC_MAGIC` 0x50 'P',
    defined in the vendored `mizu_ext.h` next to mizu's own
    `MIZU_CODEC_MAGIC` 0x52 'R' — one registry for both bindings): bool,
@@ -304,6 +306,35 @@ The reader (`codec_reader`) opens the region once and wraps every entry under
 one loan, and rejects a stream that leaves entries unread. The region lives
 until the last view of any entry is gone: a worker that keeps one small
 tensor from a task keeps the whole region.
+
+## Containers of tensors
+
+`stage_container` writes a list, tuple or dict that holds at least one exact
+`torch.Tensor` with the task frame's plan, forms and leaf tags. Its stream is
+the container itself, with no task tag, read by the codec's own container
+reader. A container without a tensor never enters: the probe
+(`container_has_tensor`) is one lookup when torch is not loaded, and one type
+compare per element otherwise. It needs the peer's `MIZU_CAP_MIZT`.
+
+What was once pickled keeps its type, so the grammar is narrower than a
+task's where a task converts:
+
+- Up to `PYMIZU_FRAME_LEVELS` levels, each at most `PYMIZU_CODEC_CAP`
+  elements. Dict keys are any codec scalar.
+- Leaves are codec scalars, tensors, `Frame`s and exact C-contiguous
+  `ndarray`s. Any other buffer pickles the container.
+- Every array arrives writable: a sole large one takes the shared form, never
+  a BUFREF. A 0-d array is a tensor leaf, which keeps its rank.
+- A container met twice pickles, under the codec's own alias rule
+  (`codec_seen`).
+
+A tensor met twice, or two views of one torch storage, is written per
+occurrence and arrives as independent tensors, as in a task's arguments.
+Pickle would keep them sharing.
+
+Anything outside the grammar, such as a tensor that requires grad, a tensor
+subclass, a device tensor or an arbitrary object, pickles the whole
+container.
 
 ## Labeled strings
 

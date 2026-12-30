@@ -68,6 +68,13 @@ static PyObject *torch_loaded(void) {
   return Py_NewRef(mod);
 }
 
+int mizu_py_torch_present(void) {
+  if (torch_tensor_type != NULL) return 1;
+  PyObject *mod = torch_loaded();
+  Py_XDECREF(mod);
+  return mod != NULL;
+}
+
 int mizu_py_torch_exact(PyObject *obj) {
   PyTypeObject *tp = Py_TYPE(obj);
   if (torch_tensor_type != NULL) return tp == torch_tensor_type;

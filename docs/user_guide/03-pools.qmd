@@ -35,6 +35,7 @@ When any of them is larger than 32 KB, all the tensors of one `submit()` call ar
 An argument outside the forms on the channel page, such as an arbitrary object, still sends the whole task as a pickle.
 That region stays allocated while a worker keeps any one of its tensors, so a task that stores a small tensor from a large batch keeps the whole batch in memory; store a `.clone()` instead.
 A task that returns a tensor it received sends it back without copying.
+A task that returns a list, tuple, or dict of tensors does not pickle either, under the [channel's rules](channels.qmd#tensors).
 A large one-dimensional float64 or integer array, or a [`Frame`](`pymizu.Frame`), joins that region too. Such an array is writable there; as the only large argument of a task it arrives read-only.
 A worker imports torch when its first tensor arrives; importing it in the worker beforehand moves that cost out of the first task.
 

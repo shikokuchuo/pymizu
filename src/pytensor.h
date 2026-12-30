@@ -43,6 +43,9 @@ typedef struct {
   char id[MIZU_REF_ID_MAX];
 } mizu_py_tensor_ref;
 
+/* 1 when torch is loaded, so a value can hold a torch.Tensor. */
+int mizu_py_torch_present(void);
+
 /* 1 when obj's type is exactly torch.Tensor. The type resolves from
    sys.modules, never by import. */
 int mizu_py_torch_exact(PyObject *obj);

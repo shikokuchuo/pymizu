@@ -1127,7 +1127,8 @@ def test_pickled_callable_keeps_region_arguments(pool, long):
 
 
 @needs_torch
-def test_task_changed_by_an_export_is_not_published(pair, monkeypatch):
+@pytest.mark.parametrize("task", [True, False], ids=["task", "container"])
+def test_value_changed_by_an_export_is_not_published(pair, monkeypatch, task):
     h, p = pair
     export = torch.Tensor.__dlpack__
     hook = [None]
@@ -1146,12 +1147,15 @@ def test_task_changed_by_an_export_is_not_published(pair, monkeypatch):
 
     for act, want in ((swap, [0.0, 1.0]), (list.clear, [])):
         x = [big, torch.ones(3)]
+        value = _task_frame(len, (x,), {}) if task else {"k": x}
         hook[0] = functools.partial(act, x)
         before = _pickle_dump_count()
-        assert h.send(_task_frame(len, (x,), {})) is None
-        _, (got,), _ = p.recv(timeout=10)
-        # the plan no longer matches the list, so the pickle's view of it wins
-        assert _pickle_dump_count() == before + 1
+        assert h.send(value) is None
+        out = p.recv(timeout=10)
+        got = out[1][0] if task else out["k"]
+        # the plan no longer matches the list, so a fallback's view of it
+        # wins: pickle, or the codec for a container left without a tensor
+        assert _pickle_dump_count() == before + (task or act is swap)
         assert [float(t[0]) for t in got] == want
 
 
@@ -1285,11 +1289,183 @@ def test_region_result_relays_as_an_argument(pool):
 
 
 @needs_torch
-def test_container_result_keeps_the_bundle(single):
+@pytest.mark.parametrize("n", [5, FLOOR])
+def test_container_result_does_not_pickle(single, n):
     before = single.submit(dump_count).collect(timeout=30)
-    out = single.submit(torch_dict, 5).collect(timeout=30)
-    assert out["n"] == 5 and out["a"].tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
-    assert single.submit(dump_count).collect(timeout=30) == before + 1
+    out = single.submit(torch_dict, n).collect(timeout=30)
+    assert out["n"] == n and torch.equal(out["a"], torch.arange(float(n)))
+    assert (_tensor_ref(out["a"]) is not None) == (n == FLOOR)
+    assert single.submit(dump_count).collect(timeout=30) == before
+
+
+def _same(x, y):
+    """Equal in type and value, through containers."""
+    if type(x) is not type(y):
+        return False
+    if isinstance(x, dict):
+        return list(x) == list(y) and all(_same(x[k], y[k]) for k in x)
+    if isinstance(x, (list, tuple)):
+        return len(x) == len(y) and all(map(_same, x, y))
+    if isinstance(x, np.ndarray):
+        return x.dtype == y.dtype and x.shape == y.shape and (x == y).all()
+    if torch is not None and isinstance(x, torch.Tensor):
+        return x.dtype == y.dtype and torch.equal(x, y)
+    return bool(x == y)
+
+
+def _containers(n):
+    t = torch.arange(n, dtype=torch.float32)
+    return [
+        (t, t + 1),
+        [t, None, True, 3, 2.5, "s", b"b"],
+        {"x": t, "y": t.reshape(-1, 1), 3: "int key"},
+        ({"a": t}, [t.to(torch.int8), (1, 2)], t[:4]),
+        {"batch": [{"x": t}, {"x": t + 1}]},
+        (t, np.arange(float(n)), np.array(1.5), np.ones((2, 2), "int16")),
+        (t[:3], np.arange(float(n))),
+        (t, "x" * 5000),
+    ]
+
+
+@needs_torch
+@pytest.mark.parametrize("which", range(8))
+@pytest.mark.parametrize("n", [16, _past("float32")])
+def test_containers_of_tensors_do_not_pickle(pair, n, which):
+    x = _containers(n)[which]
+    before = _pickle_dump_count()
+    out = _send(pair, x)
+    assert _pickle_dump_count() == before
+    assert _same(x, out)
+
+    def leaves(v):
+        if isinstance(v, dict):
+            v = list(v.values())
+        if isinstance(v, (list, tuple)):
+            return [i for e in v for i in leaves(e)]
+        return [v] if isinstance(v, (np.ndarray, torch.Tensor)) else []
+
+    got = leaves(out)
+    assert all(a.flags.writeable for a in got if isinstance(a, np.ndarray))
+    idents = {_tensor_ref(a) for a in got} - {None}
+    assert len(_frame_names(idents)) == (n != 16)
+
+
+@needs_torch
+def test_container_with_a_frame(pair):
+    n = _past("float32")
+    out = _send(pair, {"t": torch.ones(2), "f": _table(n), "g": _table(2)})
+    assert out["f"].to_dict()["s"][-1] == f"s{n - 1}"
+    assert out["g"].to_dict()["i"].tolist() == [0, 1]
+    assert _tensor_ref(out["t"]).endswith("[1]")
+    before = _pickle_dump_count()
+    out = _send(pair, (torch.ones(2), _table(n)))
+    assert _pickle_dump_count() == before
+    assert _region(out[1]) is not None
+
+
+def test_containers_without_a_tensor_are_unchanged(pair):
+    a = np.ones((2, _past("float32")), dtype=np.float32)
+    before = _pickle_dump_count()
+    out = _send(pair, (a, a))
+    assert _pickle_dump_count() == before + 1
+    assert _tensor_ref(out[0]) is None and out[0] is out[1]
+    assert _send(pair, ([1, {"k": 2}], "s")) == ([1, {"k": 2}], "s")
+    assert _pickle_dump_count() == before + 1
+
+
+@needs_torch
+def test_container_outside_the_grammar_pickles(pair):
+    t = torch.ones(3)
+    shared = [t]
+    cases = [
+        (t, object),
+        (t, np.float64(1.5)),
+        (t, bytearray(b"x")),
+        (t, array.array("d", [1.0])),
+        (t, np.asfortranarray(np.ones((2, 3)))),
+        (t, torch.ones(2, requires_grad=True)),
+        (t, torch.nn.Parameter(torch.ones(2))),
+        (t, 1 << 70),
+        [[[[[t]]]]],
+        [t] * 65,
+        {"a": shared, "b": shared},
+    ]
+    for x in cases:
+        before = _pickle_dump_count()
+        out = _send(pair, x)
+        assert _pickle_dump_count() == before + 1
+        assert _same(x, out)
+    assert out["a"] is out["b"]
+    # four levels are inside it, and a flat tuple is a value
+    pair_ = (1, 2)
+    for x in ([[[[t]]]], [t] * 64, {"a": pair_, "b": pair_, "t": t}):
+        before = _pickle_dump_count()
+        assert _same(x, _send(pair, x))
+        assert _pickle_dump_count() == before
+
+
+@needs_torch
+def test_container_tensors_arrive_independent(pair):
+    t = torch.zeros(_past("float32"))
+    a, b, c = _send(pair, (t, t, t[:2]))
+    a[0] = 1.0
+    assert (float(b[0]), float(c[0]), float(t[0])) == (0.0, 0.0, 0.0)
+
+
+@needs_torch
+def test_container_relays_outlive_a_changed_list(pair):
+    h, p = pair
+    live = _send(pair, torch.arange(_past("float32"), dtype=torch.float32))
+    frame = _send(pair, _table(_past("float32")))
+    ident, table = _tensor_ref(live), _region(frame)
+    total = float(live.sum())
+    x = [live, live.numpy(), frame, torch.ones(2)]
+    before = _pickle_dump_count()
+    assert h.send(x) is None
+    assert _pickle_dump_count() == before
+    x.clear()
+    del live, frame
+    gc.collect()
+    _reap(p, h)
+    a, b, f, _ = p.recv(timeout=10)
+    assert _tensor_ref(a) == _tensor_ref(b) == ident
+    assert type(a) is torch.Tensor and type(b) is np.ndarray
+    assert _region(f) == table
+    assert float(a.sum()) == total and f.to_dict()["i"][-1] == len(a) - 1
+    del a, b, f
+    gc.collect()
+    _reap(h, p)
+    assert _zc(ident)[0] == _zc(table)[0] == 0
+
+
+@needs_torch
+def test_container_region_lives_until_its_last_leaf(pair):
+    h, p = pair
+    n = _past("float32")
+    out = _send(pair, {"big": torch.ones(n), "v": np.ones(n), "s": "x" * 999})
+    ident = _tensor_ref(out["v"])
+    _reap(h, p)
+    del out["big"]
+    gc.collect()
+    assert _zc(ident) == (1, 0)
+    assert out["v"].sum() == n
+    del out
+    gc.collect()
+    assert _zc(ident)[0] == 0
+
+
+@needs_torch
+def test_container_peer_without_the_bit_pickles():
+    h, p = _python_peer_without_tensors()
+    try:
+        x = (torch.ones(_past("float32")), 1)
+        before = _pickle_dump_count()
+        assert h.send(x) is None
+        assert _pickle_dump_count() == before + 1
+        assert _same(x, p.recv(timeout=10))
+    finally:
+        h.destroy()
+        p.destroy()
 
 
 def test_worker_keeps_a_leaf_and_the_region_with_it(single):

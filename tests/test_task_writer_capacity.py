@@ -46,6 +46,26 @@ def test_leaf_stream_fill_capacity_canaries(big):
         h.destroy()
 
 
+def test_container_underwrite_is_unpublished():
+    torch = pytest.importorskip("torch")
+    h, p = chan_pair()
+    try:
+        for n in (3, _pymizu.MIZU_ZC_FLOOR):
+            x = {"t": torch.ones(n), "s": "x" * 600}
+            _pymizu._test_fail("short-rewrite")
+            with pytest.raises(
+                pymizu.MizuError, match="container write mismatch"
+            ):
+                h.send(x)
+            assert p.recv(timeout=0) is pymizu.TIMEOUT
+            assert h.send(x) is None
+            out = p.recv(timeout=5)
+            assert torch.equal(out["t"], x["t"]) and out["s"] == x["s"]
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 @pytest.mark.parametrize("long", [False, True], ids=["slot", "entry"])
 def test_shared_region_underwrite_and_failed_write_leave_nothing(long):
     n = _pymizu.MIZU_ZC_FLOOR

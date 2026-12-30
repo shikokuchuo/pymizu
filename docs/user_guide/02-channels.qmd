@@ -165,8 +165,19 @@ These still pickle, exactly as before:
 
 - a tensor that requires grad (call `.detach()` to send the values without pickling), and a tensor on a GPU or another device (call `.cpu()`);
 - a subclass of `torch.Tensor`, such as `torch.nn.Parameter`, so that it arrives with its own type;
-- a tensor inside a list, tuple, or dict;
+- a tensor inside any other object, or in a container beside a value that is not listed below;
 - a numpy array that is not C-contiguous, or is an `ndarray` subclass.
+
+A list, tuple, or dict that holds a `torch.Tensor` crosses without pickling too:
+
+```python
+ch.send({"x": x, "labels": [x[:10], 3], "step": 7})
+```
+
+It can nest up to four levels deep, with at most 64 elements in each list, tuple, or dict, and can also hold numbers, strings, `bytes`, `None`, C-contiguous numpy arrays, and [`Frame`](`pymizu.Frame`)s.
+Its large values share one region of shared memory, which stays allocated while the receiver keeps any of them.
+Each tensor arrives with its own memory: the same tensor in two places, or two views of one tensor, no longer share after the send.
+When that sharing matters, send the tensor once and rebuild the views on the other side.
 
 Without torch installed, a tensor from a peer arrives as a numpy array.
 A bfloat16 tensor, which numpy cannot hold, arrives as a plain view object instead, as does any tensor when numpy is missing too.

@@ -2356,6 +2356,69 @@ static mizu_py_stage_rc stage_task_frame(PyObject *frame, mizu_slot_hdr *hdr,
     frame_stage(frame, &fp, hdr, payload, h);
 }
 
+/* 1 when an exact torch.Tensor sits in o within the grammar's levels and
+   element cap. A shared container is scanned once: the size pass declines
+   it. */
+static int container_has_tensor(PyObject *o, codec_seen *seen,
+                                unsigned levels) {
+  const int is_list = PyList_CheckExact(o) != 0;
+  const int is_dict = PyDict_CheckExact(o) != 0;
+  if (!is_list && !is_dict && !PyTuple_CheckExact(o))
+    return mizu_py_torch_exact(o);
+  const Py_ssize_t n = is_dict ? PyDict_Size(o) : Py_SIZE(o);
+  if (levels == 0 || n > PYMIZU_CODEC_CAP ||
+      (Py_REFCNT(o) > 1 && codec_seen_add(seen, o) < 0))
+    return 0;
+  if (is_dict) {
+    PyObject *k, *v;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(o, &pos, &k, &v))
+      if (container_has_tensor(v, seen, levels - 1)) return 1;
+    return 0;
+  }
+  for (Py_ssize_t i = 0; i < n; i++)
+    if (container_has_tensor(is_list ? PyList_GET_ITEM(o, i) :
+                             PyTuple_GET_ITEM(o, i), seen, levels - 1))
+      return 1;
+  return 0;
+}
+
+static void codec_seen_clear(codec_seen *seen) {
+  if (seen->tab != seen->inl) PyMem_RawFree(seen->tab);
+  seen->tab = NULL;
+  seen->cap = seen->n = 0;
+}
+
+/* A list, tuple or dict that holds an exact torch.Tensor, as a frame of
+   leaves; any other container keeps the codec and pickle. 0 staged, 1 error,
+   -1 fall back. */
+static mizu_py_stage_rc stage_container(PyObject *obj, mizu_slot_hdr *hdr,
+                                        uint8_t *payload,
+                                        uint32_t inline_max, mizu_handle *h,
+                                        uint32_t caps) {
+  if ((!PyTuple_CheckExact(obj) && !PyList_CheckExact(obj) &&
+       !PyDict_CheckExact(obj)) ||
+      !mizu_py_torch_present() || (caps & MIZU_CAP_MIZT) == 0)
+    return PY_STAGE_DECLINE;
+  codec_seen seen;
+  seen.tab = NULL;
+  seen.cap = seen.n = 0;
+  const int holds = container_has_tensor(obj, &seen, PYMIZU_FRAME_LEVELS);
+  codec_seen_clear(&seen);
+  if (!holds) return PY_STAGE_DECLINE;
+  frame_plan fp;
+  frame_plan_init(&fp, inline_max, caps, h);
+  fp.sz = 1;   /* the magic byte */
+  fp.seen = &seen;
+  const int sized = frame_node_size(obj, &fp, PYMIZU_FRAME_LEVELS) == 0 &&
+    frame_settle(&fp) == 0;
+  codec_seen_clear(&seen);
+  if (sized) return frame_stage(obj, &fp, hdr, payload, h);
+  const int raised = fp.raised;
+  frame_plan_clear(&fp);
+  return raised ? PY_STAGE_RAISED : PY_STAGE_DECLINE;
+}
+
 // Map results ----------------------------------------------------------------
 
 /* The map runner's publish codec (the 'P' 'm' tag): a map runner returns
@@ -3295,6 +3358,11 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
     const mizu_py_stage_rc drc =
       stage_dlpack(obj, NULL, hdr, payload, inline_max, h, caps, 0);
     if (drc != PY_STAGE_DECLINE) return drc;
+  }
+  {
+    const mizu_py_stage_rc krc =
+      stage_container(obj, hdr, payload, inline_max, h, caps);
+    if (krc != PY_STAGE_DECLINE) return krc;
   }
   /* a Frame past the zc floor stages MIZL on same-language handles too
      (container-exact: it reads back as a region-backed Frame); below the
