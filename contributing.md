@@ -30,7 +30,7 @@ Conventions:
 ## Repository layout
 
 - `src/_pymizu.c`: the extension module. It uses the raw CPython C API (no pybind11, Cython, or cffi).
-- `src/vendor/libmizu/`: the vendored libmizu core. `tools/vendor-libmizu.sh` generates this directory. Do not edit these files by hand.
+- `src/vendor/libmizu/`: the vendored libmizu core. `tools/vendor-libmizu.sh` generates this directory with comments stripped. The commented source is in [libmizu](https://github.com/shikokuchuo/libmizu). Do not edit these files by hand.
 - `python/pymizu/`: the Python package. `child.py` and `worker.py` are the entry points for spawned processes (`python -m pymizu.child <token>`, `python -m pymizu.worker <suffix> <slot>`).
 - `tests/`: the pytest suite. `tests/helpers.py` holds the task callables (pickle sends them by reference, so the workers must import them).
 - `docs/`: the documentation site, built with [Great Docs](https://posit-dev.github.io/great-docs/). `great-docs build` from the repo root builds it (config in `docs/great-docs.yml`, guides in `docs/user_guide/`).
