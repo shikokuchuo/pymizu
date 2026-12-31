@@ -4,7 +4,7 @@ The task was cancelled before it ran.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L222-L223)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L226-L227)
 
 ``` python
 CancelledError()

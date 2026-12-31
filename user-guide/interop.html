@@ -371,6 +371,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>sv.axis_names <span class="op">=</span> (<span class="st">"row"</span>, <span class="st">"column"</span>)</span>
 <span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>echo(sv).dimnames                  <span class="co"># (('r1', 'r2'), ('c1', 'c2', 'c3'))</span></span></code></pre></div>
 <p>Slices, copies, pickle round trips, and other rebuilds drop <a href="../reference/StringVector.html#pymizu.StringVector" class="gdls-link gdls-code">StringVector</a> labels so they cannot describe changed data.</p>
+<p>A <code>torch.Tensor</code> crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts. So does any other array that exports DLPack and has neither the buffer protocol nor an Arrow export. Its strides follow the rule in <a href="../user-guide/channels.html#tensors">Tensors</a>: a slice that skips elements arrives contiguous, and any other layout is kept. R receives a <code>mizu_tensor</code>, which <code>mizu_as_torch()</code> converts to an R torch tensor without copying. The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send. R torch has no <code>uint16</code>, <code>uint32</code>, or <code>uint64</code> type: R can send such a tensor on but not convert it. A numpy array is not a tensor here: it crosses as an R vector or array, as shown above. A tensor that R sends back arrives as a <code>torch.Tensor</code> when the R side held a torch tensor, and otherwise as a <code>torch.Tensor</code> if torch is already imported, else a numpy array. R sends the values of a torch tensor without its autograd graph, so it arrives with <code>requires_grad</code> false. It arrives C-contiguous, unless it is a tensor R received and sent on unchanged, which keeps its layout. Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in <a href="../user-guide/channels.html#tensors">Tensors</a>.</p>
 </section>
 <section id="what-doesnt-cross" class="level1">
 <h1>What doesn’t cross</h1>
@@ -537,11 +538,16 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <td>levels, ordering, and names preserved</td>
 </tr>
 <tr class="odd">
+<td><code>torch.Tensor</code>, other DLPack arrays</td>
+<td><code>mizu_tensor</code></td>
+<td>dtype, shape, and values exact; needs an R peer that reads tensors, else <a href="../reference/DeclinedError.html#pymizu.DeclinedError" class="gdls-link gdls-code">DeclinedError</a></td>
+</tr>
+<tr class="even">
 <td>Arrow ChunkedArray / Table / Series</td>
 <td>vector / <code>data.frame</code></td>
 <td>chunks concatenated</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td>Arrow nested, decimal, time32/64, interval</td>
 <td>—</td>
 <td><a href="../reference/DeclinedError.html#pymizu.DeclinedError" class="gdls-link gdls-code">DeclinedError</a></td>

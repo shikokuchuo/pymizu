@@ -4,7 +4,7 @@ The task's payload region vanished or could not be read before any worker ran it
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L240-L242)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/_pymizu.pyi#L244-L246)
 
 ``` python
 TaskLostError()

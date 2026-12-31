@@ -265,6 +265,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
   <li><a href="#closing" id="toc-closing" class="nav-link" data-scroll-target="#closing">Closing</a></li>
   <li><a href="#threading" id="toc-threading" class="nav-link" data-scroll-target="#threading">Threading</a></li>
   <li><a href="#what-crosses-a-channel" id="toc-what-crosses-a-channel" class="nav-link" data-scroll-target="#what-crosses-a-channel">What crosses a channel</a></li>
+  <li><a href="#tensors" id="toc-tensors" class="nav-link" data-scroll-target="#tensors">Tensors</a></li>
   <li><a href="#frames-without-pickling" id="toc-frames-without-pickling" class="nav-link" data-scroll-target="#frames-without-pickling">Frames without pickling</a></li>
   <li><a href="#sizing" id="toc-sizing" class="nav-link" data-scroll-target="#sizing">Sizing</a></li>
   </ul>
@@ -296,7 +297,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="creating-a-channel" class="level1">
 <h1>Creating a channel</h1>
 <p><a href="../reference/pymizu.Channel.create.html" class="gdls-link gdls-code">Channel.create()</a> spawns the peer process and connects both ends. Pass the peer program as a Python source string; the peer evaluates it with <code>ch</code> bound to its side of the channel:</p>
-<div id="7e4e405b" class="cell" data-execution_count="1">
+<div id="2faa2ab3" class="cell" data-execution_count="1">
 <div class="sourceCode cell-code" id="cb1"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>ch <span class="op">=</span> pymizu.Channel.create(<span class="st">"""</span></span>
@@ -314,7 +315,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="sending-and-receiving" class="level1">
 <h1>Sending and receiving</h1>
 <p><code>ch.send()</code> publishes a value, and the peer can see it as soon as the call returns. Sends never block for ring space. <code>ch.recv()</code> returns the next value, waiting up to <code>timeout</code> seconds (indefinitely when omitted):</p>
-<div id="7bab91c7" class="cell" data-execution_count="2">
+<div id="fcc48181" class="cell" data-execution_count="2">
 <div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>ch.send([<span class="dv">1</span>, <span class="st">"a"</span>, <span class="va">None</span>])</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>ch.recv(timeout<span class="op">=</span><span class="dv">5</span>)</span></code></pre></div>
 <div class="cell-output cell-output-display" data-execution_count="2">
@@ -350,7 +351,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </table>
 <p>Test for them by identity (<code>x is pymizu.TIMEOUT</code>) or with <code>pymizu.is_sentinel(x)</code> — no call needs an error handler. If the peer dies, receives drain what it already sent, then report <code>PEER_GONE</code>.</p>
 <p>When per-call overhead starts to matter, <a href="../reference/pymizu.Channel.send_batch.html" class="gdls-link gdls-code">send_batch()</a> and <a href="../reference/pymizu.Channel.recv_batch.html" class="gdls-link gdls-code">recv_batch()</a> move several values in one call:</p>
-<div id="9c12f3b3" class="cell" data-execution_count="3">
+<div id="a4575542" class="cell" data-execution_count="3">
 <div class="sourceCode cell-code" id="cb4"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>ch.send_batch(<span class="bu">range</span>(<span class="dv">4</span>))</span>
 <span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>ch.recv_batch(<span class="dv">4</span>, timeout<span class="op">=</span><span class="dv">5</span>)</span></code></pre></div>
 <div class="cell-output cell-output-display" data-execution_count="3">
@@ -362,7 +363,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="asyncio" class="level1">
 <h1>asyncio</h1>
 <p>For event-driven receives, <code>ch.recv_async()</code> returns an <code>asyncio.Future</code> that resolves with the next value when it arrives — no blocking, no polling. It takes no timeout; use <code>asyncio.timeout</code> or <code>asyncio.wait_for</code>. Terminal states stay values: the Future resolves with <code>CLOSED</code> or <code>PEER_GONE</code>. Outstanding calls resolve in call order, one message each. Cancelling a Future detaches its waiter and passes the next message to the one behind it. When arrivals come in bursts, <code>ch.recv_batch_async(n)</code> resolves one Future with up to <code>n</code> values as one list — short when fewer have arrived, never waiting to fill — the high-throughput receive form.</p>
-<div id="233be49d" class="cell" data-execution_count="4">
+<div id="ee6f9b88" class="cell" data-execution_count="4">
 <div class="sourceCode cell-code" id="cb6"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>ch.send(<span class="dv">1</span>)</span>
 <span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="cf">assert</span> <span class="cf">await</span> ch.recv_async() <span class="op">==</span> <span class="dv">1</span></span>
 <span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>ch.send(<span class="dv">2</span>)</span>
@@ -371,7 +372,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <pre><code>2</code></pre>
 </div>
 </div>
-<div id="d1c37193" class="cell" data-execution_count="5">
+<div id="6fcf3d30" class="cell" data-execution_count="5">
 <div class="sourceCode cell-code" id="cb8"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a>ch.send_batch([<span class="dv">3</span>, <span class="dv">4</span>])</span>
 <span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="cf">await</span> ch.recv_batch_async()</span></code></pre></div>
 <div class="cell-output cell-output-display" data-execution_count="5">
@@ -384,7 +385,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="closing" class="level1">
 <h1>Closing</h1>
 <p><code>ch.close()</code> is the orderly shutdown: it tells the peer to close and waits for it to finish reading before releasing the shared memory:</p>
-<div id="07f9ec6c" class="cell" data-execution_count="6">
+<div id="5a454a3e" class="cell" data-execution_count="6">
 <div class="sourceCode cell-code" id="cb10"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>ch.close()</span></code></pre></div>
 <div class="cell-output cell-output-display" data-execution_count="6">
 <pre><code>True</code></pre>
@@ -402,6 +403,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <ol type="1">
 <li><code>None</code> crosses as a marker: no data moves.</li>
 <li>Buffer-protocol objects (<code>bytes</code>, 1-D C-contiguous numpy arrays) cross without serialization. float64, int32, int64, complex128, and uint8 keep their exact values and arrive as arrays (<code>bytes</code> arrives as a uint8 array). numpy scalars and 0-d arrays keep their exact type and shape. A large buffer arrives as a read-only zero-copy view over the shared pages, with no copy and no parse. A contiguous buffer below 256 KB instead crosses as one copy into shared memory, which is cheaper than a separate region at those sizes. From 256 KB the receive is a view.</li>
+<li>A <code>torch.Tensor</code>, and a numpy array of any other shape or <a href="#tensors">tensor dtype</a> (a matrix, float32, bool, …), cross as a dense tensor: dtype, shape, and values exact, with no pickle. The receiver gets the type that was sent, a <code>torch.Tensor</code> or an <code>ndarray</code>, and imports torch when the first tensor arrives. From 32 KB the receive is a writable view over the shared pages; see <a href="#tensors">Tensors</a>.</li>
 <li>A <code>str</code> that fits in a slot crosses as raw UTF-8.</li>
 <li>Booleans, numbers, and nested lists, tuples, and dicts of them cross in a compact binary form. A payload that references the same list or dict more than once crosses as a pickle instead, which keeps the sharing.</li>
 <li>Everything else crosses as a pickle (protocol 5).</li>
@@ -409,30 +411,85 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <p>Each end of a channel knows the peer’s language. Between two Python processes it changes nothing: arrays of the listed dtypes cross unchanged, and everything else pickles. An R peer restricts values to a portable subset both languages share; a value outside it raises <a href="../reference/DeclinedError.html#pymizu.DeclinedError" class="gdls-link gdls-code">pymizu.DeclinedError</a> at send time, naming the value and the reason, and the channel stays usable. See <a href="../user-guide/interop.html">R interop</a>.</p>
 <p>An uncaught error in the peer crosses as a value, not a raised exception: a <a href="../reference/TaskError.html#pymizu.TaskError" class="gdls-link gdls-code">pymizu.TaskError</a> carrying the original class name and traceback text. Test a received value with <code>pymizu.is_remote_error(x)</code>; raise it to propagate the error.</p>
 </section>
+<section id="tensors" class="level1">
+<h1>Tensors</h1>
+<p>A tensor sent between two Python processes keeps its dtype, shape, and values, and does not pickle:</p>
+<div class="sourceCode" id="cb12"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
+<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a>x <span class="op">=</span> torch.arange(<span class="dv">1_000_000</span>, dtype<span class="op">=</span>torch.float32).reshape(<span class="dv">1000</span>, <span class="dv">1000</span>)</span>
+<span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a>ch.send(x)</span>
+<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a>y <span class="op">=</span> ch.recv(timeout<span class="op">=</span><span class="dv">5</span>)    <span class="co"># a torch.Tensor over shared memory: no copy</span></span></code></pre></div>
+<p>The send copies the tensor into shared memory once, and the receive copies nothing. Below 32 KB the tensor travels inside the message and the receiver gets its own copy. Sending a received tensor on, unchanged, moves no data: the next process maps the same memory. A slice or a reshape of it is sent as a copy.</p>
+<p>The strides are kept when the elements span no more memory than a contiguous copy would: a contiguous, transposed, permuted, or expanded tensor arrives with the strides it had. A slice that skips elements spans more than that, so only its own elements are sent and it arrives C-contiguous. For example, <code>x[:, :3]</code> of a 4 by 6 tensor has strides <code>(6, 1)</code> and arrives with strides <code>(3, 1)</code>.</p>
+<p>A received tensor is writable, and it aliases the shared memory, never the sender’s original tensor. An in-place write is seen by every process that holds the same tensor. pymizu does not synchronize those writes: let one process write at a time, or call <code>.clone()</code> for a private copy.</p>
+<p>These dtypes cross:</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th>Kind</th>
+<th>dtypes</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Floating point</td>
+<td>float16, float32, float64, bfloat16</td>
+</tr>
+<tr class="even">
+<td>Signed integer</td>
+<td>int8, int16, int32, int64</td>
+</tr>
+<tr class="odd">
+<td>Unsigned integer</td>
+<td>uint8, uint16, uint32, uint64</td>
+</tr>
+<tr class="even">
+<td>Boolean</td>
+<td>bool</td>
+</tr>
+<tr class="odd">
+<td>Complex</td>
+<td>complex64, complex128</td>
+</tr>
+</tbody>
+</table>
+<p>A numpy array of one of these dtypes that is not one-dimensional, or whose dtype is not one of the five in point 2 above, takes the same path and arrives as an <code>ndarray</code>. These still pickle, exactly as before:</p>
+<ul>
+<li>a tensor that requires grad (call <code>.detach()</code> to send the values without pickling), and a tensor on a GPU or another device (call <code>.cpu()</code>);</li>
+<li>a tensor of any other dtype, such as complex32 or one of the float8 types;</li>
+<li>a subclass of <code>torch.Tensor</code>, such as <code>torch.nn.Parameter</code>, so that it arrives with its own type;</li>
+<li>a tensor inside any other object, or in a container beside a value that is not listed below;</li>
+<li>a numpy array that is not C-contiguous, or is an <code>ndarray</code> subclass.</li>
+</ul>
+<p>A list, tuple, or dict that holds a <code>torch.Tensor</code> crosses without pickling too:</p>
+<div class="sourceCode" id="cb13"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>ch.send({<span class="st">"x"</span>: x, <span class="st">"labels"</span>: [x[:<span class="dv">10</span>], <span class="dv">3</span>], <span class="st">"step"</span>: <span class="dv">7</span>})</span></code></pre></div>
+<p>It can nest up to four levels deep, with at most 64 elements in each list, tuple, or dict, and can also hold numbers, strings, <code>bytes</code>, <code>None</code>, C-contiguous numpy arrays, and <a href="../reference/Frame.html#pymizu.Frame" class="gdls-link"><code>Frame</code></a>s. Its large values share one region of shared memory, which stays allocated while the receiver keeps any of them. Each tensor that is copied into the message arrives with its own memory: the same tensor in two places, or two views of one tensor, no longer share after the send. When that sharing matters, send the tensor once and rebuild the views on the other side. A tensor that was itself received over shared memory is not copied when it is sent on unchanged, so it still shares: in two places, both arrive over the same memory, and a write through one is seen through the other. Call <code>.clone()</code> on it first to send independent copies.</p>
+<p>Without torch installed, a tensor from a peer arrives as a numpy array. A bfloat16 tensor, which numpy cannot hold, arrives as a plain view object instead, as does any tensor when numpy is missing too. The view exports DLPack and, for every dtype but bfloat16, a writable buffer, so <code>torch.from_dlpack()</code>, <code>np.asarray()</code>, and <code>memoryview()</code> accept it.</p>
+</section>
 <section id="frames-without-pickling" class="level1">
 <h1>Frames without pickling</h1>
 <p>Between two Python processes, a pyarrow <code>Table</code>, polars <code>DataFrame</code>, or duckdb relation pickles by default — type-exact, but a full serialize-and-parse round trip. <a href="../reference/Frame.html#pymizu.Frame.from_arrow" class="gdls-link gdls-code">pymizu.Frame.from_arrow()</a> sends an Arrow producer as a frame instead: one shared-memory region, read in place at receive. Here the peer sums a 200,000-row column straight off the shared pages — only the small result crosses back:</p>
-<div id="6e893f81" class="cell" data-execution_count="7">
-<div class="sourceCode cell-code" id="cb12"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
-<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Channel.create(<span class="st">"""</span></span>
-<span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a><span class="st">import pymizu</span></span>
-<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a><span class="st">import pyarrow as pa</span></span>
-<span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a><span class="st">import pyarrow.compute as pc</span></span>
-<span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb12-8"><a href="#cb12-8" aria-hidden="true" tabindex="-1"></a><span class="st">while True:</span></span>
-<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a><span class="st">    f = ch.recv()</span></span>
-<span id="cb12-10"><a href="#cb12-10" aria-hidden="true" tabindex="-1"></a><span class="st">    if f is pymizu.CLOSED:</span></span>
-<span id="cb12-11"><a href="#cb12-11" aria-hidden="true" tabindex="-1"></a><span class="st">        break</span></span>
-<span id="cb12-12"><a href="#cb12-12" aria-hidden="true" tabindex="-1"></a><span class="st">    t = pa.table(f)</span></span>
-<span id="cb12-13"><a href="#cb12-13" aria-hidden="true" tabindex="-1"></a><span class="st">    ch.send(pc.sum(t.column("x")).as_py())</span></span>
-<span id="cb12-14"><a href="#cb12-14" aria-hidden="true" tabindex="-1"></a><span class="st">"""</span>) <span class="im">as</span> ch:</span>
-<span id="cb12-15"><a href="#cb12-15" aria-hidden="true" tabindex="-1"></a>    f <span class="op">=</span> pymizu.Frame.from_arrow(</span>
-<span id="cb12-16"><a href="#cb12-16" aria-hidden="true" tabindex="-1"></a>        pa.table({<span class="st">"x"</span>: pa.array([<span class="fl">1.5</span>, <span class="va">None</span>] <span class="op">*</span> <span class="dv">100_000</span>)})</span>
-<span id="cb12-17"><a href="#cb12-17" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb12-18"><a href="#cb12-18" aria-hidden="true" tabindex="-1"></a>    ch.send(f)</span>
-<span id="cb12-19"><a href="#cb12-19" aria-hidden="true" tabindex="-1"></a>    result <span class="op">=</span> ch.recv(timeout<span class="op">=</span><span class="dv">5</span>)</span>
-<span id="cb12-20"><a href="#cb12-20" aria-hidden="true" tabindex="-1"></a>result</span></code></pre></div>
+<div id="c764bda9" class="cell" data-execution_count="7">
+<div class="sourceCode cell-code" id="cb14"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a><span class="cf">with</span> pymizu.Channel.create(<span class="st">"""</span></span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a><span class="st">import pymizu</span></span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a><span class="st">import pyarrow as pa</span></span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a><span class="st">import pyarrow.compute as pc</span></span>
+<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a><span class="st">while True:</span></span>
+<span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a><span class="st">    f = ch.recv()</span></span>
+<span id="cb14-10"><a href="#cb14-10" aria-hidden="true" tabindex="-1"></a><span class="st">    if f is pymizu.CLOSED:</span></span>
+<span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a><span class="st">        break</span></span>
+<span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a><span class="st">    t = pa.table(f)</span></span>
+<span id="cb14-13"><a href="#cb14-13" aria-hidden="true" tabindex="-1"></a><span class="st">    ch.send(pc.sum(t.column("x")).as_py())</span></span>
+<span id="cb14-14"><a href="#cb14-14" aria-hidden="true" tabindex="-1"></a><span class="st">"""</span>) <span class="im">as</span> ch:</span>
+<span id="cb14-15"><a href="#cb14-15" aria-hidden="true" tabindex="-1"></a>    f <span class="op">=</span> pymizu.Frame.from_arrow(</span>
+<span id="cb14-16"><a href="#cb14-16" aria-hidden="true" tabindex="-1"></a>        pa.table({<span class="st">"x"</span>: pa.array([<span class="fl">1.5</span>, <span class="va">None</span>] <span class="op">*</span> <span class="dv">100_000</span>)})</span>
+<span id="cb14-17"><a href="#cb14-17" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb14-18"><a href="#cb14-18" aria-hidden="true" tabindex="-1"></a>    ch.send(f)</span>
+<span id="cb14-19"><a href="#cb14-19" aria-hidden="true" tabindex="-1"></a>    result <span class="op">=</span> ch.recv(timeout<span class="op">=</span><span class="dv">5</span>)</span>
+<span id="cb14-20"><a href="#cb14-20" aria-hidden="true" tabindex="-1"></a>result</span></code></pre></div>
 <div class="cell-output cell-output-display" data-execution_count="7">
 <pre><code>150000.0</code></pre>
 </div>

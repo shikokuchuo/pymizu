@@ -104,6 +104,8 @@ echo(sv).dimnames                  # (('r1', 'r2'), ('c1', 'c2', 'c3'))
 
 Slices, copies, pickle round trips, and other rebuilds drop [StringVector](../reference/StringVector.md#pymizu.StringVector) labels so they cannot describe changed data.
 
+A `torch.Tensor` crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts. So does any other array that exports DLPack and has neither the buffer protocol nor an Arrow export. Its strides follow the rule in [Tensors](channels.md#tensors): a slice that skips elements arrives contiguous, and any other layout is kept. R receives a `mizu_tensor`, which `mizu_as_torch()` converts to an R torch tensor without copying. The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send. R torch has no `uint16`, `uint32`, or `uint64` type: R can send such a tensor on but not convert it. A numpy array is not a tensor here: it crosses as an R vector or array, as shown above. A tensor that R sends back arrives as a `torch.Tensor` when the R side held a torch tensor, and otherwise as a `torch.Tensor` if torch is already imported, else a numpy array. R sends the values of a torch tensor without its autograd graph, so it arrives with `requires_grad` false. It arrives C-contiguous, unless it is a tensor R received and sent on unchanged, which keeps its layout. Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in [Tensors](channels.md#tensors).
+
 ## What doesn't cross
 
 Some values have no equivalent on the other side. pymizu declines them at send time with a [DeclinedError](../reference/DeclinedError.md#pymizu.DeclinedError) (a subclass of `TypeError`) that names the offending value on its `path` and `reason` attributes. The channel stays usable:
@@ -209,6 +211,7 @@ The exact correspondence between Python and R dtypes. Conversion happens once, a
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
 | [Factor](../reference/Factor.md#pymizu.Factor) | factor | levels, ordering, and names preserved |
+| `torch.Tensor`, other DLPack arrays | `mizu_tensor` | dtype, shape, and values exact; needs an R peer that reads tensors, else [DeclinedError](../reference/DeclinedError.md#pymizu.DeclinedError) |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | -- | [DeclinedError](../reference/DeclinedError.md#pymizu.DeclinedError) |
 

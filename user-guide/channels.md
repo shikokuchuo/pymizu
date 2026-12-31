@@ -102,13 +102,60 @@ pymizu chooses the cheapest transport for each value:
 
 1.  `None` crosses as a marker: no data moves.
 2.  Buffer-protocol objects (`bytes`, 1-D C-contiguous numpy arrays) cross without serialization. float64, int32, int64, complex128, and uint8 keep their exact values and arrive as arrays (`bytes` arrives as a uint8 array). numpy scalars and 0-d arrays keep their exact type and shape. A large buffer arrives as a read-only zero-copy view over the shared pages, with no copy and no parse. A contiguous buffer below 256 KB instead crosses as one copy into shared memory, which is cheaper than a separate region at those sizes. From 256 KB the receive is a view.
-3.  A `str` that fits in a slot crosses as raw UTF-8.
-4.  Booleans, numbers, and nested lists, tuples, and dicts of them cross in a compact binary form. A payload that references the same list or dict more than once crosses as a pickle instead, which keeps the sharing.
-5.  Everything else crosses as a pickle (protocol 5).
+3.  A `torch.Tensor`, and a numpy array of any other shape or [tensor dtype](#tensors) (a matrix, float32, bool, …), cross as a dense tensor: dtype, shape, and values exact, with no pickle. The receiver gets the type that was sent, a `torch.Tensor` or an `ndarray`, and imports torch when the first tensor arrives. From 32 KB the receive is a writable view over the shared pages; see [Tensors](#tensors).
+4.  A `str` that fits in a slot crosses as raw UTF-8.
+5.  Booleans, numbers, and nested lists, tuples, and dicts of them cross in a compact binary form. A payload that references the same list or dict more than once crosses as a pickle instead, which keeps the sharing.
+6.  Everything else crosses as a pickle (protocol 5).
 
 Each end of a channel knows the peer's language. Between two Python processes it changes nothing: arrays of the listed dtypes cross unchanged, and everything else pickles. An R peer restricts values to a portable subset both languages share; a value outside it raises [pymizu.DeclinedError](../reference/DeclinedError.md#pymizu.DeclinedError) at send time, naming the value and the reason, and the channel stays usable. See [R interop](interop.md).
 
 An uncaught error in the peer crosses as a value, not a raised exception: a [pymizu.TaskError](../reference/TaskError.md#pymizu.TaskError) carrying the original class name and traceback text. Test a received value with `pymizu.is_remote_error(x)`; raise it to propagate the error.
+
+## Tensors
+
+A tensor sent between two Python processes keeps its dtype, shape, and values, and does not pickle:
+
+``` python
+import torch
+
+x = torch.arange(1_000_000, dtype=torch.float32).reshape(1000, 1000)
+ch.send(x)
+y = ch.recv(timeout=5)    # a torch.Tensor over shared memory: no copy
+```
+
+The send copies the tensor into shared memory once, and the receive copies nothing. Below 32 KB the tensor travels inside the message and the receiver gets its own copy. Sending a received tensor on, unchanged, moves no data: the next process maps the same memory. A slice or a reshape of it is sent as a copy.
+
+The strides are kept when the elements span no more memory than a contiguous copy would: a contiguous, transposed, permuted, or expanded tensor arrives with the strides it had. A slice that skips elements spans more than that, so only its own elements are sent and it arrives C-contiguous. For example, `x[:, :3]` of a 4 by 6 tensor has strides `(6, 1)` and arrives with strides `(3, 1)`.
+
+A received tensor is writable, and it aliases the shared memory, never the sender's original tensor. An in-place write is seen by every process that holds the same tensor. pymizu does not synchronize those writes: let one process write at a time, or call `.clone()` for a private copy.
+
+These dtypes cross:
+
+| Kind             | dtypes                              |
+|------------------|-------------------------------------|
+| Floating point   | float16, float32, float64, bfloat16 |
+| Signed integer   | int8, int16, int32, int64           |
+| Unsigned integer | uint8, uint16, uint32, uint64       |
+| Boolean          | bool                                |
+| Complex          | complex64, complex128               |
+
+A numpy array of one of these dtypes that is not one-dimensional, or whose dtype is not one of the five in point 2 above, takes the same path and arrives as an `ndarray`. These still pickle, exactly as before:
+
+- a tensor that requires grad (call `.detach()` to send the values without pickling), and a tensor on a GPU or another device (call `.cpu()`);
+- a tensor of any other dtype, such as complex32 or one of the float8 types;
+- a subclass of `torch.Tensor`, such as `torch.nn.Parameter`, so that it arrives with its own type;
+- a tensor inside any other object, or in a container beside a value that is not listed below;
+- a numpy array that is not C-contiguous, or is an `ndarray` subclass.
+
+A list, tuple, or dict that holds a `torch.Tensor` crosses without pickling too:
+
+``` python
+ch.send({"x": x, "labels": [x[:10], 3], "step": 7})
+```
+
+It can nest up to four levels deep, with at most 64 elements in each list, tuple, or dict, and can also hold numbers, strings, `bytes`, `None`, C-contiguous numpy arrays, and [`Frame`](../reference/Frame.md#pymizu.Frame)s. Its large values share one region of shared memory, which stays allocated while the receiver keeps any of them. Each tensor that is copied into the message arrives with its own memory: the same tensor in two places, or two views of one tensor, no longer share after the send. When that sharing matters, send the tensor once and rebuild the views on the other side. A tensor that was itself received over shared memory is not copied when it is sent on unchanged, so it still shares: in two places, both arrive over the same memory, and a write through one is seen through the other. Call `.clone()` on it first to send independent copies.
+
+Without torch installed, a tensor from a peer arrives as a numpy array. A bfloat16 tensor, which numpy cannot hold, arrives as a plain view object instead, as does any tensor when numpy is missing too. The view exports DLPack and, for every dtype but bfloat16, a writable buffer, so `torch.from_dlpack()`, `np.asarray()`, and `memoryview()` accept it.
 
 ## Frames without pickling
 

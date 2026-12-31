@@ -2663,10 +2663,13 @@ pymizu chooses the cheapest transport for each value:
    A large buffer arrives as a read-only zero-copy view over the shared pages, with no copy and no parse.
    A contiguous buffer below 256 KB instead crosses as one copy into shared memory, which is cheaper than a separate region at those sizes.
    From 256 KB the receive is a view.
-3. A `str` that fits in a slot crosses as raw UTF-8.
-4. Booleans, numbers, and nested lists, tuples, and dicts of them cross in a compact binary form.
+3. A `torch.Tensor`, and a numpy array of any other shape or [tensor dtype](#tensors) (a matrix, float32, bool, ...), cross as a dense tensor: dtype, shape, and values exact, with no pickle.
+   The receiver gets the type that was sent, a `torch.Tensor` or an `ndarray`, and imports torch when the first tensor arrives.
+   From 32 KB the receive is a writable view over the shared pages; see [Tensors](#tensors).
+4. A `str` that fits in a slot crosses as raw UTF-8.
+5. Booleans, numbers, and nested lists, tuples, and dicts of them cross in a compact binary form.
    A payload that references the same list or dict more than once crosses as a pickle instead, which keeps the sharing.
-5. Everything else crosses as a pickle (protocol 5).
+6. Everything else crosses as a pickle (protocol 5).
 
 Each end of a channel knows the peer's language.
 Between two Python processes it changes nothing: arrays of the listed dtypes cross unchanged, and everything else pickles.
@@ -2675,6 +2678,67 @@ See [R interop](interop.qmd).
 
 An uncaught error in the peer crosses as a value, not a raised exception: a `pymizu.TaskError` carrying the original class name and traceback text.
 Test a received value with `pymizu.is_remote_error(x)`; raise it to propagate the error.
+
+## Tensors
+
+A tensor sent between two Python processes keeps its dtype, shape, and values, and does not pickle:
+
+```python
+import torch
+
+x = torch.arange(1_000_000, dtype=torch.float32).reshape(1000, 1000)
+ch.send(x)
+y = ch.recv(timeout=5)    # a torch.Tensor over shared memory: no copy
+```
+
+The send copies the tensor into shared memory once, and the receive copies nothing.
+Below 32 KB the tensor travels inside the message and the receiver gets its own copy.
+Sending a received tensor on, unchanged, moves no data: the next process maps the same memory.
+A slice or a reshape of it is sent as a copy.
+
+The strides are kept when the elements span no more memory than a contiguous copy would: a contiguous, transposed, permuted, or expanded tensor arrives with the strides it had.
+A slice that skips elements spans more than that, so only its own elements are sent and it arrives C-contiguous.
+For example, `x[:, :3]` of a 4 by 6 tensor has strides `(6, 1)` and arrives with strides `(3, 1)`.
+
+A received tensor is writable, and it aliases the shared memory, never the sender's original tensor.
+An in-place write is seen by every process that holds the same tensor.
+pymizu does not synchronize those writes: let one process write at a time, or call `.clone()` for a private copy.
+
+These dtypes cross:
+
+| Kind | dtypes |
+|----|----|
+| Floating point | float16, float32, float64, bfloat16 |
+| Signed integer | int8, int16, int32, int64 |
+| Unsigned integer | uint8, uint16, uint32, uint64 |
+| Boolean | bool |
+| Complex | complex64, complex128 |
+
+A numpy array of one of these dtypes that is not one-dimensional, or whose dtype is not one of the five in point 2 above, takes the same path and arrives as an `ndarray`.
+These still pickle, exactly as before:
+
+- a tensor that requires grad (call `.detach()` to send the values without pickling), and a tensor on a GPU or another device (call `.cpu()`);
+- a tensor of any other dtype, such as complex32 or one of the float8 types;
+- a subclass of `torch.Tensor`, such as `torch.nn.Parameter`, so that it arrives with its own type;
+- a tensor inside any other object, or in a container beside a value that is not listed below;
+- a numpy array that is not C-contiguous, or is an `ndarray` subclass.
+
+A list, tuple, or dict that holds a `torch.Tensor` crosses without pickling too:
+
+```python
+ch.send({"x": x, "labels": [x[:10], 3], "step": 7})
+```
+
+It can nest up to four levels deep, with at most 64 elements in each list, tuple, or dict, and can also hold numbers, strings, `bytes`, `None`, C-contiguous numpy arrays, and [`Frame`](`pymizu.Frame`)s.
+Its large values share one region of shared memory, which stays allocated while the receiver keeps any of them.
+Each tensor that is copied into the message arrives with its own memory: the same tensor in two places, or two views of one tensor, no longer share after the send.
+When that sharing matters, send the tensor once and rebuild the views on the other side.
+A tensor that was itself received over shared memory is not copied when it is sent on unchanged, so it still shares: in two places, both arrive over the same memory, and a write through one is seen through the other.
+Call `.clone()` on it first to send independent copies.
+
+Without torch installed, a tensor from a peer arrives as a numpy array.
+A bfloat16 tensor, which numpy cannot hold, arrives as a plain view object instead, as does any tensor when numpy is missing too.
+The view exports DLPack and, for every dtype but bfloat16, a writable buffer, so `torch.from_dlpack()`, `np.asarray()`, and `memoryview()` accept it.
 
 ## Frames without pickling
 
@@ -2778,13 +2842,24 @@ The pool lives only as long as its creating process; dropping the handle shuts i
 A task callable travels by pickle, so under the standard pickle it must be an importable reference, as with `multiprocessing`; installing cloudpickle lifts that restriction.
 Task arguments follow the same rules as [channel values](channels.qmd#what-crosses-a-channel): a buffer-protocol argument larger than 32 KB arrives as a read-only view over the shared pages, not a writable copy.
 
+## Tensors as task arguments
+
+A `torch.Tensor` argument, and a numpy array with more than one dimension or a dtype such as float32, crosses without pickling, as on a [channel](channels.qmd#tensors).
+When any of them is larger than 32 KB, all the tensors of one `submit()` call are written into a single shared-memory region and the worker's callable reads them in place.
+An argument outside the forms on the channel page, such as an arbitrary object, still sends the whole task as a pickle.
+That region stays allocated while a worker keeps any one of its tensors, so a task that stores a small tensor from a large batch keeps the whole batch in memory; store a `.clone()` instead.
+A task that returns a tensor it received sends it back without copying.
+A task that returns a list, tuple, or dict of tensors does not pickle either, under the [channel's rules](channels.qmd#tensors).
+A large one-dimensional float64 or integer array, or a [`Frame`](`pymizu.Frame`), joins that region too. Such an array is writable there; as the only large argument of a task it arrives read-only.
+A worker imports torch when its first tensor arrives; importing it in the worker beforehand moves that cost out of the first task.
+
 ## Frames as task arguments
 
 A [`Frame`](`pymizu.Frame`) argument follows the same rule: past the size floor it crosses as one shared-memory region, and the worker's callable reads it in place, as on a channel.
 Below the floor it pickles (the worker gets a copy), as it does with a complex column, which has no Arrow type.
-Only one newly written region crosses per task: a second argument that needs its own (another such frame, or a large buffer) moves the whole task to pickle, values exact.
-A frame that was itself received in shared memory, from a channel or as a task result, crosses by its existing region instead: it is not written again and does not count toward that limit, so several can ride one task beside a newly written argument.
-Raw pyarrow and polars frames stay on the pickle path and round-trip with their exact types — construct the `Frame` first to use the shared region instead.
+Several such frames, or a frame beside a large array or tensor, are written into one region together, and a small frame beside any of them joins it.
+A frame that was itself received in shared memory, from a channel or as a task result, crosses by its existing region instead and is not written again.
+A frame that arrived in a region with other arguments is the exception: it has no region of its own, so sending it on writes it again.
 
 ## Outcomes
 
@@ -3335,6 +3410,18 @@ echo(sv).dimnames                  # (('r1', 'r2'), ('c1', 'c2', 'c3'))
 
 Slices, copies, pickle round trips, and other rebuilds drop `StringVector` labels so they cannot describe changed data.
 
+A `torch.Tensor` crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts.
+So does any other array that exports DLPack and has neither the buffer protocol nor an Arrow export.
+Its strides follow the rule in [Tensors](channels.qmd#tensors): a slice that skips elements arrives contiguous, and any other layout is kept.
+R receives a `mizu_tensor`, which `mizu_as_torch()` converts to an R torch tensor without copying.
+The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send.
+R torch has no `uint16`, `uint32`, or `uint64` type: R can send such a tensor on but not convert it.
+A numpy array is not a tensor here: it crosses as an R vector or array, as shown above.
+A tensor that R sends back arrives as a `torch.Tensor` when the R side held a torch tensor, and otherwise as a `torch.Tensor` if torch is already imported, else a numpy array.
+R sends the values of a torch tensor without its autograd graph, so it arrives with `requires_grad` false.
+It arrives C-contiguous, unless it is a tensor R received and sent on unchanged, which keeps its layout.
+Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in [Tensors](channels.qmd#tensors).
+
 ## What doesn't cross
 
 Some values have no equivalent on the other side.
@@ -3466,6 +3553,7 @@ The exact-match rows (float64, int32, int64, complex128, uint8) are a plain memo
 | timedelta64 (any non-calendar unit) | `difftime` (secs) | `NaT` reads as `NA` |
 | Arrow dictionary-encoded | factor | ordered dictionary → ordered factor |
 | `Factor` | factor | levels, ordering, and names preserved |
+| `torch.Tensor`, other DLPack arrays | `mizu_tensor` | dtype, shape, and values exact; needs an R peer that reads tensors, else `DeclinedError` |
 | Arrow ChunkedArray / Table / Series | vector / `data.frame` | chunks concatenated |
 | Arrow nested, decimal, time32/64, interval | — | `DeclinedError` |
 
