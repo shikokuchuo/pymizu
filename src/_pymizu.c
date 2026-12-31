@@ -1831,21 +1831,30 @@ static int frame_flat_size(PyObject *o, frame_plan *fp) {
   return rc;
 }
 
-/* A leaf, or a list / tuple / dict of them up to levels deep. A leaf's
-   export runs Python code, so each container is held and its size checked
-   again at every step. */
-static int frame_node_size(PyObject *o, frame_plan *fp, unsigned levels) {
-  const int is_list = PyList_CheckExact(o) != 0;
-  const int is_dict = PyDict_CheckExact(o) != 0;
-  if (!is_list && !is_dict && !PyTuple_CheckExact(o))
-    return frame_flat_size(o, fp);
-  const Py_ssize_t n = is_dict ? PyDict_Size(o) : Py_SIZE(o);
+/* The wire tag of an exact list, tuple or dict; 0 for a leaf. */
+static inline int frame_container_tag(PyObject *o) {
+  return PyList_CheckExact(o) ? PYMIZU_TAG_LIST :
+    PyDict_CheckExact(o) ? PYMIZU_TAG_DICT :
+    PyTuple_CheckExact(o) ? PYMIZU_TAG_TUPLE : 0;
+}
+
+static int frame_node_size(PyObject *o, frame_plan *fp, unsigned levels);
+
+/* A container of nodes, by its tag. A leaf's export runs Python code, so
+   the container is held and its size checked again at every step. Forced
+   inline: every submit sizes its own args and kwargs here. */
+static inline Py_ALWAYS_INLINE int frame_entries_size(
+    PyObject *o, frame_plan *fp, unsigned levels, int tag) {
+  const int is_dict = tag == PYMIZU_TAG_DICT;
+  const int is_list = tag == PYMIZU_TAG_LIST;
+  const Py_ssize_t n = is_dict ? PyDict_GET_SIZE(o) : Py_SIZE(o);
   if (levels == 0 || n > PYMIZU_CODEC_CAP) return -1;
   if (fp->seen != NULL && Py_REFCNT(o) > 1 &&
       (is_list || is_dict || !codec_tuple_flat(o, n)) &&
       codec_seen_add(fp->seen, o) < 0)
     return -1;
   fp->sz += 5;
+  if (n == 0) return 0;
   int rc = 0;
   Py_INCREF(o);
   if (is_dict) {
@@ -1854,7 +1863,7 @@ static int frame_node_size(PyObject *o, frame_plan *fp, unsigned levels) {
     while (rc == 0 && PyDict_Next(o, &pos, &k, &v)) {
       if ((fp->task && !PyUnicode_CheckExact(k)) ||
           codec_scalar_size(k, &fp->sz) < 0 ||
-          frame_node_size(v, fp, levels - 1) < 0 || PyDict_Size(o) != n)
+          frame_node_size(v, fp, levels - 1) < 0 || PyDict_GET_SIZE(o) != n)
         rc = -1;
     }
   } else {
@@ -1866,6 +1875,13 @@ static int frame_node_size(PyObject *o, frame_plan *fp, unsigned levels) {
   }
   Py_DECREF(o);
   return rc;
+}
+
+/* A leaf, or a container of nodes up to levels deep. */
+static int frame_node_size(PyObject *o, frame_plan *fp, unsigned levels) {
+  const int tag = frame_container_tag(o);
+  return tag == 0 ? frame_flat_size(o, fp) :
+    frame_entries_size(o, fp, levels, tag);
 }
 
 /* The verdict, once every leaf is seen. The stage holds one checkout, so a
@@ -1991,8 +2007,9 @@ static int frame_size(PyObject *frame, frame_plan *fp, uint32_t inline_max,
     if (fp->fn_pickled == NULL) return 1;
     fp->sz += 6 + (uint64_t) PyBytes_GET_SIZE(fp->fn_pickled);
   }
-  if (frame_node_size(args, fp, 2) == 0 &&
-      frame_node_size(kwargs, fp, 2) == 0 && frame_settle(fp) == 0)
+  if (frame_entries_size(args, fp, 2, PYMIZU_TAG_TUPLE) == 0 &&
+      frame_entries_size(kwargs, fp, 2, PYMIZU_TAG_DICT) == 0 &&
+      frame_settle(fp) == 0)
     return 0;
   const int raised = fp->raised;
   frame_plan_clear(fp);
@@ -2234,17 +2251,17 @@ static int frame_flat_write(uint8_t **p, const uint8_t *end, PyObject *o,
 }
 
 static int frame_node_write(uint8_t **p, const uint8_t *end, PyObject *o,
-                            frame_plan *fp, mizu_handle *h,
-                            unsigned levels) {
-  const int is_list = PyList_CheckExact(o) != 0;
-  const int is_dict = PyDict_CheckExact(o) != 0;
-  if (!is_list && !is_dict && !PyTuple_CheckExact(o))
-    return frame_flat_write(p, end, o, fp, h);
+                            frame_plan *fp, mizu_handle *h, unsigned levels);
+
+static inline Py_ALWAYS_INLINE int frame_entries_write(
+    uint8_t **p, const uint8_t *end, PyObject *o, frame_plan *fp,
+    mizu_handle *h, unsigned levels, int tag) {
   if (levels == 0 || !codec_write_fits(*p, end, 5)) return -1;
-  const Py_ssize_t n = is_dict ? PyDict_Size(o) : Py_SIZE(o);
-  *(*p)++ = (uint8_t) (is_dict ? PYMIZU_TAG_DICT :
-                       is_list ? PYMIZU_TAG_LIST : PYMIZU_TAG_TUPLE);
+  const int is_dict = tag == PYMIZU_TAG_DICT;
+  const Py_ssize_t n = is_dict ? PyDict_GET_SIZE(o) : Py_SIZE(o);
+  *(*p)++ = (uint8_t) tag;
   codec_put32(p, (uint32_t) n);
+  if (n == 0) return 0;
   if (is_dict) {
     PyObject *k, *v;
     Py_ssize_t pos = 0;
@@ -2256,10 +2273,19 @@ static int frame_node_write(uint8_t **p, const uint8_t *end, PyObject *o,
     return 0;
   }
   for (Py_ssize_t i = 0; i < n; i++)
-    if (frame_node_write(p, end, is_list ? PyList_GET_ITEM(o, i) :
-                         PyTuple_GET_ITEM(o, i), fp, h, levels - 1) < 0)
+    if (frame_node_write(p, end, tag == PYMIZU_TAG_LIST ?
+                         PyList_GET_ITEM(o, i) : PyTuple_GET_ITEM(o, i), fp,
+                         h, levels - 1) < 0)
       return -1;
   return 0;
+}
+
+static int frame_node_write(uint8_t **p, const uint8_t *end, PyObject *o,
+                            frame_plan *fp, mizu_handle *h,
+                            unsigned levels) {
+  const int tag = frame_container_tag(o);
+  return tag == 0 ? frame_flat_write(p, end, o, fp, h) :
+    frame_entries_write(p, end, o, fp, h, levels, tag);
 }
 
 /* The stream behind the magic byte: pure byte emission but for a solo
@@ -2283,10 +2309,11 @@ static int frame_body_write(PyObject *obj, frame_plan *fp, mizu_handle *h,
   } else if (codec_put_scalar(&p, end, fp->fn_pickled) < 0) {
     return -1;
   }
-  if (frame_node_write(&p, end, PyTuple_GET_ITEM(obj, TASKFRAME_ARGS), fp, h,
-                       2) < 0 ||
-      frame_node_write(&p, end, PyTuple_GET_ITEM(obj, TASKFRAME_KWARGS), fp,
-                       h, 2) < 0)
+  PyObject *args = PyTuple_GET_ITEM(obj, TASKFRAME_ARGS);
+  PyObject *kwargs = PyTuple_GET_ITEM(obj, TASKFRAME_KWARGS);
+  PYMIZU_ASSERT(PyTuple_CheckExact(args) && PyDict_CheckExact(kwargs));
+  if (frame_entries_write(&p, end, args, fp, h, 2, PYMIZU_TAG_TUPLE) < 0 ||
+      frame_entries_write(&p, end, kwargs, fp, h, 2, PYMIZU_TAG_DICT) < 0)
     return -1;
   *used = (size_t) (p - buf);
   return 0;

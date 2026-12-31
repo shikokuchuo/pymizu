@@ -290,6 +290,12 @@ picks the form once all of them are known. The write pass walks the same
 objects: a leaf that is not the planned one abandons the stage, so a list
 changed by a tensor's `__dlpack__` never publishes a mixed stream.
 
+Both passes take a task's own args tuple and kwargs dict through the
+container helpers directly (`frame_entries_size`, `frame_entries_write`, forced
+inline with a constant tag), and only a nested node through the recursive
+`frame_node_size` / `frame_node_write`. An empty container costs its five
+header bytes and no call, so a task with no arguments stages without one.
+
 Leaves that take no region:
 
 - `PYMIZU_TAG_TENSORREF`: a u8 home as in the REF's aux, a u8 length and a
