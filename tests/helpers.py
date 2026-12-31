@@ -12,6 +12,7 @@ import gc
 import os
 import pickle
 import random
+import signal
 import struct
 import sys
 import threading
@@ -71,6 +72,10 @@ def raw_pool(
         result_slots,
         slot_size,
     )
+
+
+def kill_pid(pid):
+    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
 
 
 def kill_and_reap(ch):

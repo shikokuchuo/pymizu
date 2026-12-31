@@ -98,3 +98,10 @@ inline with no drain pass, and the drain's scan is one
 `_tasks_collect_terminal` call over the outstanding snapshot (collect
 at 0 per terminal task, the exception captured per row) with the dict
 pop and `_resolve` per result in Python.
+
+## Owner death
+
+The core's arm and task announce cancel an orphaned pool's live tasks before
+the re-check that follows them, so the drain woken by the owner's death, or an
+enrollment after it, rejects with `CancelledError`. A submit that races that
+cancel can publish after it, and its future may then never settle.

@@ -17,6 +17,7 @@ from tests.helpers import (
     assert_map_region_unlinked,
     chan_pair,
     fail_at,
+    kill_pid,
     np_f64,
     observe_wakes,
     raw_pool,
@@ -1747,6 +1748,55 @@ def test_pool_destroy_settles_a_loop_less_state():
 
 
 # -- pool: the map handle ---------------------------------------------------
+
+
+ORPHANABLE = """
+import sys, time
+import pymizu
+p = pymizu.Pool.create(1, max_submitters=2)
+print(p.token, p.dump()["workers"][0]["pid"], flush=True)
+time.sleep(60)
+"""
+
+
+def test_async_collects_reject_after_owner_and_worker_death():
+    owner = subprocess.Popen(
+        [sys.executable, "-c", ORPHANABLE], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        token, worker = owner.stdout.readline().split()
+        p = pymizu.Pool.attach(token)
+        try:
+
+            async def main():
+                def hold():
+                    return p.submit(time.sleep, 60)
+
+                sync, late = hold(), hold()
+                futs = [
+                    hold().collect_async(),
+                    p.collect_all_async([hold(), hold()]),
+                    p.collect_any_async([hold(), hold()]),
+                    p.map(time.sleep, [60] * 4).collect_async(),
+                ]
+                owner.kill()
+                kill_pid(int(worker))
+                for fut in futs:
+                    with pytest.raises(pymizu.CancelledError):
+                        await asyncio.wait_for(fut, 10)
+                with pytest.raises(pymizu.CancelledError):
+                    sync.collect(timeout=0)
+                with pytest.raises(pymizu.CancelledError):
+                    await asyncio.wait_for(late.collect_async(), 10)
+
+            asyncio.run(main())
+        finally:
+            p.destroy()
+    finally:
+        owner.kill()
+        owner.wait(timeout=10)
+        owner.stdout.close()
+        pymizu.prune()
 
 
 def test_map_await(pool):

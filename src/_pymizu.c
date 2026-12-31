@@ -6980,6 +6980,15 @@ static int py_check(void *Py_UNUSED(ctx)) {
   return rc != 0;
 }
 
+/* A worker checks once per task, empty spin and park, and nothing repeats a
+   skipped check before an unbounded park: never throttle this one. */
+static int py_worker_check(void *Py_UNUSED(ctx)) {
+  PyGILState_STATE gil = PyGILState_Ensure();
+  int rc = PyErr_CheckSignals();
+  PyGILState_Release(gil);
+  return rc != 0;
+}
+
 /* The worker handle's around-park hook: the worker thread holds the GIL
    through run and collect, so each bounded sleep drops it for the worker
    process's other threads. The hook brackets one sleep at a time on the
@@ -8941,7 +8950,7 @@ static void pool_binding(mizu_binding *b, int worker) {
   mizu_binding_init(b);
   b->stage = py_stage;
   b->read = py_read;
-  b->check = py_check;
+  b->check = worker ? py_worker_check : py_check;
   b->exec = worker ? py_exec : NULL;
   b->park = worker ? py_park : NULL;
   b->sweep = worker ? py_sweep : NULL;
