@@ -6,6 +6,10 @@ normative for core protocol and mechanics.
 
 ## Build profiles and hooks
 
+- The vendored core carries no comments, to keep the sdist small:
+  `tools/vendor-libmizu.sh` runs `tools/strip_c_comments.py`, which replaces
+  each comment with its newlines, so line numbers match the pinned commit. Read
+  the commented source and the header contracts in `../libmizu`.
 - `setup.py` lists `_pymizu.c` and the vendored core in `ext_modules`. Its
   `build_ext` forces clang-cl on Windows because setuptools' msvc backend
   resolves `cl.exe` and ignores `CC`.

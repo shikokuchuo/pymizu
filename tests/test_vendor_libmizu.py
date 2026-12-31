@@ -10,6 +10,10 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 SCRIPT = TOOLS / "vendor-libmizu.sh"
 VERIFIER = TOOLS / "verify_vendor.py"
+STRIPPER = TOOLS / "strip_c_comments.py"
+
+sys.path.insert(0, str(TOOLS))
+from strip_c_comments import strip  # noqa: E402
 
 
 def bash_executable():
@@ -27,6 +31,56 @@ def bash_executable():
 BASH = bash_executable()
 
 
+class StripCommentsTests(unittest.TestCase):
+    def test_removes_comments_and_keeps_line_numbers(self):
+        source = (
+            "/* head\n"
+            " * more */\n"
+            "int a; // tail\n"
+            "int/* gap */b;\n"
+            "// spliced \\\n"
+            "still comment\n"
+            "int c;\n"
+        )
+        self.assertEqual(strip(source), "\n\nint a;\nint b;\n\n\nint c;\n")
+
+    def test_keeps_comment_markers_inside_literals(self):
+        source = (
+            'const char *s = "// not /* a */ comment \\" //";\n'
+            "char q = '\"'; /* gone */\n"
+            "char r = '\\''; // gone\n"
+        )
+        self.assertEqual(
+            strip(source),
+            'const char *s = "// not /* a */ comment \\" //";\n'
+            "char q = '\"';\n"
+            "char r = '\\'';\n",
+        )
+
+    def test_keeps_macro_continuations(self):
+        source = (
+            "#define F(x) \\\n"
+            "  do { /* body */ \\\n"
+            "    g(x); \\\n"
+            "  } while (0)\n"
+            "#define G 1 \\ \n"
+            "int d;\n"
+        )
+        self.assertEqual(
+            strip(source),
+            "#define F(x) \\\n"
+            "  do {   \\\n"
+            "    g(x); \\\n"
+            "  } while (0)\n"
+            "#define G 1 \\ \n"
+            "int d;\n",
+        )
+
+    def test_is_idempotent(self):
+        source = "int a; /* one */ // two\n/* three\n */ int b;\n"
+        self.assertEqual(strip(strip(source)), strip(source))
+
+
 class VendorLibmizuTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(
@@ -38,11 +92,12 @@ class VendorLibmizuTests(unittest.TestCase):
         (self.package / "tools").mkdir(parents=True)
         shutil.copy2(SCRIPT, self.package / "tools" / SCRIPT.name)
         shutil.copy2(VERIFIER, self.package / "tools" / VERIFIER.name)
+        shutil.copy2(STRIPPER, self.package / "tools" / STRIPPER.name)
         files = {
             "include/mizu.h": "/* public */\n",
             "include/mizu_ext.h": "/* ext */\n",
             "src/internal.h": "/* internal */\n",
-            "src/mizu_attr.h": "/* attributes */\n",
+            "src/mizu_attr.h": "/* attrs */\n#define MIZU_ATTR 1 // one\n",
             "src/core.c": "int core(void) { return 0; }\n",
             "tests/interop/cases.txt": "case-one\n",
             "tests/interop/corpus.txt": "corpus-one\n",
@@ -53,7 +108,7 @@ class VendorLibmizuTests(unittest.TestCase):
         for name, contents in files.items():
             path = self.upstream / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(contents)
+            path.write_text(contents, newline="\n")
         self.git("init", "-q", ".")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Test")
@@ -75,6 +130,7 @@ class VendorLibmizuTests(unittest.TestCase):
     def vendor(self, ref=None, allow_dirty=False):
         env = os.environ.copy()
         env["LIBMIZU_SRC"] = self.upstream.as_posix()
+        env["PYTHON"] = sys.executable
         if allow_dirty:
             env["LIBMIZU_ALLOW_DIRTY"] = "1"
         return subprocess.run(
@@ -101,6 +157,19 @@ class VendorLibmizuTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_strips_comments_and_records_stripped_digest(self):
+        result = self.vendor()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        contents = b"\n#define MIZU_ATTR 1\n"
+        self.assertEqual(
+            (self.package / "src/vendor/libmizu/mizu_attr.h").read_bytes(),
+            contents,
+        )
+        digest = hashlib.sha256(contents).hexdigest()
+        manifest = self.manifest()
+        self.assertIn(f"{digest}  src/vendor/libmizu/mizu_attr.h", manifest)
+        self.assertIn("form: comments stripped", manifest)
 
     def test_clean_checkout_records_fixture_digests(self):
         result = self.vendor()

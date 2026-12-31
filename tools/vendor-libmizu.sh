@@ -3,13 +3,15 @@
 # binding-author header (mizu_ext.h — the package's own TUs compile against
 # it, never internal.h), the internal header (the vendored core TUs still
 # include it), and all core TUs, flattened. No substitutions — pymizu's
-# namespace is mizu's own, so the core vendors natively.
+# namespace is mizu's own, so the core vendors natively. Comments are
+# stripped to keep the sdist small; they stay upstream.
 #
 # Usage: tools/vendor-libmizu.sh [ref]
 #   ref         tag, branch, or full commit SHA to vendor (default: the pin)
 #   LIBMIZU_SRC  use a local libmizu checkout instead of cloning (must be at ref)
 #   LIBMIZU_ALLOW_DIRTY=1  permit a dirty LIBMIZU_SRC (recorded as -dirty)
 #   LIBMIZU_REPO override the upstream clone URL
+#   PYTHON      interpreter for the comment stripper (default: python3)
 #
 # Vendored files are never edited by hand (see AGENTS.md): changes go
 # upstream to libmizu and are pulled by re-running this script. Idempotent.
@@ -98,6 +100,10 @@ if grep -rnE 'sora|SORA|mori_|MORI_|MORH|MORS[^E]|MORL|rei_|REI_|\brei\b|0x52454
   exit 1
 fi
 
+# Each comment leaves its newlines behind, so line numbers in diagnostics
+# still match the pinned upstream commit.
+"${PYTHON:-python3}" "$ROOT/tools/strip_c_comments.py" "$DEST"/*.c "$DEST"/*.h
+
 if command -v sha256sum >/dev/null 2>&1; then
   sha256=(sha256sum --text)
 else
@@ -122,6 +128,7 @@ fi
   echo "commit: $commit"
   echo "commit-date: $commit_date"
   echo "base: ../../.."
+  echo "form: comments stripped, line numbers as upstream"
   echo "license: MIT (same author) — see upstream LICENSE"
   echo
   printf '%s\n' "$digests"
