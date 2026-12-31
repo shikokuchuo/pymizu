@@ -15,8 +15,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      # The dev extra names torch: take the CPU wheel, not PyPI's CUDA build.
       - name: Install tools
-        run: pip install -e ".[dev]"
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
       - name: Ruff
         run: ruff check python tests benchmarks
       - name: Ruff format
@@ -53,6 +56,47 @@ jobs:
         run: pip install . pytest numpy pyarrow polars pandas duckdb cloudpickle setuptools setuptools_scm
       - name: Test debug assertions and fault hooks
         run: make test-debug-hooks
+
+  # No other leg installs torch, so the torch tensor tests skip everywhere
+  # else.
+  torch:
+    runs-on: ubuntu-latest
+    env:
+      CROSSLANG_PAT: ${{ secrets.CROSSLANG_PAT }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install with CPU torch
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install . pytest numpy pyarrow cloudpickle
+      - name: Test tensors
+        run: python -m pytest tests/test_tensor.py tests/test_interop.py -q
+      - name: Set up R (cross-language tests)
+        if: env.CROSSLANG_PAT != ''
+        uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+      - name: Install the mizu R package (cross-language tests)
+        if: env.CROSSLANG_PAT != ''
+        env:
+          GITHUB_PAT: ${{ secrets.CROSSLANG_PAT }}
+        run: |
+          ref=main
+          if [ -n "${GITHUB_HEAD_REF}" ] && git ls-remote --exit-code --heads "https://x-access-token:${CROSSLANG_PAT}@github.com/shikokuchuo/mizu.git" "refs/heads/${GITHUB_HEAD_REF}" >/dev/null 2>&1; then
+            ref="${GITHUB_HEAD_REF}"
+          fi
+          MIZU_REF="${ref}" Rscript -e '
+            install.packages(c("bit64", "pak", "arrow", "nanoarrow"))
+            pak::pak(paste0("shikokuchuo/mizu@", Sys.getenv("MIZU_REF")))
+          '
+      - name: Test tensors against R
+        if: env.CROSSLANG_PAT != ''
+        run: python -m pytest tests/test_crosslang.py tests/test_crosslang_pool.py -q
 
   optimized:
     runs-on: ubuntu-latest

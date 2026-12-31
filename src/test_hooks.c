@@ -11,9 +11,10 @@ static const char *const sites[] = {
   "stage-bytes-spill", "stage-alignment", "frame-i32-limit",
   "frame-i32-cumulative", "pv-stage-gate",
   "pv-unregister-defer", "pv-last-hit-destroy", "pv-match-cols",
-  "pv-hits-release", "recv-avail"
+  "pv-hits-release", "recv-avail", "view-protect", "region-write"
 };
 extern int mizu_stage_bytes_test_fail;
+extern int (*mizu_view_protect_test_hook)(void *, size_t);
 static int armed = -1;
 static unsigned hits[sizeof(sites) / sizeof(sites[0])];
 static int codec_fill_active;
@@ -127,6 +128,25 @@ void pymizu_test_stage_bytes_done(int failed) {
   if (armed != id) return;
   armed = -1;
   if (failed) hits[id]++;
+}
+
+static int view_protect_fail(void *addr, size_t size) {
+  (void) addr;
+  (void) size;
+  mizu_view_protect_test_hook = NULL;
+  return -1;
+}
+
+void pymizu_test_view_protect_begin(void) {
+  const int id = site_id_c("view-protect");
+  if (armed != id) return;
+  armed = -1;
+  hits[id]++;
+  mizu_view_protect_test_hook = view_protect_fail;
+}
+
+void pymizu_test_view_protect_end(void) {
+  mizu_view_protect_test_hook = NULL;
 }
 
 void pymizu_test_pv_gate(void) {

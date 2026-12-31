@@ -302,6 +302,46 @@ def test_multiple_ref_args_and_a_nested_view(r_pool):
     assert vb.base.refcount == 1
 
 
+def test_tensors_cross_as_arguments_and_results(r_pool):
+    torch = pytest.importorskip("torch")
+    big = torch.arange(40000, dtype=torch.float32).reshape(200, 200)
+    small = torch.arange(3)
+
+    def run(source, **kwargs):
+        return r_pool.submit(pymizu.call(source=source, **kwargs)).collect()
+
+    assert run("class(x)", x=big) == "mizu_tensor"
+    for x in (big, big[:, ::3], small, torch.tensor(2.5)):
+        y = run("x", x=x)
+        assert type(y) is torch.Tensor
+        assert y.dtype == x.dtype
+        assert torch.equal(y, x)
+    tree = run("list(a = x$t, b = x$l[[1]])", x={"t": big, "l": [small]})
+    assert torch.equal(tree["a"], big)
+    assert torch.equal(tree["b"], small)
+
+
+def test_received_tensor_relays_through_a_task(r_pool):
+    torch = pytest.importorskip("torch")
+    ch = pymizu.Channel.create(
+        "mizu::mizu_send(ch, mizu::mizu_recv(ch, timeout = 60))\n"
+        "mizu::mizu_recv(ch, timeout = 60)",
+        launcher=pymizu.r_launcher(),
+    )
+    x = torch.arange(40000, dtype=torch.float32)
+    try:
+        ch.send(x)
+        held = ch.recv(60)
+        ident = _pymizu._tensor_ref(held)
+        assert ident is not None
+        back = r_pool.submit(pymizu.call(source="x", x=held)).collect()
+        assert _pymizu._tensor_ref(back) == ident
+        assert torch.equal(back, x)
+        ch.send(0)
+    finally:
+        ch.close()
+
+
 def test_ref_candidate_declines_without_taskref():
     import numpy as np
 

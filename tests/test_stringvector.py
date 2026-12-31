@@ -161,6 +161,72 @@ def test_stringvector_dimnames_validate_at_send():
         _pymizu._write_stream(value)
 
 
+@pytest.mark.parametrize(
+    ("dim", "match"),
+    [
+        (6, "sequence of non-negative ints"),
+        ((), "entries"),
+        ((1,) * 33, "entries"),
+        ((2, "3"), "only non-negative ints"),
+        ((-2, -3), "non-negative int32"),
+        ((2**31, 1), "non-negative int32"),
+        ((2**70, 1), "non-negative int32"),
+        ((2**31 - 1,) * 3, "overflows"),
+        ((2, 4), "equal the string count"),
+    ],
+)
+def test_stringvector_dim_validates_at_send(dim, match):
+    value = pymizu.StringVector(f"s{i}" for i in range(6))
+    value.dim = dim
+    with pytest.raises(pymizu.DeclinedError, match=match):
+        _pymizu._write_stream(value)
+
+
+def test_string_view_declines_what_has_no_str_form():
+    pa = pytest.importorskip("pyarrow")
+    n = 12000
+    values = [f"s{i}" for i in range(n)]
+    native, latin1 = b"\0", b"\2"
+    h, p = foreign_pair(LABELED_CAPS)
+    try:
+        assert h.send(values) is None
+        view = p.recv(10)
+        raw = StringViewPrefix.from_address(id(view))
+        data = ctypes.string_at(raw.data, raw.str_bytes)
+        offsets = ctypes.string_at(raw.offsets, 8 * (n + 1))
+        backwards = offsets[:56] + b"\xff" * 8 + offsets[64:]
+        # the mapping is read-only, so the view is pointed at altered copies
+        for altered, match in (
+            ({"encoding": latin1 * n}, "string 0 has an encoding"),
+            ({"offsets": backwards}, "invalid string data"),
+            (
+                {"encoding": native * n, "data": b"\xff" + data[1:]},
+                "(?i)utf-8",
+            ),
+        ):
+            saved = {field: getattr(raw, field) for field in altered}
+            copies = {
+                field: ctypes.create_string_buffer(b, len(b))
+                for field, b in altered.items()
+            }
+            for field, copied in copies.items():
+                setattr(raw, field, ctypes.addressof(copied))
+            try:
+                with pytest.raises(
+                    (pymizu.MizuError, UnicodeDecodeError), match=match
+                ):
+                    view.to_list()
+                with pytest.raises(pymizu.MizuError, match=match):
+                    pa.array(view)
+            finally:
+                for field, address in saved.items():
+                    setattr(raw, field, address)
+        assert view.to_list() == values
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 @pytest.mark.parametrize("values", [[1], [None, "x", 2]])
 def test_unlabeled_stringvector_validates_values(values):
     with pytest.raises(pymizu.DeclinedError, match="str or None"):

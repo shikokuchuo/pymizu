@@ -599,6 +599,14 @@ def test_map_seed_with_args(pool):
     assert shifted == shifted7
 
 
+def test_map_seeded_error_with_args_names_its_element(pool):
+    with pytest.raises(pymizu.TaskError, match="unsupported operand") as err:
+        pool.map(
+            operator.sub, [1, 2, "three", 4], args=(10,), seed=1, n_chunks=2
+        ).collect(timeout=10)
+    assert err.value.index == 2
+
+
 def test_map_seed_restores_worker_rng(pool):
     # a seeded map restores the worker's own random state around its
     # batches: an unseeded task afterwards still draws from that stream

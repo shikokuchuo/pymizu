@@ -2380,8 +2380,9 @@ def test_identity_exchange_reports_foreign(r_mizu):
     # the word is read off the region, no launcher attribute
     ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
     try:
-        r_caps = _pymizu.MIZU_PY_CAPS & ~_pymizu.MIZU_CAP_MIZL_TSN
-        assert ch._h._peer_ident() == (_pymizu.MIZU_LANG_R, r_caps)
+        lang, caps = ch._h._peer_ident()
+        assert lang == _pymizu.MIZU_LANG_R
+        assert caps == _pymizu.MIZU_PY_CAPS & ~_pymizu.MIZU_CAP_MIZL_TSN
     finally:
         ch.close()
 
@@ -4291,5 +4292,146 @@ def test_r_peer_path_view_two_digit_index(r_mizu):
         e = ch.recv(30)
         assert type(e.base).__name__ == "_ShmView"
         assert np.array_equal(np.asarray(e), big + 9)
+    finally:
+        ch.close()
+
+
+# --- tensors -----------------------------------------------------------------
+
+
+class _DLPackOnly:
+    """A tensor producer that needs no torch."""
+
+    def __init__(self, array):
+        self._array = array
+
+    def __dlpack__(self, **kwargs):
+        return self._array.__dlpack__(**kwargs)
+
+    def __dlpack_device__(self):
+        return self._array.__dlpack_device__()
+
+
+@pytest.fixture(scope="module")
+def r_torch(r_mizu):
+    """The R peer's torch package, with libtorch installed."""
+    probe = subprocess.run(
+        [
+            "Rscript",
+            "-e",
+            "if (!requireNamespace('torch', quietly = TRUE) || "
+            "!torch::torch_is_installed()) quit('no', 1)",
+        ],
+        capture_output=True,
+    )
+    if probe.returncode != 0:
+        pytest.skip("R torch with libtorch not available")
+    return r_mizu
+
+
+def test_r_peer_relays_a_tensor_by_reference(r_mizu):
+    np = pytest.importorskip("numpy")
+    ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
+    try:
+        x = np.arange(20000, dtype=np.float32).reshape(100, 200)
+        ch.send(_DLPackOnly(x))
+        first = ch.recv(60)
+        ident = _pymizu._tensor_ref(first)
+        assert ident is not None
+        assert _pymizu._region_zc(ident)[1] == _pymizu.MIZU_ZC_FLAG_REFHELD
+        ch.send(first)
+        second = ch.recv(60)
+        assert _pymizu._tensor_ref(second) == ident
+        assert np.array_equal(np.asarray(second), x)
+    finally:
+        ch.close()
+
+
+def test_r_peer_echoes_torch_tensors(r_mizu):
+    torch = pytest.importorskip("torch")
+    ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
+    big = torch.arange(40000, dtype=torch.float32).reshape(200, 200)
+    try:
+        for x in (
+            big,
+            big.t(),
+            big[:, ::3],
+            big[:2, :3].t(),
+            torch.tensor(2.5),
+            torch.zeros(0, 3),
+            torch.tensor([1.5, -2.0], dtype=torch.bfloat16),
+            torch.tensor([1, 2**64 - 1], dtype=torch.uint64),
+            torch.tensor([True, False]),
+        ):
+            ch.send(x)
+            y = ch.recv(60)
+            assert type(y) is torch.Tensor
+            assert y.dtype == x.dtype
+            assert y.shape == x.shape
+            assert torch.equal(y, x)
+    finally:
+        ch.close()
+
+
+def test_r_peer_echoes_nested_tensors(r_mizu):
+    torch = pytest.importorskip("torch")
+    ch = pymizu.Channel.create(R_ECHO, launcher=r_mizu)
+    big = torch.arange(40000, dtype=torch.float32).reshape(200, 200)
+    try:
+        ch.send({"big": big, "rest": [torch.tensor(7)]})
+        y = ch.recv(60)
+        assert _pymizu._tensor_ref(y["big"]).endswith("[1]")
+        assert torch.equal(y["big"], big)
+        assert type(y["rest"][0]) is torch.Tensor
+        assert y["rest"][0].item() == 7
+    finally:
+        ch.close()
+
+
+def test_r_task_receives_a_large_tensor_by_region(r_mizu):
+    np = pytest.importorskip("numpy")
+    x = np.arange(40000, dtype=np.float32).reshape(200, 200)
+    with pymizu.Pool.create(1, launcher=r_mizu) as pool:
+        y = pool.submit(pymizu.call(source="x", x=_DLPackOnly(x))).collect(60)
+        first = _pymizu._tensor_ref(y)
+        assert first is not None
+        assert np.array_equal(np.asarray(y), x)
+        # the worker's result is the argument's region, not a second copy; a
+        # memoryview because the region has no home and y's own type is one
+        relay = pymizu.call(source="x", x=memoryview(np.asarray(y)))
+        again = pool.submit(relay).collect(60)
+        assert _pymizu._tensor_ref(again) == first
+
+
+R_TORCH_IN_PLACE = """
+x <- mizu::mizu_recv(ch, timeout = 60)
+mizu::mizu_as_torch(x)$mul_(2)
+mizu::mizu_send(ch, x)
+mizu::mizu_send(ch, mizu::mizu_as_torch(x)$t())
+mizu::mizu_send(ch, torch::torch_tensor(matrix(1:6, 2L)))
+mizu::mizu_send(ch, list(a = torch::torch_ones(200, 200), b = 1:3))
+mizu::mizu_recv(ch, timeout = 60)   # stay alive while the consumer reads
+"""
+
+
+def test_r_torch_peer(r_torch):
+    torch = pytest.importorskip("torch")
+    ch = pymizu.Channel.create(R_TORCH_IN_PLACE, launcher=r_torch)
+    x = torch.arange(40000, dtype=torch.float32).reshape(200, 200)
+    want = x * 2
+    try:
+        ch.send(x)
+        y = ch.recv(60)
+        assert torch.equal(y, want)
+        assert x[0, 1] == 1  # the sender's own tensor is not the region
+        assert torch.equal(ch.recv(60), want.t())
+        small = ch.recv(60)
+        assert small.dtype == torch.int64
+        assert small.tolist() == [[1, 3, 5], [2, 4, 6]]
+        tree = ch.recv(60)
+        assert type(tree["a"]) is torch.Tensor
+        assert torch.equal(tree["a"], torch.ones(200, 200))
+        assert list(tree["b"]) == [1, 2, 3]
+        ch.send(0)
     finally:
         ch.close()

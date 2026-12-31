@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `torch.Tensor` crosses a channel, or a pool as a task argument or result,
+  without pickling, with its dtype, shape and values intact. A slice that
+  skips elements arrives contiguous; other layouts keep their strides. Past
+  32 KB the receiver gets a `torch.Tensor` over shared memory with no copy.
+  Sending a received tensor on moves no data, and one sent on as a numpy array
+  arrives as a numpy array. The receiving process imports torch when the first
+  tensor arrives. The dtypes are float16/32/64, bfloat16, int8/16/32/64,
+  uint8/16/32/64, bool and complex64/128. A tensor of another dtype, such as
+  complex32 or float8, still pickles, as does one that requires grad, is on
+  another device or is a `torch.Tensor` subclass.
+- A list, tuple or dict that holds a `torch.Tensor`, sent on a channel or
+  returned from a task, crosses without pickling, with its large tensors,
+  arrays and `Frame`s over shared memory. The same tensor in two places, or
+  two views of one tensor, arrive as independent tensors, unless it was
+  itself received over shared memory and is sent on unchanged: then both
+  places share that memory.
+- Tensors received over shared memory are writable, and an in-place write is
+  visible to every process holding the same tensor. Nothing synchronizes
+  concurrent access: use a single writer.
+- A `torch.Tensor`, or any other array that exports DLPack without the
+  buffer protocol or Arrow, crosses to an R peer that reads tensors, at the
+  top level and inside lists and dicts. Other R peers decline it with
+  `DeclinedError`.
 - Arrow `date64` arrays and columns cross to R as `Date`, rejecting
   non-midnight values. `Frame.from_arrow()` preserves whole-day `date64`
   columns through Arrow export and pickle.
@@ -45,6 +68,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Faster `Channel.send_batch()` for small integers.
 - Faster Arrow conversion of numeric, temporal, boolean and dictionary columns
   on macOS.
+- Faster channel sends and `Pool.submit()` arguments for NumPy arrays with
+  more than one dimension, or of a fixed-width dtype other than float64,
+  int32, int64, complex128 and uint8 (float32, bool, the narrow integers,
+  ...). They no longer pickle, and past 32 KB they arrive as a writable
+  array over shared memory. Several such arrays and tensors in one
+  `Pool.submit()` call share one shared-memory region, which stays allocated
+  while a worker keeps any of them.
+- Faster `Pool.submit()` calls with more than one large array or `Frame`
+  argument, or with one beside a callable defined in `__main__` or another
+  long argument. The large arguments no longer pickle and are read in place.
 - Faster channel and `Pool.submit()` round trips for NumPy arrays, pandas
   DataFrames, and similar objects. Received data is writable. Older workers
   reject the new task format with a standard task error.
@@ -84,6 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Pool.submit()` now runs the intended callable when a function's module or
   qualified name has been changed. Cloudpickle's by-value registration is
   also honored when submitting functions.
+- Numpy scalars and 0-d arrays passed to `Pool.submit()` now reach the task
+  unchanged. They arrived as one-element arrays, and `np.datetime64` and
+  `np.timedelta64` values as arrays of raw bytes.
 - Python channel and task round trips now preserve `bytearray` values as
   writable `bytearray` objects.
 - Malformed incoming payloads are now rejected cleanly instead of being

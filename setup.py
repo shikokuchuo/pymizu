@@ -97,6 +97,7 @@ binding_sources = [
     "src/interop_frame.c",
     "src/shmframe.c",
     "src/layout.c",
+    "src/tensor.c",
 ]
 if TEST_HOOKS:
     binding_sources.append("src/test_hooks.c")

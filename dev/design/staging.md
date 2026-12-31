@@ -1,6 +1,6 @@
 # Staging tiers
 
-Sources: `stage_impl` in `src/_pymizu.c`, `src/layout.c`, `src/interop.c`.
+Sources: `stage_impl` in `src/_pymizu.c`, `src/layout.c`, `src/interop.c`, `src/tensor.c`.
 This file covers the Python binding.
 Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
 interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
@@ -57,7 +57,12 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    crosses as REF (the region name, zero payload bytes) after
    `MIZU_ZC_FLAG_REFHELD` is OR'd into the region's flags word. A
    slice, reshape or dtype view goes by value; writable buffers never
-   pay the `.base` walk.
+   pay the `.base` walk. Two tensor arms sit in this tier (Tensors, below):
+   ahead of the buffer negotiation, while any tensor view is live, an array
+   over a view's exact bytes crosses as REF; and on a same-language handle
+   an exact C-contiguous `ndarray` that `wire_type_of` declines crosses as
+   MIZT with the numpy home. An exact `_TensorView` never reaches the tier:
+   its own branch sits ahead of it.
 5. An exact `Factor` (`python/pymizu/_factor.py`), ahead of the foreign
    order below: a region-backed one that is its region's root stages as
    REF (`stage_ref_factor`), on either language; any other foreign send
@@ -75,7 +80,9 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    Arrow front-end (`__arrow_c_array__` first, a struct pair crossing as
    a one-batch frame, then `__arrow_c_stream__` for stream-only
    producers), then the layout tiers past the zc floor
-   (`pymizu_stage_layout`, `src/layout.c`): a `list[str | None]` or
+   (`pymizu_stage_layout`, `src/layout.c`; a DLPack producer that exports
+   neither a buffer nor Arrow stages as MIZT between the two, see Tensors):
+   a `list[str | None]` or
    `StringVector` as one MIZS region, with the labeled string's exact
    attribute blob when present, a buffer (any strides, identity dtypes) or a
    temporal array as one MIZH region plus the attrs blob (`dim`,
@@ -99,34 +106,10 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    cloudpickle by-value registration on its module or a parent) or its own
    protocol-4 pickle. The registry is queried only when cloudpickle is
    already loaded. Args/kwargs are codec
-   scalars, None, one flat container level, or buffer leaves — inline
-   bytes, or past the zc floor a SHM_VEC region named by a BUFREF leaf
-   (at most one region leaf per frame, the stream then inline-only:
-   the core's staging seam holds a single spill checkout). An exact
-   `bytearray` leaf declines the frame so the whole task tuple pickles. A
-   BUFREF argument arrives as a read-only view. An exact `Frame` leaf (the
-   same nesting rule) past the zc floor stages as a FRAMEREF leaf
-   (`PYMIZU_TAG_FRAMEREF` 'F': the region's SHM_VEC aux verbatim, then
-   the name) — `pymizu_frame_stage_mizl` writes one MIZL region into
-   the same single checkout (the shared `fp->ref` budget), the size
-   pass gating on `frame_data_size`'s column-body lower bound
-   (interop_frame.c, declared in pyframe.h); a below-floor frame,
-   churn, a declined write (a complex column has no Arrow export), or
-   a second region-sized leaf sends the whole tuple to pickle. The
-   read arm rides `read_shm_vec` (a region-backed Frame, the
-   `ctx->gone` discipline); an adopted (from_arrow) Frame needs no
-   special casing. A region-backed Frame that is its region's root
-   (`mizu_py_frame_loan_borrowed`; `MizuFrame.loan_root` — a frame nested in a
-   received list tree shares the tree's region and never goes by name,
-   here or at the top-level REF) stages by name instead: the same leaf
-   with aux 0 and the region's own name (the REF read's wrap, no
-   cross-check), REFHELD marked at emit. It takes no checkout, so it
-   spends no `fp->ref` budget and the stream may spill; the stage pins
-   the task tuple (`mizu_stage_pin`, released by `py_drop` at the
-   submitter's next submit once the task is collected, or cancelled with
-   no worker holding it, or at teardown) and stamps no keeperless claim,
-   so the region cannot
-   recycle under a name in flight.
+   scalars, None, one flat container level, buffer leaves, `Frame`s or
+   tensors; the forms and the verdict are under Task frames below. An exact
+   `bytearray` leaf, or anything else outside that set, declines the frame so
+   the whole task tuple pickles.
 8. `_MapResult` (the map runner result marker, a tuple subclass built
    only through the `_map_result` / `_batch_result` factories — the
    `_TaskFrame` pattern; the stage hook sits ahead of the foreign
@@ -146,14 +129,19 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    writer — a foreign submitter (an R host driving Python workers
    through a spec map) receives today's objects. An old build's
    reader errors loudly on the tag, the numpy row's discipline.
-9. The compact binary codec (`MIZU_PYMIZU_CODEC_MAGIC` 0x50 'P',
+9. Same-language, an exact `torch.Tensor` -> MIZT (Tensors, below), after
+   the marker frames so no other payload pays for the type compare.
+10. The compact binary codec (`MIZU_PYMIZU_CODEC_MAGIC` 0x50 'P',
    defined in the vendored `mizu_ext.h` next to mizu's own
    `MIZU_CODEC_MAGIC` 0x52 'R' — one registry for both bindings): bool,
    int64-bounded int, float, str, bytes, None, and one flat
    list/tuple/dict level of those, capped at 64 elements. Exact-type
    checks throughout, so subclasses keep their pickle semantics;
-   anything else falls back.
-10. The generic same-language fallback uses one protocol-5 dump, one memo and
+   anything else falls back. The read sends scalar tags straight to
+   `codec_read_scalar`, ahead of the general leaf dispatch.
+   Then, for an exact list, tuple or dict that holds a tensor,
+   `stage_container` (Containers of tensors, below).
+11. The generic same-language fallback uses one protocol-5 dump, one memo and
    one buffer callback. A buffer whose `PickleBuffer.raw()` view is below
    1 KiB stays in band; a `BufferError` from `raw()` also keeps that buffer
    in band, with no reducer retry. With no exports, the plain pickle stream
@@ -181,6 +169,218 @@ Staging tier order (`stage_impl` in `src/_pymizu.c`), first match wins:
    Exported bytes are copied into the carrier after the dump, so a reducer
    that mutates an earlier export during the same dump has protocol-5
    out-of-band snapshot semantics.
+
+## Tensors
+
+`src/tensor.c` owns the tensor paths; `src/pytensor.h` is its interface.
+The layout, its validators and the region stager are the core's (`tensor.c`
+there, `../libmizu/DESIGN.md`).
+
+A tensor is staged from a `mizu_py_tensor_src`: the wire descriptor, the
+source bytes, and whatever keeps them alive until
+`mizu_py_tensor_src_clear`.
+
+`mizu_py_tensor_classify` is the one place that decides whether an object is
+a tensor and whether it crosses by reference or by value. Each writer passes
+the object kinds it accepts and keeps its own policy for a decline, which
+differ on purpose:
+
+| Writer | Accepts | On a decline |
+|---|---|---|
+| Top level, `stage_tensor` | a `_TensorView`; a buffer over a live view; an exact `torch.Tensor` (same language) or any producer (foreign) | pickle on a same-language handle; an error with the reason on a foreign one |
+| Task frames and containers, `frame_tensor_size` | a `_TensorView`, an exact `torch.Tensor`, a buffer over a live view | the whole value pickles; an exception outside `Exception`, or a `MemoryError`, raises |
+| The 'I' writer, `ixw_tensor` | a `_TensorView`, any producer, and in a task stream a buffer over a live view | the walk declines, naming the producer's own reason |
+| List layouts, `leaf_tensor` | a `_TensorView`, any producer; by value only | the tree falls to the 'I' writer |
+
+A numpy array that the raw tier declines is a tensor by its dtype, not by its
+type, so the buffer paths build its source themselves
+(`mizu_py_tensor_src_buffer`). Three builders fill a source.
+
+- `src_dlpack` calls `__dlpack__()` with no arguments and
+  consumes the legacy `dltensor` capsule: renamed `used_dltensor`, its
+  deleter run exactly once by the clear. The device is read off the capsule,
+  so there is no `__dlpack_device__` call. A versioned capsule, a non-CPU
+  device, lanes other than 1, a dtype outside the MIZT table and negative
+  strides have no MIZT form.
+- `mizu_py_tensor_src_buffer` reads a buffer. It borrows the `Py_buffer`
+  unless the caller hands it over with `mizu_py_tensor_src_adopt`.
+- `src_view` reads an exact `_TensorView` and keeps its
+  strides and home byte.
+
+Compaction bound: a DLPack or buffer source whose strided span is at most its
+dense bytes (compact, permuted, broadcast) is written as it is, with the
+producer's strides on the wire. A larger span (a step or inner slice) is
+gathered in C order, one `memcpy` per innermost contiguous run, so the bytes
+copied never exceed `numel * itemsize`, and the receiver sees C-contiguous
+strides. A view re-sends its span whole.
+
+Gates:
+
+- Same-language, `mizu_py_torch_exact`: one pointer compare against
+  `torch.Tensor`, resolved from `sys.modules` and never by import. A
+  subclass and every other DLPack producer keep pickle. The home byte is 1.
+- Same-language numpy, home byte 2: an exact C-contiguous `ndarray` whose
+  native-order dtype is in the MIZT table, on a `wire_type_of` decline.
+- Foreign, `PY_TENSOR_DLPACK`: a `__dlpack__` producer with no buffer
+  export and neither Arrow dunder, below the Arrow front-end. The home byte
+  is 1 for an exact `torch.Tensor`, else 0.
+- An exact `_TensorView`, ahead of the buffer tier on both handle kinds.
+
+A source with no MIZT form, a `__dlpack__` that raises (torch does for
+`requires_grad`) and a peer without `MIZU_CAP_MIZT` all leave a same-language
+object to pickle, so nothing that pickles stops crossing. On a foreign handle
+the first and last raise `DeclinedError` and the producer's own exception
+propagates. A bare `_TensorView` does not pickle: its `__reduce__` raises.
+
+Carriers (`mizu_py_tensor_stage`): past `max(inline_max, MIZU_ZC_FLOOR)` the
+region, through the core's `mizu_tensor_begin`, one fill and
+`mizu_stage_retain_zc`, whose status is checked. Below the gate, under churn
+or on a declined checkout, the 0x14 item of an 'I' stream, written straight
+into the slot payload or the `mizu_py_stage_reserve` reservation.
+
+By reference: a region-backed `_TensorView` registers its data pointer in the
+live-view table (Zero-copy views). The classifier answers by reference, and
+`mizu_py_tensor_stage_ref` emits REF, when a source is a registered view's
+exact bytes and geometry, whatever the home: the view, the `torch.Tensor`
+`torch.from_dlpack` made, or an exact `ndarray` or `memoryview` over the
+buffer export. An array subclass over the same bytes goes by value: a mask
+or a label set rides the object, not the region. The identifier
+is the region's name for a MIZT region and `name[i,j]` for a list-layout
+leaf; the second form also needs `MIZU_CAP_MIZL`. The REF's aux carries the
+home of the object that was sent (`MIZU_AUX_REF_HOME`), not the region's: 1
+for a `torch.Tensor`, 2 for an `ndarray`, a `_TensorView`'s own, and 0 for a
+`memoryview`, which keeps the layout's. The 0x13 ref leaf and the MIZL remote
+leaf have no home field, so a tensor that crosses in either one takes the
+layout's home. The 'I' writer therefore emits the 0x13 leaf only when the
+sender's home is 0 or the layout's (`mizu_py_tensor_ref_keeps_home`), and
+writes any other by value. A layout with home 0 differs from every sender's
+home but 0, because each reader picks its own type for it. The capability
+check comes before REFHELD is set. The sender's object is pinned with
+`mizu_stage_pin` until consumer-done, so dropping it right after the send
+cannot release the region before the receiver's own count lands.
+
+The layout tree and the 'I' writer walk a value more than once: to size it, to
+write it, and again when the first declines to the second. The walks share a
+`mizu_py_tensor_walk` (`stage_interchange`, `pymizu_ix_stage_task`), which
+holds each built source in walk order, so a tensor exports once and is written
+from the bytes that were sized. A walk that meets another object at that place
+exports afresh and drops the rest. A source that could not be held is only
+exported again.
+
+The 'I' writer (`ixw_tensor`) emits
+a 0x14 leaf by value or, in a task stream, a live view's bytes as a 0x13 ref
+when that keeps the sender's home.
+Past the zc gate a by-value tensor is also a candidate for the task stream's
+one checkout, like a buffer: the selected one is written as its own MIZT
+region (`mizu_py_tensor_region_stage`) and crosses as a 0x13 ref. A buffer over
+a live view that goes by value for its home is not a candidate, because the
+buffer candidate's writer would make it a plain array: its bytes stay in the
+stream.
+
+The layout tree writer in `src/layout.c` writes a tensor in a foreign list,
+tuple or dict as a tensor leaf (`leaf_tensor`), so the tree needs
+`MIZU_CAP_MIZT`. A live view in a tree is
+written by value.
+
+## Task frames
+
+The size pass (`frame_size`) parks every non-scalar leaf on the plan
+(`frame_leaf`, in leaf order) with the object it saw, and `frame_settle`
+picks the form once all of them are known. The write pass walks the same
+objects: a leaf that is not the planned one abandons the stage, so a list
+changed by a tensor's `__dlpack__` never publishes a mixed stream.
+
+Both passes take a task's own args tuple and kwargs dict through the
+container helpers directly (`frame_entries_size`, `frame_entries_write`, forced
+inline with a constant tag), and only a nested node through the recursive
+`frame_node_size` / `frame_node_write`. An empty container costs its five
+header bytes and no call, so a task with no arguments stages without one.
+
+Leaves that take no region:
+
+- `PYMIZU_TAG_TENSORREF`: a u8 home as in the REF's aux, a u8 length and a
+  live view's identifier.
+- `PYMIZU_TAG_FRAMEREF` with aux 0: the name of a region whose root is the
+  `Frame` (`MizuFrame.loan_root`). A `Frame` nested in a received tree or a
+  shared region is not a root and goes by value.
+
+Both set REFHELD at emit and pin the leaf objects themselves
+(`frame_pins`), not the container, which the sender may change after the
+send. The pin is released at consumer-done, after the reader's own count has
+landed. A pinned stream makes no keeperless claim.
+
+The other leaves (buffers, tensor sources, `Frame`s) settle into one form.
+Past the gate means a data span of at least `max(inline_max, MIZU_ZC_FLOOR)`.
+
+| Form | When | Stream |
+|---|---|---|
+| inline | no leaf past the gate, or churn | `PYMIZU_TAG_BUFFER` and `PYMIZU_TAG_TENSOR` leaves carry their bytes; the stream may spill |
+| solo | exactly one leaf past the gate, a buffer or a `Frame`, no other fresh `Frame`, and the stream fits the slot | a `PYMIZU_TAG_BUFREF` or `PYMIZU_TAG_FRAMEREF` leaf names its own region, which stays re-sendable by name; other leaves inline |
+| shared | anything else past the gate | one list-layout region (`frame_region_write`) |
+
+The stage holds one checkout, which is why there is one region per payload.
+A shared region's directory, in order:
+
+1. The stream, as raw bytes, when it does not fit the slot beside the
+   region's name.
+2. Every tensor source, every fresh `Frame` and every buffer past the gate,
+   in leaf order. A tensor is a tensor leaf. A `Frame` is a complete nested
+   list-layout node (`pymizu_frame_node_open`, `mizu_arrow_write`) whose
+   entry has no attributes of its own. A buffer must be an exact `ndarray`
+   and becomes a tensor leaf with the numpy home, so it arrives writable,
+   where a BUFREF argument is a read-only view.
+
+The slot then holds the magic, `PYMIZU_TAG_REGION`, a u8 length and the
+region name, then the stream. No bytes behind the name means entry 0 holds
+the stream. Each region leaf is the bare tag `PYMIZU_TAG_ENTRY` and takes the
+next entry. The prefix is legal only behind the magic, so a stream cannot
+open a second region or name its own.
+
+A `Frame` has no inline form, and one with a complex column no list layout; a
+small `Frame` with nothing past the gate, a past-the-gate buffer of another
+type (`array.array`, `memoryview`) that would have to share, a peer without
+`MIZU_CAP_MIZT`, and a declined checkout all pickle the whole task.
+
+A task's numpy scalar or 0-d array is always inline, as the codec's numpy
+row. A temporal scalar pickles the task: its buffer is bytes, not the value.
+
+The reader (`codec_reader`) opens the region once and wraps every entry under
+one loan, and rejects a stream that leaves entries unread. The region lives
+until the last view of any entry is gone: a worker that keeps one small
+tensor from a task keeps the whole region.
+
+## Containers of tensors
+
+`stage_container` writes a list, tuple or dict that holds at least one exact
+`torch.Tensor` with the task frame's plan, forms and leaf tags. Its stream is
+the container itself, with no task tag, read by the codec's own container
+reader. It runs only once the codec has declined: the codec takes no tensor,
+so a container it takes never pays for the probe (`container_has_tensor`),
+which is one lookup when torch is not loaded and one type compare per element
+otherwise. It needs the peer's `MIZU_CAP_MIZT`.
+
+What was once pickled keeps its type, so the grammar is narrower than a
+task's where a task converts:
+
+- Up to `PYMIZU_FRAME_LEVELS` levels, each at most `PYMIZU_CODEC_CAP`
+  elements. Dict keys are any codec scalar.
+- Leaves are codec scalars, tensors, `Frame`s and exact C-contiguous
+  `ndarray`s. Any other buffer pickles the container.
+- Every array arrives writable: a sole large one takes the shared form, never
+  a BUFREF. A 0-d array is a tensor leaf, which keeps its rank.
+- A container met twice pickles, under the codec's own alias rule
+  (`codec_seen`).
+
+Each by-value occurrence is written on its own: a tensor met twice, or two
+views of one torch storage, arrive as independent tensors, as in a task's
+arguments. Pickle would keep them sharing. Occurrences that go by reference
+(`PYMIZU_TAG_TENSORREF`: the exact bytes and geometry of one live region) name
+the same region, so they arrive sharing it with each other and with the
+sender. A slice or reshape of a received tensor is by value.
+
+Anything outside the grammar, such as a tensor that requires grad, a tensor
+subclass, a device tensor or an arbitrary object, pickles the whole
+container.
 
 ## Labeled strings
 

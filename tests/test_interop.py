@@ -74,6 +74,11 @@ def test_golden_corpus():
         if langs not in ("all", "PY"):
             continue
         value = case["value"]
+        if cid.startswith("tensor-"):
+            home = ixn.parse(value)
+            assert ixn.ix_same(_read(CORPUS[cid]), home), cid
+            assert _write(ixn.tensor_views(home)) == CORPUS[cid], cid
+            continue
         if kind == "read-err":
             with pytest.raises(pymizu.MizuError):
                 if cid.startswith("err-taskdec-"):
@@ -601,6 +606,32 @@ def test_temporal_shapes():
         )
     )
     assert got == np.array(["2023-11-14T21:13:20"], dtype="datetime64[us]")[0]
+
+
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_arrow_temporal_columns_cross_as_microseconds(unit):
+    pa = pytest.importorskip("pyarrow")
+    scale = {"s": 1e6, "ms": 1e3, "us": 1, "ns": 1e-3}[unit]
+    ticks = pa.array([0, 86_400_000, None, -1_000_000], pa.int64())
+    frame = pymizu.Frame.from_arrow(
+        pa.table(
+            {
+                "t": ticks.cast(pa.timestamp(unit)),
+                "z": ticks.cast(pa.timestamp(unit, tz="UTC")),
+                "d": ticks.cast(pa.duration(unit)),
+            }
+        )
+    )
+    got = _read(_pymizu._write_stream(frame)).to_dict()
+    for name, dtype in (
+        ("t", "datetime64[us]"),
+        ("z", "datetime64[us]"),
+        ("d", "timedelta64[us]"),
+    ):
+        assert got[name].dtype == np.dtype(dtype)
+        assert np.isnat(got[name]).tolist() == [False, False, True, False]
+        us = got[name].view(np.int64)[[0, 1, 3]].tolist()
+        assert us == [0, 86_400_000 * scale, -1_000_000 * scale]
 
 
 def test_temporal_declines():
@@ -1485,6 +1516,85 @@ def test_dim_malformed_forms():
     # a scalar dim is the length-1 shift: a plain vector
     got = _read(dim_val(_ix_int(2)))
     assert got.tolist() == [1, 2]
+
+
+def _ix_dict(*pairs):
+    s = b"\x0d" + len(pairs).to_bytes(8, "little")
+    return s + b"".join(_ix_key(k) + v for k, v in pairs)
+
+
+def _ix_list(*values):
+    return b"\x0c" + len(values).to_bytes(8, "little") + b"".join(values)
+
+
+def _ix_strv(*values):
+    s = b"\x0b" + len(values).to_bytes(8, "little")
+    return s + b"".join(map(_ix_strelt, values))
+
+
+def _ix_ints(*values):
+    return _ix_vec(0x07, struct.pack(f"<{len(values)}i", *values), len(values))
+
+
+def test_dimnames_carrier_forms():
+    def labeled(dimnames, dim=None):
+        dim = _ix_ints(2) if dim is None else dim
+        attrs = _ix_dict(("dim", dim), ("dimnames", dimnames))
+        return b"I\x01\x0f" + _ix_ints(1, 2) + attrs
+
+    entries = _ix_list(_ix_strv("a", "b"))
+    # a single axis name may come as a string or as a vector of one
+    for axis in (_ix_sval("row"), _ix_strv("row")):
+        got = _read(labeled(b"\x0f" + entries + _ix_dict(("names", axis))))
+        assert got.tolist() == [1, 2]
+        assert got.dimnames == (("a", "b"),)
+        assert got.axis_names == ("row",)
+    named = _ix_dict(("names", _ix_sval("row")))
+    for dimnames, match in (
+        (b"\x0f" + _ix_int(1) + named, "not a list"),
+        (b"\x0f" + entries + _ix_dict(("dim", _ix_int(1))), "carrier's"),
+        (b"\x0f" + entries + _ix_dict(), "carrier's"),
+    ):
+        with pytest.raises(pymizu.MizuError, match=match):
+            _read(labeled(dimnames))
+    with pytest.raises(pymizu.MizuError, match="an empty dim"):
+        _read(labeled(entries, dim=_ix_ints()))
+
+
+@pytest.mark.parametrize(
+    ("dim", "match"),
+    [
+        (_ix_int(2**31), "outside int32"),
+        (_ix_ints(-1, -2), "negative extent"),
+        (_ix_ints(*[2**31 - 1] * 3), "product overflows"),
+        (_ix_ints(3, 1), "not the string count"),
+        (_ix_ints(), "1..32 axes"),
+        (_ix_sval("2"), "int or intv"),
+    ],
+    ids=("wide", "negative", "overflow", "product", "empty", "string"),
+)
+def test_string_matrix_malformed_dims(dim, match):
+    stream = b"I\x01\x0f" + _ix_strv("a", "b") + _ix_dict(("dim", dim))
+    with pytest.raises(pymizu.MizuError, match=match):
+        _read(stream)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 1e300])
+def test_date_column_without_a_day_is_rejected(bad):
+    def column(*days):
+        data = struct.pack(f"<{len(days)}d", *days)
+        attrs = _ix_dict(("class", _ix_sval("Date")))
+        vec = _ix_vec(0x08, data, len(days))
+        return _ix_frame([b"\x0f" + vec + attrs], ["d"], len(days))
+
+    # a day count past the 32-bit range moves the column to the wide form
+    assert _read(column(1.0, 2.0)).to_dict()["d"].tolist() == [
+        datetime.date(1970, 1, 2),
+        datetime.date(1970, 1, 3),
+    ]
+    for days in ((1.0, bad), (3e9, bad)):
+        with pytest.raises(pymizu.MizuError):
+            _read(column(*days))
 
 
 def test_attr_value_form_errors():

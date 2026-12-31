@@ -56,6 +56,63 @@ class ExpectedStringVector:
     axis_names: object = None
 
 
+_TENSOR_DTYPES = {
+    (0, 8): "int8",
+    (0, 16): "int16",
+    (0, 32): "int32",
+    (0, 64): "int64",
+    (1, 8): "uint8",
+    (1, 16): "uint16",
+    (1, 32): "uint32",
+    (1, 64): "uint64",
+    (2, 16): "float16",
+    (2, 32): "float32",
+    (2, 64): "float64",
+    (5, 64): "complex64",
+    (5, 128): "complex128",
+    (6, 8): "bool",
+}
+
+
+@dataclass
+class ExpectedTensor:
+    """A dense tensor home: the MIZT fields as the notation gives them.
+    Strides are in elements and data is the strided span."""
+
+    code: int
+    bits: int
+    home: int
+    shape: list
+    strides: list
+    data: bytes
+
+    def layout(self):
+        """The MIZT layout bytes, encoded here and not by the writer under
+        test."""
+        from tests.helpers import mizt_layout
+
+        return mizt_layout(
+            self.code,
+            self.bits,
+            self.home,
+            self.shape,
+            self.strides,
+            self.data,
+        )
+
+    def array(self):
+        """The logical elements, C-contiguous."""
+        dtype = np.dtype(_TENSOR_DTYPES[(self.code, self.bits)])
+        if 0 in self.shape:
+            return np.empty(self.shape, dtype)
+        flat = np.frombuffer(self.data, dtype)
+        return np.lib.stride_tricks.as_strided(
+            flat,
+            shape=self.shape,
+            strides=[s * dtype.itemsize for s in self.strides],
+        ).copy()
+
+
 class ParsedStringVector(StringVector):
     """The strv notation, distinct from an R list for attr_home()."""
 
@@ -239,6 +296,7 @@ class _Parser:
             "bytes",
             "err",
             "task",
+            "tensor",
             "ref",
             "nil",
         ):
@@ -295,6 +353,31 @@ class _Parser:
         v = self.string()
         self.expect(")")
         return _pymizu_ixref(v)
+
+    def v_tensor(self):
+        self.expect("(")
+        fields = {}
+        while self.peek() != ")":
+            key = self.token("=")
+            self.expect("=")
+            if self.peek() == "[":
+                self.i += 1
+                body = self.token("]")
+                self.expect("]")
+                fields[key] = [int(x) for x in body.split(",") if x.strip()]
+            else:
+                fields[key] = self.token(",)")
+            if self.peek() == ",":
+                self.i += 1
+        self.expect(")")
+        return ExpectedTensor(
+            code=int(fields["code"]),
+            bits=int(fields["bits"]),
+            home=int(fields["home"]),
+            shape=fields["shape"],
+            strides=fields["strides"],
+            data=bytes.fromhex(fields["data"]),
+        )
 
     def seq(self):
         items = []
@@ -678,12 +761,40 @@ def _pymizu_ixref(id_):
     return _p._IxRef(id_)
 
 
+def tensor_same(a, exp):
+    """A received tensor under any home: dtype, shape and elements. A numpy
+    home hint requires the array."""
+    if exp.home == 2 and not isinstance(a, np.ndarray):
+        return False
+    want = exp.array()
+    got = a.numpy() if type(a).__module__ == "torch" else np.asarray(a)
+    return (
+        got.dtype == want.dtype
+        and got.shape == want.shape
+        and got.tobytes() == want.tobytes()
+    )
+
+
+def tensor_views(home):
+    """The home with each tensor as a bare view over its own layout: the
+    form whose re-send keeps the layout's strides and home byte."""
+    import pymizu._pymizu as _p
+
+    if isinstance(home, ExpectedTensor):
+        return _p._tensor_view(home.layout())
+    if isinstance(home, list):
+        return [tensor_views(x) for x in home]
+    return home
+
+
 def ix_same(a, b):
     """The corpus comparison: exact, NaN-payload-bitwise."""
     import pymizu._pymizu as _p
 
     if isinstance(b, _p._IxRef):
         return isinstance(a, _p._IxRef) and a.id == b.id
+    if isinstance(b, ExpectedTensor):
+        return tensor_same(a, b)
     if isinstance(b, ExpectedFrame):
         return frame_same(a, b)
     if isinstance(b, ExpectedDimArray):

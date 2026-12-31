@@ -34,6 +34,74 @@ def test_task_frame_fill_capacity_canaries(fn):
         h.destroy()
 
 
+@pytest.mark.parametrize("big", [False, True], ids=["inline", "shared"])
+def test_leaf_stream_fill_capacity_canaries(big):
+    n = _pymizu.MIZU_ZC_FLOOR if big else 6
+    args = (
+        np.zeros((2, n), dtype=np.int16),
+        np.arange(4.0),
+        [b"x", np.float64(1)],
+    )
+    h = raw_pool()
+    try:
+        frame = _pymizu._task_frame(echo, args, {"k": np.float32([[1.5]])})
+        check_canaries(_pymizu._test_task_frame_fill, h, frame)
+    finally:
+        h.destroy()
+
+
+def test_container_underwrite_is_unpublished():
+    torch = pytest.importorskip("torch")
+    h, p = chan_pair()
+    try:
+        for n in (3, _pymizu.MIZU_ZC_FLOOR):
+            x = {"t": torch.ones(n), "s": "x" * 600}
+            _pymizu._test_fail("short-rewrite")
+            with pytest.raises(
+                pymizu.MizuError, match="container write mismatch"
+            ):
+                h.send(x)
+            assert p.recv(timeout=0) is pymizu.TIMEOUT
+            assert h.send(x) is None
+            out = p.recv(timeout=5)
+            assert torch.equal(out["t"], x["t"]) and out["s"] == x["s"]
+    finally:
+        p.destroy()
+        h.destroy()
+
+
+@pytest.mark.parametrize("long", [False, True], ids=["slot", "entry"])
+def test_shared_region_underwrite_and_failed_write_leave_nothing(long):
+    n = _pymizu.MIZU_ZC_FLOOR
+    args = (np.ones((2, n), dtype=np.int16), "p" * (5000 if long else 1))
+    frame = _pymizu._task_frame(echo, args, {})
+    h, p = chan_pair()
+    try:
+        _pymizu._test_fail("short-rewrite")
+        with pytest.raises(
+            pymizu.MizuError, match="task frame write mismatch"
+        ):
+            h.send(frame)
+        assert p.recv(timeout=0) is pymizu.TIMEOUT
+        # a write that fails with the region checked out: the task pickles
+        before = _pymizu._pickle_dump_count()
+        _pymizu._test_fail("region-write")
+        assert h.send(frame) is None
+        assert _pymizu._pickle_dump_count() == before + 1
+        _, got, _ = p.recv(timeout=5)
+        assert np.array_equal(got[0], args[0]) and got[1] == args[1]
+        assert _pymizu._tensor_ref(got[0]) is None
+        assert h.send(frame) is None
+        assert _pymizu._pickle_dump_count() == before + 1
+        _, got, _ = p.recv(timeout=5)
+        ident = _pymizu._tensor_ref(got[0])
+        assert ident.endswith("[2]" if long else "[1]")
+        assert np.array_equal(got[0], args[0])
+    finally:
+        p.destroy()
+        h.destroy()
+
+
 @pytest.mark.parametrize(
     "frame",
     [

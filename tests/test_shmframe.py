@@ -1306,6 +1306,44 @@ def test_provenance_polars_string_remote_leaf():
     h1.destroy()
 
 
+def test_received_vectors_as_frame_columns():
+    n = 20000
+    words = [f"long-string-value-{k}" for k in range(n)]
+    h1, p1 = foreign_pair(caps=CAPS_R_REF)
+    h2, p2 = foreign_pair(caps=CAPS_R_REF)
+    try:
+        h1.send(words)
+        s = p1.recv(10)
+        h1.send(np.arange(n, dtype=np.float64))
+        v = p1.recv(10)
+        h2.send(
+            pa.table(
+                {
+                    "s": pa.array(s),
+                    "v": pa.array(v.base),
+                    "i": pa.array(range(n), type=pa.int32()),
+                }
+            )
+        )
+        d = p2.recv(10).to_dict()
+        assert d["s"] == words
+        assert d["v"].tolist() == list(range(n))
+        assert d["i"].tolist() == list(range(n))
+    finally:
+        p2.destroy()
+        h2.destroy()
+        p1.destroy()
+        h1.destroy()
+
+
+def test_frame_column_index_range():
+    f = pymizu.Frame.from_arrow(pa.table({"a": [1, 2], "b": ["x", "y"]}))
+    assert f._column(1) == ["x", "y"]
+    for i in (-1, 2, 2**70):
+        with pytest.raises(IndexError):
+            f._column(i)
+
+
 def test_provenance_pyarrow_string_view_fresh_copies():
     # a string_view column built fresh (no polars): equal values, but the
     # data buffer is not the recorded span — the pointer-identity half

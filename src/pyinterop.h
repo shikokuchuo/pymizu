@@ -398,6 +398,9 @@ typedef enum {
   PY_STAGE_DECLINE = -1
 } mizu_py_stage_rc;
 
+/* The tensor sources one stage shares between its walks (pytensor.h). */
+typedef struct mizu_py_tensor_walk_s mizu_py_tensor_walk;
+
 /* The top-level layout dispatch (stage_impl's foreign order, after the
    Arrow front-ends, before the 'I' writer): a list[str | None] or
    StringVector past the zc floor as one MIZS region (labels included), a
@@ -408,7 +411,8 @@ typedef enum {
    fallback), 1 a raised MizuError past the checkout. */
 mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
                                      uint8_t *payload, uint32_t inline_max,
-                                     mizu_handle *h, uint32_t peer_caps);
+                                     mizu_handle *h, uint32_t peer_caps,
+                                     mizu_py_tensor_walk *tensors);
 
 /* Module init: stash the shared MizuError, add _layout_leaf. */
 int mizu_py_layout_register(PyObject *m, PyObject *mizu_error);
@@ -421,7 +425,8 @@ int mizu_py_layout_register(PyObject *m, PyObject *mizu_error);
    (DeclinedError set) or another exception. */
 mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
                                  uint8_t *payload, uint32_t inline_max,
-                                 mizu_handle *h, uint32_t caps);
+                                 mizu_handle *h, uint32_t caps,
+                                 mizu_py_tensor_walk *tensors);
 
 /* This binding's capability mask and identity word, the one binding fill
    (channel and pool). */
@@ -429,7 +434,7 @@ mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
   (MIZU_CAP_MIZS | MIZU_CAP_ATTRS | MIZU_CAP_MIZL | MIZU_CAP_TASKREF | \
    MIZU_CAP_MIZL_REF | MIZU_CAP_MIZL_TSN | MIZU_CAP_MIZL_U64V | \
    MIZU_CAP_LABELED | MIZU_CAP_ORDERED | MIZU_CAP_LABELED_STR | \
-   MIZU_CAP_LABELED_FACTOR)
+   MIZU_CAP_LABELED_FACTOR | MIZU_CAP_MIZT)
 #define MIZU_PY_IDENT MIZU_IDENT(MIZU_LANG_PYTHON, MIZU_PY_CAPS)
 
 /* The task stream (0x12) writer: the header fields then the
@@ -521,6 +526,16 @@ mizu_py_stage_rc pymizu_frame_stage_foreign(
 mizu_py_stage_rc pymizu_frame_stage_mizl(PyObject *obj, mizu_slot_hdr *hdr,
                                          uint8_t *payload, uint32_t inline_max,
                                          mizu_handle *h, uint32_t peer_caps);
+
+/* A Frame opened once for a node of a region that holds more than it: sized,
+   then written at a 64-byte-aligned offset. The Frame outlives the node.
+   open returns NULL when the Frame has no list layout (a complex column),
+   and write -1 on a decline; neither leaves an exception set. */
+typedef struct mizu_py_frame_node mizu_py_frame_node;
+mizu_py_frame_node *pymizu_frame_node_open(PyObject *obj, uint32_t caps);
+size_t pymizu_frame_node_size(const mizu_py_frame_node *node);
+int pymizu_frame_node_write(const mizu_py_frame_node *node, uint8_t *dst);
+void pymizu_frame_node_close(mizu_py_frame_node *node);
 
 /* The REF emit shared by the whole-view re-sends and the provenance
    match: REFHELD OR'd, the region name the payload. 0 staged, -1 the name
@@ -782,6 +797,12 @@ int pymizu_tree_ref_path(const uint8_t *base, size_t size, const char *path,
 PyObject *pymizu_tree_walk_path_depth(PyObject *owner, PyObject *loan,
                                       const uint8_t *base, size_t size,
                                       const char *path, unsigned depth);
+
+/* Entry i of a list layout, which must be a Frame's node: NULL with nothing
+   set when it is a list of another shape. */
+PyObject *pymizu_tree_frame_element(PyObject *owner, PyObject *loan,
+                                    const uint8_t *base, size_t size,
+                                    int64_t i);
 
 /* The REF staging helper's Frame half: the region loan anchor of a
    Frame that is its region's root, NULL for anything else (a copy-backed

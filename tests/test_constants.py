@@ -23,6 +23,7 @@ EXPECTED = {
     "MIZU_CAP_ORDERED": 256,
     "MIZU_CAP_LABELED_STR": 512,
     "MIZU_CAP_LABELED_FACTOR": 1024,
+    "MIZU_CAP_MIZT": 2048,
     "MIZU_LANG_NONE": 0,
     "MIZU_LANG_BYTES": 1,
     "MIZU_LANG_R": 2,
@@ -35,6 +36,7 @@ EXPECTED = {
     "MIZU_TYPE_VEC": 19,
     "MIZU_TYPE_RAW": 24,
     "MIZU_TYPE_INT64": 32,
+    "MIZU_TYPE_TENSOR": 34,
     "MIZU_ZC_FLOOR": 32768,
     "MIZU_ZC_FLOOR_RAW": 262144,
     "MIZU_NAME_MAX": 30,
@@ -55,8 +57,8 @@ EXPECTED = {
     "MIZU_MORSEL_BATCH_CAP": 64,
     "MIZU_ZC_FLAG_REFHELD": 1,
     "MIZU_ENTRY_RUNNER": 1,
-    "MIZU_PY_CAPS": 2047,
-    "MIZU_PY_IDENT": 8791798054915,
+    "MIZU_PY_CAPS": 4095,
+    "MIZU_PY_IDENT": 17587891077123,
     "MIZU_INTEROP_MAGIC": 73,
     "MIZU_IX_DEPTH_MAX": 64,
     "MIZU_IX_TAG_NIL": 0,
@@ -79,6 +81,7 @@ EXPECTED = {
     "MIZU_IX_TAG_ERR": 17,
     "MIZU_IX_TAG_TASK": 18,
     "MIZU_IX_TAG_REF": 19,
+    "MIZU_IX_TAG_TENSOR": 20,
     "MIZU_MIZL_TAG_REMOTE": 33,
     "MIZU_REF_ID_MAX": 255,
     "MIZU_IX_TASK_OFF_TAG": 2,
@@ -100,7 +103,7 @@ EXPECTED = {
     "PYMIZU_CODEC_SEEN_INLINE": 16,
     "PYMIZU_REF_HOPS": 8,
     "PYMIZU_MAP_STACK_PLAN_MAX": 8,
-    "PYMIZU_TF_VIEWS_SEED": 4,
+    "PYMIZU_TF_LEAVES_SEED": 4,
     "PYMIZU_PV_MAX": 256,
     "MIZU_EXIT_SHUTDOWN": 0,
     "MIZU_EXIT_OWNER_GONE": 1,
@@ -125,7 +128,7 @@ def test_private_constants_known_values_and_no_aliases():
         if isinstance(value, int)
     )
     assert type(actual["MIZU_MORSEL_T_TARGET"]) is float
-    assert _pymizu.MIZU_PY_IDENT == (2047 << 32) | 3
+    assert _pymizu.MIZU_PY_IDENT == (4095 << 32) | 3
     assert _pymizu.MIZU_PY_IDENT > 2**32
     assert not any(hasattr(pymizu, name) for name in EXPECTED)
 

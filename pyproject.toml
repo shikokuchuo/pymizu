@@ -51,6 +51,7 @@ dev = [
   "polars",
   "pandas",
   "duckdb",
+  "torch>=2.15",
 ]
 # Docs render deps only; the toolchain is pinned in docs/requirements.txt.
 # Local docs builds:

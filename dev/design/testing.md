@@ -52,6 +52,11 @@ skip, so the probe logic has exactly one home (`_r.py`);
 `tests/test_crosslang_pool.py` / `tests/test_crosslang_map.py` drive
 real R workers (`pymizu.r_launcher()` fixtures) for the mixed-pool and cross-language-map acceptance gates.
 
+The torch tensor cases skip without torch, and `test_r_torch_peer` also
+without R's torch; of the CI legs only `torch` has torch beside R.
+`test_r_peer_relays_a_tensor_by_reference` sends a DLPack producer over a
+numpy array, so it runs on every leg with R.
+
 ## Other suites
 
 `tests/test_no_numpy.py` exercises the numpy-less paths in a subprocess
@@ -60,6 +65,23 @@ whose PYTHONPATH shim makes `import numpy` raise ImportError (the
 driver and its spawned workers. `tests/test_prune.py` hard-kills a
 creator to test `prune()`; `tests/test_trace.py` covers the trace hook;
 `tests/test_arrow.py` covers the Arrow exchange.
+
+`tests/test_tensor.py` covers tensors. Its numpy-homed cases run on every
+leg; the cases marked `needs_torch` skip without torch, which only CI's
+`torch` leg installs. It covers both carriers per dtype, the compaction
+bound, by-reference relay under each home with the sender dropped right
+after the send, the numpy home, the
+`_TensorView` exports, the capability gate, the task-frame leaves and their
+shared region, hostile by-name leaves, and homes with torch or numpy blocked
+in a subprocess. Its seams are test-only module functions present in every
+build: `_tensor_view` (a bare view over layout bytes), `_tensor_ref` (the
+identifier an object would re-send under, or None), `_tensor_classify` (the
+classifier's verdict under a mask of accepted kinds), `_tensor_live`, and
+`_pickle_dump_count`, which counts every dump the transport makes so a test
+can assert a payload never reached pickle. `mizt_layout` in
+`tests/helpers.py` encodes a layout independently of the writer. The
+`view-protect` hook in `tests/test_fault_hooks.py` fails one writable-tail
+upgrade.
 
 `tests/test_bundle.py` covers the self-contained protocol-5 generic fallback:
 inline and spilled channel sends, worker results, rejected task frames,

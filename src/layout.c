@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "pyinterop.h"
+#include "pytensor.h"
 #ifdef MIZU_TEST_HOOKS
 #include "test_hooks.h"
 #endif
@@ -893,16 +894,29 @@ static int tree_dict_keys_ok(PyObject *obj) {
   return 1;
 }
 
+/* A tensor element, by the 'I' writer's dispatch, or NULL. */
+static const mizu_py_tensor_src *leaf_tensor(PyObject *elt,
+                                             mizu_py_tensor_walk *tensors) {
+  const mizu_py_tensor_src *src;
+  const mizu_py_tensor_kind kind = mizu_py_tensor_walk_next(
+    tensors, elt, PY_TENSOR_VIEW | PY_TENSOR_DLPACK, MIZU_CAP_MIZT, &src,
+    NULL);
+  if (kind == PY_TENSOR_KIND_RAISED)
+    PyErr_Clear();   /* the 'I' writer names the refusal */
+  return kind == PY_TENSOR_KIND_VALUE ? src : NULL;
+}
+
 /* The element veto/size walk: 1 tree material (size takes the exact
    data span, caps the capability conjunction, remote a direct remote
    leaf — the node's validity-table reserve keys on it), 0 the whole
    tree declines to the 'I' copy. Veto before sum — a decline costs the
    walk prefix, never a data pass. */
 static int tree_node_size(PyObject *obj, unsigned depth, uint64_t *size,
-                          uint32_t *caps);
+                          uint32_t *caps, mizu_py_tensor_walk *tensors);
 
 static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
-                         uint32_t *caps, int *remote) {
+                         uint32_t *caps, int *remote,
+                         mizu_py_tensor_walk *tensors) {
   if (PyBool_Check(elt)) {
     *size = 4;
     return 1;
@@ -956,11 +970,11 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
       return ok;
     }
     if (PyList_CheckExact(elt))
-      return tree_node_size(elt, depth + 1, size, caps);
+      return tree_node_size(elt, depth + 1, size, caps, tensors);
     return 0;
   }
   if (PyTuple_CheckExact(elt) || PyDict_CheckExact(elt))
-    return tree_node_size(elt, depth + 1, size, caps);
+    return tree_node_size(elt, depth + 1, size, caps, tensors);
   /* a re-sendable view crosses as a remote leaf (directory tag 33): the
      identifier span as the data, no local bytes — the referenced
      column's claims resolve at the write. The span's reader bound is
@@ -978,6 +992,12 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
       return 1;
     }
   }
+  const mizu_py_tensor_src *src = leaf_tensor(elt, tensors);
+  if (src != NULL) {
+    *size = (uint64_t) src->total;
+    *caps |= MIZU_CAP_MIZT;
+    return 1;
+  }
   pymizu_leaf lf;
   if (leaf_classify(elt, &lf)) {
     uint64_t blob = 0;
@@ -992,7 +1012,7 @@ static int tree_elt_size(PyObject *elt, unsigned depth, uint64_t *size,
 }
 
 static int tree_node_size(PyObject *obj, unsigned depth, uint64_t *size,
-                          uint32_t *caps) {
+                          uint32_t *caps, mizu_py_tensor_walk *tensors) {
   if (depth > MIZU_IX_DEPTH_MAX) return 0;
   const int dict = PyDict_CheckExact(obj);
   if (dict && !tree_dict_keys_ok(obj)) return 0;
@@ -1012,7 +1032,8 @@ static int tree_node_size(PyObject *obj, unsigned depth, uint64_t *size,
     while (PyDict_Next(obj, &pos, &k, &v)) {
       uint64_t elt_size = 0;
       int elt_remote = 0;
-      if (!tree_elt_size(v, depth, &elt_size, &my_caps, &elt_remote) ||
+      if (!tree_elt_size(v, depth, &elt_size, &my_caps, &elt_remote,
+                         tensors) ||
           !layout_align(elt_size, &bytes) ||
           !layout_add(total, bytes, &total))
         return 0;
@@ -1029,11 +1050,13 @@ static int tree_node_size(PyObject *obj, unsigned depth, uint64_t *size,
     my_caps |= MIZU_CAP_ATTRS;
   } else {
     for (Py_ssize_t i = 0; i < n; i++) {
+      if (PyList_CheckExact(obj) && PyList_GET_SIZE(obj) != n) return 0;
       PyObject *elt = PyList_CheckExact(obj) ? PyList_GET_ITEM(obj, i) :
         PyTuple_GET_ITEM(obj, i);
       uint64_t elt_size = 0;
       int elt_remote = 0;
-      if (!tree_elt_size(elt, depth, &elt_size, &my_caps, &elt_remote) ||
+      if (!tree_elt_size(elt, depth, &elt_size, &my_caps, &elt_remote,
+                         tensors) ||
           !layout_align(elt_size, &bytes) ||
           !layout_add(total, bytes, &total))
         return 0;
@@ -1084,15 +1107,17 @@ static int tree_cur_add(uint64_t *cur, uint64_t n) {
    set (the defensive re-encode check — the size pass validated, so a
    failure here is a caller bug). */
 static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
-                          PyObject *elt, int8_t *claim);
+                          PyObject *elt, int8_t *claim,
+                          mizu_py_tensor_walk *tensors);
 
 /* returns the subtree's total bytes (never < 64), 0 with MizuError set;
    clear_band is off only for the staged root, whose checkout cleared it */
 static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
-                                int clear_band);
+                                int clear_band, mizu_py_tensor_walk *tensors);
 
 static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
-                          PyObject *elt, int8_t *claim) {
+                          PyObject *elt, int8_t *claim,
+                          mizu_py_tensor_walk *tensors) {
   *claim = 0;
   if (ent->data_offset < 0 || (uint64_t) ent->data_offset > (uint64_t) SIZE_MAX)
     return layout_fail();
@@ -1198,7 +1223,7 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
   }
   if (PyList_CheckExact(elt) || PyTuple_CheckExact(elt) ||
       PyDict_CheckExact(elt)) {
-    const uint64_t written = tree_node_write(dst, cap - off, elt, 1);
+    const uint64_t written = tree_node_write(dst, cap - off, elt, 1, tensors);
     if (written == 0) return 1;
     if (written > (uint64_t) cap - off) return layout_fail();
     ent->sexptype = MIZU_TYPE_VEC;
@@ -1245,6 +1270,18 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
       return 0;
     }
   }
+  const mizu_py_tensor_src *src = leaf_tensor(elt, tensors);
+  if (src != NULL) {
+    uint8_t *data = layout_span(cap, off, src->total) ?
+      (uint8_t *) mizu_mizt_write(dst, &src->desc) : NULL;
+    if (data == NULL) return layout_fail();
+    mizu_py_tensor_src_fill(data, src);
+    ent->sexptype = MIZU_TYPE_TENSOR;
+    ent->attrs_size = 0;
+    ent->length = src->numel;
+    ent->data_size = (int64_t) src->total;
+    return 0;
+  }
   pymizu_leaf lf;
   /* the size pass classified it already — a mismatch is a caller bug */
   if (!leaf_classify(elt, &lf)) {
@@ -1270,7 +1307,7 @@ static int tree_elt_write(uint8_t *base, size_t cap, pymizu_mizl_ent *ent,
 }
 
 static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
-                                int clear_band) {
+                                int clear_band, mizu_py_tensor_walk *tensors) {
   const int dict = PyDict_CheckExact(obj);
   const Py_ssize_t n = dict ? PyDict_Size(obj) :
     PyList_CheckExact(obj) ? PyList_GET_SIZE(obj) : PyTuple_GET_SIZE(obj);
@@ -1300,7 +1337,7 @@ static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
       pymizu_mizl_ent ent;
       int8_t claim;
       ent.data_offset = (int64_t) cur;
-      if (tree_elt_write(base, cap, &ent, v, &claim) != 0) goto fail;
+      if (tree_elt_write(base, cap, &ent, v, &claim, tensors) != 0) goto fail;
       wrote_remote |= ent.sexptype == MIZU_MIZL_TAG_REMOTE;
       if (claim != 0) {
         if (claims == NULL &&
@@ -1317,12 +1354,13 @@ static uint64_t tree_node_write(uint8_t *base, size_t cap, PyObject *obj,
     if (i != n || PyDict_Size(obj) != n) goto fail;
   } else {
     for (; i < n; i++) {
+      if (PyList_CheckExact(obj) && PyList_GET_SIZE(obj) != n) goto fail;
       PyObject *elt = PyList_CheckExact(obj) ? PyList_GET_ITEM(obj, i) :
         PyTuple_GET_ITEM(obj, i);
       pymizu_mizl_ent ent;
       int8_t claim;
       ent.data_offset = (int64_t) cur;
-      if (tree_elt_write(base, cap, &ent, elt, &claim) != 0) goto fail;
+      if (tree_elt_write(base, cap, &ent, elt, &claim, tensors) != 0) goto fail;
       wrote_remote |= ent.sexptype == MIZU_MIZL_TAG_REMOTE;
       if (claim != 0) {
         if (claims == NULL &&
@@ -1394,10 +1432,12 @@ fail_no_claims:
    the checkout. */
 static mizu_py_stage_rc mizl_root(PyObject *obj, mizu_slot_hdr *hdr,
                                   uint8_t *payload, uint32_t inline_max,
-                                  mizu_handle *h, uint32_t peer_caps) {
+                                  mizu_handle *h, uint32_t peer_caps,
+                                  mizu_py_tensor_walk *tensors) {
   uint64_t total = 0;
   uint32_t caps = MIZU_CAP_MIZL;
-  if (!tree_node_size(obj, 0, &total, &caps)) return PY_STAGE_DECLINE;
+  mizu_py_tensor_walk_rewind(tensors);
+  if (!tree_node_size(obj, 0, &total, &caps, tensors)) return PY_STAGE_DECLINE;
   if ((peer_caps & caps) != caps) return PY_STAGE_DECLINE;
   const uint64_t zc_gate = mizu_py_zc_gate(inline_max);
   if (total < zc_gate || mizu_handle_churn(h)) return PY_STAGE_DECLINE;
@@ -1405,7 +1445,8 @@ static mizu_py_stage_rc mizl_root(PyObject *obj, mizu_slot_hdr *hdr,
   if (mizu_stage_spill_get_zc(h, (size_t) total, &shm) != MIZU_OK)
     return PY_STAGE_DECLINE;
   uint8_t *base = (uint8_t *) shm->addr;
-  const uint64_t used = tree_node_write(base, (size_t) total, obj, 0);
+  mizu_py_tensor_walk_rewind(tensors);
+  const uint64_t used = tree_node_write(base, (size_t) total, obj, 0, tensors);
   if (used == 0) {
     mizu_stage_rollback(h);
     return PY_STAGE_RAISED;
@@ -1429,7 +1470,8 @@ static mizu_py_stage_rc mizl_root(PyObject *obj, mizu_slot_hdr *hdr,
    roll back); past the checkout the only exit is a raised MizuError. */
 mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
                                      uint8_t *payload, uint32_t inline_max,
-                                     mizu_handle *h, uint32_t peer_caps) {
+                                     mizu_handle *h, uint32_t peer_caps,
+                                     mizu_py_tensor_walk *tensors) {
   if (PyList_CheckExact(obj) || mizu_py_string_vector_check(obj)) {
     uint64_t block = 0, blob = 0;
     ix_string_labels lb;
@@ -1443,11 +1485,11 @@ mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
       return rc;
     }
     if (PyList_CheckExact(obj))
-      return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
+      return mizl_root(obj, hdr, payload, inline_max, h, peer_caps, tensors);
     return PY_STAGE_DECLINE;
   }
   if (PyTuple_CheckExact(obj) || PyDict_CheckExact(obj))
-    return mizl_root(obj, hdr, payload, inline_max, h, peer_caps);
+    return mizl_root(obj, hdr, payload, inline_max, h, peer_caps, tensors);
   if (!PyObject_CheckBuffer(obj) && mizu_py_np_kind(obj) == NP_NONE &&
       !mizu_py_factor_check(obj))
     return PY_STAGE_DECLINE;
@@ -1644,13 +1686,18 @@ static PyObject *pymizu_layout_tree_fill(PyObject *Py_UNUSED(m),
     return NULL;
   uint64_t total = 0;
   uint32_t caps = MIZU_CAP_MIZL;
-  if (!tree_node_size(obj, 0, &total, &caps) || total > SIZE_MAX - 2) {
+  mizu_py_tensor_walk tensors;
+  mizu_py_tensor_walk_init(&tensors);
+  if (!tree_node_size(obj, 0, &total, &caps, &tensors) ||
+      total > SIZE_MAX - 2) {
+    mizu_py_tensor_walk_clear(&tensors);
     PyErr_Clear();
     PyErr_SetString(PyExc_ValueError,
                     "pymizu: tree canary object is outside the layout subset");
     return NULL;
   }
   if (capacity > total) {
+    mizu_py_tensor_walk_clear(&tensors);
     PyErr_SetString(PyExc_ValueError,
                     "pymizu: tree canary capacity exceeds the layout size");
     return NULL;
@@ -1661,13 +1708,18 @@ static PyObject *pymizu_layout_tree_fill(PyObject *Py_UNUSED(m),
   if (expected == NULL || buf == NULL) {
     free(expected);
     free(buf);
+    mizu_py_tensor_walk_clear(&tensors);
     return PyErr_NoMemory();
   }
   uint8_t *base = buf + sizeof(uint64_t);
   memset(expected, 0xA5, n);
-  const uint64_t exact = tree_node_write(expected, n, obj, 1);
+  mizu_py_tensor_walk_rewind(&tensors);
+  const uint64_t exact = tree_node_write(expected, n, obj, 1, &tensors);
   memset(buf, 0xA5, n + 2 * sizeof(uint64_t));
-  const uint64_t used = tree_node_write(base, (size_t) capacity, obj, 1);
+  mizu_py_tensor_walk_rewind(&tensors);
+  const uint64_t used =
+    tree_node_write(base, (size_t) capacity, obj, 1, &tensors);
+  mizu_py_tensor_walk_clear(&tensors);
   int rc = exact == total && used == total ? 0 : -1;
   const int intact = base[-1] == 0xA5 && base[capacity] == 0xA5;
   if (rc == 0 && memcmp(base, expected, n) != 0) rc = -2;

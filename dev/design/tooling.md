@@ -62,8 +62,12 @@ python3 ../libmizu/tools/bench.py lint
   rows that share a process, run in registry order (the `map` rows share one
   pool). Ids, units and directions mirror mizu's registry where the scenario
   does. The `mapskew`, `mapnative`, `mapspecstream`, `stringlist`, `stringnamed`, `frame`,
-  `framemap`, `framepickle`, `framesend`, `bundle` and `readydrain` groups are
-  probation-only. `channel.ready_drain` is the nonblocking batch allocation
+  `framemap`, `framepickle`, `framesend`, `bundle`, `readydrain`, `tensor` and
+  `tensortorch` groups are probation-only. `tensor` times n-D float32 arrays
+  as task arguments, which a release without tensor support sends through
+  the generic fallback, so the rows compare against it. `tensortorch` is the
+  same with `torch.Tensor` arguments and is a separate group because a
+  benchmark arm installs no torch: its rows are `na` there. `channel.ready_drain` is the nonblocking batch allocation
   row: symmetric zero-timeout `recv_batch` and `_recv_burst` calls each drain
   one ready item with a larger requested capacity. `frame` and `framemap` are
   separate groups because the `framemap` rows are `na`
@@ -242,7 +246,9 @@ string): building from the repo needs git metadata (all CI checkouts use
 `fetch-depth: 0`), building from the sdist needs nothing (PKG-INFO).
 `__version__` reads the installed metadata via `importlib.metadata`, with
 a `PackageNotFoundError` fallback to `"0.0.0"`. Extras: `numpy` /
-`cloudpickle` (runtime), `dev` (test/lint/typecheck toolchain), `docs`
+`cloudpickle` (runtime), `dev` (test/lint/typecheck toolchain, with torch
+for the tensor tests; the lint leg installs the CPU wheel first so the
+extra does not pull the CUDA build), `docs`
 (the render deps; the great-docs toolchain is pinned separately in
 `docs/requirements.txt`), `all` (self-referencing).
 
@@ -267,7 +273,10 @@ capture results inside `with Pool.create(...)` blocks and echo after.
 `.github/workflows/ci.yml`: a lint leg (ruff check + `ruff format
 --check` + pyrefly, with numpy/cloudpickle/pyarrow/polars installed so
 the optional paths typecheck), a standalone vendor-integrity leg needing no
-sibling checkout, a combined debug + hooks full-suite leg, an sdist leg (the
+sibling checkout, a combined debug + hooks full-suite leg, a `torch` leg
+(the other legs install no torch, so the torch cases of
+`tests/test_tensor.py` skip in them; this one installs the CPU wheel from
+PyTorch's index and runs the tensor and interop tests), an sdist leg (the
 sdist must carry the vendored C core and build standalone), and a build matrix
 — ubuntu 3.12/3.15, macos 3.14/3.15, windows 3.13/3.15 — that installs, runs
 an import smoke, and measures coverage (codecov upload from ubuntu
