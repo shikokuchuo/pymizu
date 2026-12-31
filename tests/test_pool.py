@@ -1389,10 +1389,7 @@ def test_retired_worker_lingers_for_uncollected_result():
         p.stop()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="SIGINT differs on Windows")
-def test_interrupted_worker_exits_and_fails_only_its_task():
-    procs = []
-
+def interruptible_launcher(procs):
     def launcher(token, slot):
         # a shell's background job starts with SIGINT ignored, and a
         # worker would inherit that
@@ -1406,7 +1403,13 @@ def test_interrupted_worker_exits_and_fails_only_its_task():
         )
         return procs[-1]
 
-    p = pymizu.Pool.create(1, launcher=launcher)
+    return launcher
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGINT differs on Windows")
+def test_interrupted_worker_exits_and_fails_only_its_task():
+    procs = []
+    p = pymizu.Pool.create(1, launcher=interruptible_launcher(procs))
     try:
         t = p.submit(time.sleep, 30)
         wait_in_flight(p)
@@ -1418,6 +1421,25 @@ def test_interrupted_worker_exits_and_fails_only_its_task():
         assert p.submit(len, [1, 2, 3]).collect(timeout=10) == 3
     finally:
         p.stop()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGINT differs on Windows")
+def test_worker_interrupted_right_after_a_task_exits():
+    # a signal between the park announce and the kernel wait is still
+    # missed, rarely: one caught first signal in three workers is the check
+    def caught():
+        procs = []
+        p = pymizu.Pool.create(1, launcher=interruptible_launcher(procs))
+        try:
+            assert p.submit(len, [1, 2, 3]).collect(timeout=10) == 3
+            procs[0].send_signal(signal.SIGINT)
+            return procs[0].wait(timeout=3) == 2
+        except subprocess.TimeoutExpired:
+            return False
+        finally:
+            p.stop()
+
+    assert any(caught() for _ in range(3))
 
 
 def test_retire_and_spawn():

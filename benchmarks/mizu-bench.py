@@ -549,6 +549,64 @@ PIPELINED = Group(
     ],
 )
 
+# event-driven pool collects (probation)
+
+ASYNC_N = 10000
+ASYNC_K = 10
+ASYNC_BURST = 1000
+
+
+def async_pool(p):
+    async def drain(n):
+        for _ in range(n):
+            assert (await p.submit(const).collect_async()) == 1
+
+    asyncio.run(drain(200))
+    return lambda: asyncio.run(drain(ASYNC_N))
+
+
+def async_pool_many(p):
+    assert_result_slot_share(p, ASYNC_BURST)
+
+    async def bursts(k):
+        for _ in range(k):
+            futs = [
+                p.submit(const).collect_async() for _ in range(ASYNC_BURST)
+            ]
+            for fut in futs:
+                assert (await fut) == 1
+
+    asyncio.run(bursts(1))
+    return lambda: asyncio.run(bursts(ASYNC_K))
+
+
+ASYNC = Group(
+    "async",
+    [
+        Row(
+            "async.pool",
+            "event-driven",
+            "pymizu collect_async",
+            "us/task",
+            ASYNC_N,
+            pool_row(1, async_pool),
+            "one worker, submit a constant task and await its future",
+            ["pool"],
+        ),
+        Row(
+            "async.pool_many",
+            "event-driven",
+            "pymizu collect_async, many outstanding",
+            "tasks/s",
+            ASYNC_K * ASYNC_BURST,
+            pool_row(1, async_pool_many, result_slots=2048),
+            "one worker, 1000 constant tasks with one pending future each",
+            ["pool"],
+            rate=True,
+        ),
+    ],
+)
+
 # 2a. nonblocking ready drains (probation)
 
 READY_N = 80000
@@ -1865,6 +1923,7 @@ TENSOR_TORCH = Group(
 GROUPS = [
     SEQUENTIAL,
     PIPELINED,
+    ASYNC,
     READY_DRAIN,
     PAYLOAD,
     FANOUT,

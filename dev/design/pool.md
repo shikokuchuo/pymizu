@@ -89,3 +89,11 @@ being computed from those constants. The vendored `layout.txt`,
 `policy-parity.txt`, and `attribute-shapes.txt` fixtures drive the
 standalone layout, scheduling-policy, and attribute-read-gate conformance
 tests without R or a sibling checkout.
+
+## Interrupts
+
+`py_check` throttles `PyErr_CheckSignals()` to once per millisecond, for the
+spin channel's loop. A worker handle registers `py_worker_check` instead: the
+core's worker loop polls once per task, per empty spin and per park, so a
+skipped call could let a worker park on a pending SIGINT. A signal landing
+between the park announce and the kernel wait is seen only at the next wake.

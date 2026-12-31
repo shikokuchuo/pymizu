@@ -112,6 +112,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Task.collect_async()`, `Pool.collect_all_async()`,
+  `Pool.collect_any_async()` and awaited maps on a pool joined with
+  `Pool.attach()` now raise `CancelledError` when the process that created the
+  pool dies and no worker is left. They stayed pending before.
+- A pool worker now responds more reliably to a `SIGINT` that arrives just after
+  it finishes a task.
 - `Pool.map()` no longer leaves work pending indefinitely when a worker dies
   and another worker remains alive.
 - `Pool.submit()` now runs the intended callable when a function's module or
