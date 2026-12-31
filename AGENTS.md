@@ -36,7 +36,7 @@ python -m pytest
 make check                 # pre-push gate
 make help                  # all developer targets
 make verify-vendor
-python3 ../libmizu/tools/bench.py ab --base <ref> [--row <id> ...]
+python3 ../libmizu/tools/bench.py ab --base <ref> [--row <id> ...]  # pre-push gate for src/ and python/ changes
 ```
 
 The `.venv` install is non-editable: reinstall after every source edit. Use `pip install .` after `python/` changes and `pip install . --no-cache-dir` after `src/` changes; otherwise pip can reuse a cached wheel and tests silently run the old extension. `make install` and in-place builds avoid this trap.
@@ -49,12 +49,12 @@ See `dev/design/tooling.md` for hook, sanitizer, release, benchmark and docs wor
 - Never edit `src/vendor/libmizu/` directly. Change libmizu upstream and re-run `tools/vendor-libmizu.sh`; its pin tracks mizu's. `LIBMIZU_SRC` selects a local checkout at the requested ref, and a dirty checkout also requires `LIBMIZU_ALLOW_DIRTY=1`.
 - Package TUs include `mizu_ext.h`, never `internal.h`; only vendored core TUs include the latter.
 - Use `PYMIZU_ASSERT` rather than C `assert` in binding sources. Add an executable check for every new wire-format, ordering, lifetime or memory-safety invariant.
-- Rebuild release before benchmark reports. Only the paired `ab` comparison determines regressions: quote its table in performance PRs, never rerun to convert an inconclusive/regressed result into a pass, and never hand-edit records or generated tables.
+- Rebuild release before benchmark reports. Only the paired `ab` comparison determines regressions. Run it against the merge base before every push that changes `src/` or `python/`, whatever the change is for, and quote its table in the PR. Never judge a change too small to measure: only the user waives the run or a regressed/inconclusive verdict. Never rerun to convert such a verdict into a pass, and never hand-edit records or generated tables.
 - Docstrings use Great Docs NumPy style with bare parameter names. Put prose before the first section header so griffe does not parse it as a section entry. Keep executable examples under about 2 seconds.
 - Docs cells already run inside an event loop: use top-level `await`, never `asyncio.run()`.
 - Keep comments limited to non-obvious rationale or contracts; enforce invariants in code or tests instead.
-- CHANGELOG entries describe the public operation, trigger and observable result, not internal mechanisms or performance numbers.
-- Push only when the user explicitly requests it.
+- CHANGELOG entries are succinct. State the public operation, trigger and observable result, not internal mechanisms or performance numbers.
+- Push only when the user explicitly requests it, and only after the `ab` run above when the push changes `src/` or `python/`.
 
 ## Testing
 
