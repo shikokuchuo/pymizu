@@ -1,113 +1,70 @@
 # Test fixtures and helpers
 
-The rules every test run needs are in `AGENTS.md`; this file covers the fixtures and the per-area test notes.
-This file covers the Python binding.
-Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
-interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
-normative in `../libmizu/DESIGN.md`.
-Keep this file current in the same change that alters the behaviour it describes.
+Core protocol facts are normative in `../libmizu/DESIGN.md`; update this note with behavior changes.
+Test-run rules: `AGENTS.md`.
 
 ## Interchange fixtures
 
-`tests/ix_notation.py` loads the vendored corpus and the hand-authored
-`attribute-shapes.txt` verdict table. `tests/test_interop.py` consumes every
-attribute table ID exactly once through `_read_stream`: accepted rows match
-the independently parsed notation home, rejected rows raise `MizuError`,
-and intentional mizu/pymizu verdict asymmetries stay fixture-driven.
+`tests/ix_notation.py` loads the vendored corpus and hand-authored `attribute-shapes.txt` verdicts.
+`tests/test_interop.py` consumes every attribute ID exactly once via `_read_stream`: accepted rows match the independently parsed notation home; rejected rows raise `MizuError`.
+Mizu/pymizu verdict asymmetries remain fixture-driven.
 
 ## In-process workers
 
-A worker's outcome that no spawned worker can produce on cue runs on an
-in-process worker instead: `_pool_worker_join(token, slot)` on a
-`_pool_new` pool, `run()` + `leave()` in a daemon thread (the `leave()`
-is what lets the controller's `stop()` return cleanly), the test-only
-`_exec_fail(1|2)` arm on the worker handle forcing the decode-failure /
-vanished-payload (LOST publish) branch (`tests/test_pool.py`
-`test_task_lost`).
+If spawned workers cannot produce an outcome on cue, join `_pool_worker_join(token, slot)` to `_pool_new`; run `run()`/`leave()` in a daemon thread so controller `stop()` returns cleanly.
+Test-only `_exec_fail(1|2)` forces decode failure or vanished-payload LOST publish (`tests/test_pool.py` `test_task_lost`).
 
 ## pytest configuration and coverage
 
-pytest is configured in `pyproject.toml`: `minversion = "9.0"`,
-`testpaths = ["tests"]`, `addopts = ["-ra", "--durations=10"]`, and the
-four strictness keys written out (`strict_config`, `strict_markers`,
-`strict_xfail`, `strict_parametrization_ids`) rather than the `strict`
-umbrella, which auto-enables strictness options future pytest releases
-add — CI installs pytest unpinned. No custom markers exist to declare.
-Coverage excludes `if TYPE_CHECKING:` blocks.
+`pyproject.toml` sets `minversion = "9.0"`, `testpaths = ["tests"]`, `addopts = ["-ra", "--durations=10"]`, plus individual `strict_config`, `strict_markers`, `strict_xfail`, `strict_parametrization_ids`.
+Never substitute `strict`: unpinned CI pytest may expand that umbrella. No custom markers exist; coverage excludes `if TYPE_CHECKING:` blocks.
 
-Coverage: `coverage run -m pytest tests/`, followed by `coverage combine`,
-`coverage report`, and `coverage erase`; `conftest.py` arms the spawned
-child/worker interpreters via `COVERAGE_PROCESS_START` so they measure
-themselves too.
+Run `coverage run -m pytest tests/`, then `coverage combine`, `coverage report`, `coverage erase`.
+`conftest.py` arms child/worker interpreters via `COVERAGE_PROCESS_START`.
 
 ## Cross-language tests
 
-Cross-language cases (`tests/test_crosslang.py` +
-`tests/r_host_roundtrip.R`, real user programs as MIZU_DROP_SOURCE
-drops both directions) skip unless `Rscript` and an installed R `mizu`
-with the source-drop path are present. The `r_mizu` fixture dogfoods
-the shipped `pymizu.r_launcher()` — it catches the `MizuError` as the
-skip, so the probe logic has exactly one home (`_r.py`);
-`test_r_launcher_missing_rscript` runs without R.
-`tests/test_crosslang_pool.py` / `tests/test_crosslang_map.py` drive
-real R workers (`pymizu.r_launcher()` fixtures) for the mixed-pool and cross-language-map acceptance gates.
-
-The torch tensor cases skip without torch, and `test_r_torch_peer` also
-without R's torch; of the CI legs only `torch` has torch beside R.
-`test_r_peer_relays_a_tensor_by_reference` sends a DLPack producer over a
-numpy array, so it runs on every leg with R.
+- `tests/test_crosslang.py`/`tests/r_host_roundtrip.R` use `MIZU_DROP_SOURCE` both directions; they skip without `Rscript` and installed R `mizu` with source-drop support.
+- `r_mizu` uses shipped `pymizu.r_launcher()`, catching `MizuError` as skip; probe logic belongs only in `_r.py`. `test_r_launcher_missing_rscript` runs without R.
+- `tests/test_crosslang_pool.py`/`tests/test_crosslang_map.py` use `pymizu.r_launcher()` fixtures with R workers as mixed-pool/cross-language-map acceptance gates.
+- Torch cases skip without torch; `test_r_torch_peer` also requires R's torch. Only CI's `torch` leg has torch beside R.
+- `test_r_peer_relays_a_tensor_by_reference` sends a DLPack producer over numpy, so it runs on every R leg.
 
 ## Other suites
 
-`tests/test_no_numpy.py` exercises the numpy-less paths in a subprocess
-whose PYTHONPATH shim makes `import numpy` raise ImportError (the
-`_TAG_MV` memoryview rows standing in for `_TAG_NP`), in both the
-driver and its spawned workers. `tests/test_prune.py` hard-kills a
-creator to test `prune()`; `tests/test_trace.py` covers the trace hook;
-`tests/test_arrow.py` covers the Arrow exchange.
+- `tests/test_no_numpy.py` uses a subprocess `PYTHONPATH` shim making `import numpy` raise `ImportError` in driver/workers; `_TAG_MV` memoryview rows replace `_TAG_NP`.
+- `tests/test_prune.py` hard-kills a creator for `prune()`; `tests/test_trace.py` covers trace hooks; `tests/test_arrow.py` covers Arrow exchange.
 
-`tests/test_tensor.py` covers tensors. Its numpy-homed cases run on every
-leg; the cases marked `needs_torch` skip without torch, which only CI's
-`torch` leg installs. It covers both carriers per dtype, the compaction
-bound, by-reference relay under each home with the sender dropped right
-after the send, the numpy home, the
-`_TensorView` exports, the capability gate, the task-frame leaves and their
-shared region, hostile by-name leaves, and homes with torch or numpy blocked
-in a subprocess. Its seams are test-only module functions present in every
-build: `_tensor_view` (a bare view over layout bytes), `_tensor_ref` (the
-identifier an object would re-send under, or None), `_tensor_classify` (the
-classifier's verdict under a mask of accepted kinds), `_tensor_live`, and
-`_pickle_dump_count`, which counts every dump the transport makes so a test
-can assert a payload never reached pickle. `mizt_layout` in
-`tests/helpers.py` encodes a layout independently of the writer. The
-`view-protect` hook in `tests/test_fault_hooks.py` fails one writable-tail
-upgrade.
+## Tensor tests
 
-`tests/test_bundle.py` covers the self-contained protocol-5 generic fallback:
-inline and spilled channel sends, worker results, rejected task frames,
-single-dump reducers, writable buffers and malformed envelope/buffer
-consumption. `tests/test_no_numpy.py` also proves built-in-only bundle receipt
-without importing numpy, and `tests/test_no_cloudpickle.py` covers the same
-generic fallback through stock pickle.
+`tests/test_tensor.py` runs numpy-homed cases everywhere; `needs_torch` skips without torch, installed only on CI's `torch` leg.
+Coverage: both carriers per dtype, compaction bound, by-reference relay under each home with immediate post-send sender drop, numpy home, `_TensorView` exports, capability gate, task-frame leaves/shared region, hostile by-name leaves, and torch/numpy-blocked subprocess homes.
 
-`tests/test_aio.py` covers the asyncio surface: `asyncio.run` unit
-legs, the edge-trigger accounting (`notify_sends` on `Channel.info()`
-and `Pool.dump()["local"]` — an in-process channel pair publishes from
-the loop thread synchronously, an in-process worker publishes behind
-a busy-waited loop, so the burst deterministically beats the drain),
-quantum splitting, cancellation detachment, and the one-consumer
-refusals. Its in-process pool legs use `_pool_new` +
-`_pool_worker_join` (the worker's `run()` in a daemon thread).
+Every build provides test-only seams:
 
-The `recv-avail` hook in `tests/test_fault_hooks.py` pauses nonblocking batch
-receives after their availability probe so a test can publish an arrival before
-the core read.
+- `_tensor_view`: bare view over layout bytes.
+- `_tensor_ref`: resend identifier or `None`.
+- `_tensor_classify`: verdict under accepted-kind mask.
+- `_tensor_live` and `_pickle_dump_count`; the latter counts every transport dump to assert a payload never reached pickle.
+
+`tests/helpers.py` `mizt_layout` encodes layout independently of the writer.
+`tests/test_fault_hooks.py`'s `view-protect` fails one writable-tail upgrade.
+
+## Bundle tests
+
+`tests/test_bundle.py` covers self-contained protocol-5 fallback: inline/spilled sends, worker results, rejected task frames, single-dump reducers, writable buffers, malformed envelope/buffer consumption.
+`tests/test_no_numpy.py` proves built-in-only receipt without numpy; `tests/test_no_cloudpickle.py` covers this fallback through stock pickle.
+
+## Asyncio tests
+
+`tests/test_aio.py` covers `asyncio.run` units, edge accounting via `notify_sends` on `Channel.info()`/`Pool.dump()["local"]`, quantum splitting, cancellation detachment, and one-consumer refusals.
+An in-process channel pair publishes synchronously from the loop thread; a worker publishes behind a busy-waited loop so the burst deterministically beats the drain.
+Pool legs use `_pool_new`/`_pool_worker_join`, with worker `run()` in a daemon thread.
+
+`tests/test_fault_hooks.py`'s `recv-avail` pauses nonblocking batch receives after availability probe, allowing arrival before the core read.
 
 ## Channel teardown
 
-Channel tests: `close_signal()` is the PEER's verb — the host calling
-it short-circuits its OWN recv (the shared closed word checks either
-bit, so the host's recv reports CLOSED once its rx ring drains). The
-canonical echo teardown is a peer that breaks on a stop value (the
-child epilogue's close then lands CLOSED) or reads the echoes before
-signalling.
+`close_signal()` is the peer's verb; host calls short-circuit their own receive.
+The shared closed word checks either bit, so host receive reports CLOSED after its rx ring drains.
+Echo teardown uses a peer that breaks on a stop value or reads echoes before signalling; in the first form, child-epilogue close lands CLOSED.

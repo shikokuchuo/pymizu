@@ -1,46 +1,39 @@
-# Build profiles, docs build and CI
+# Build profiles, benchmarks, docs, CI and releases
 
-How the extension builds, how the docs site renders, and what the workflows do.
-This file covers the Python binding.
-Core protocol facts (wire format, parker, notify endpoints, payload tiers, the 'I'
-interchange codec, retain table, zero-copy, pool mechanics, morsel protocol) are
-normative in `../libmizu/DESIGN.md`.
-Keep this file current in the same change that alters the behaviour it describes.
+This note covers pymizu build profiles, specialized checks, benchmarks, docs,
+CI and releases. Update it with behaviour changes. `../libmizu/DESIGN.md` is
+normative for core protocol and mechanics.
 
 ## Build profiles and hooks
 
-`setup.py` holds the explicit `ext_modules` source list (`_pymizu.c` + the
-vendored core) and a `build_ext` override forcing clang-cl on Windows
-(setuptools' msvc backend resolves cl.exe itself and ignores CC). Release,
-`PYMIZU_DEBUG=1`, `PYMIZU_TEST_HOOKS=1`, and sanitizer profiles compose and
-use separate object directories; Unix LTO stays release-only, and a profile
-stamp forces relinking when the shared final extension changes profile.
-Controlled Linux profiles all define
-`_GNU_SOURCE`; clang-cl release defines `NDEBUG`. `PYMIZU_ASSERT` lives in
-`src/pymizu_assert.h`: under `MIZU_DEBUG` it aborts with file and line, and
-otherwise its expression is not evaluated. Use it instead of ordinary C
-`assert` in binding sources. `test_hooks.c` and every injector call site /
-registration compile only into hook objects. `make test-hooks` puts the
-in-place `python/` package on `PYTHONPATH` (the `.venv` install is
-non-editable) and covers the task wrapper / result allocation failures, the
-`r_attrs` observer, the real pool reservation rewrite, frame-pickle int32
-geometry boundaries, and release assertion no-evaluation. `make test-debug-hooks` runs the full suite against combined
-debug + hook objects, including the aborting assertion probe.
-`Pool.dump()["tasks"][*]["waiter"]` is the stale-announce oracle.
-`make check-release-hooks` forces release restoration and rejects every
-injector, stop-hook, view-protection hook, test-only Arrow, and debug
-assertion symbol while requiring production `mizu_arrow_write`. `tools/test-sanitize.sh` builds every
-binding and vendored TU with debug assertions, hooks, and clang ASan/UBSan,
-then runs the full suite with spawned processes inheriting the runtime;
-CPython leak detection stays off. Set `PYMIZU_SAN_TEST_TARGET` for a focused
-canary (CI runs the full suite). Rebuild release before any report run.
+- `setup.py` lists `_pymizu.c` and the vendored core in `ext_modules`. Its
+  `build_ext` forces clang-cl on Windows because setuptools' msvc backend
+  resolves `cl.exe` and ignores `CC`.
+- Release, `PYMIZU_DEBUG=1`, `PYMIZU_TEST_HOOKS=1` and sanitizer profiles
+  compose with separate object directories. Unix LTO is release-only. A profile
+  stamp relinks the shared final extension when its profile changes.
+- Controlled Linux profiles define `_GNU_SOURCE`; clang-cl release defines
+  `NDEBUG`.
+- Use `PYMIZU_ASSERT` from `src/pymizu_assert.h`, not C `assert`, in binding
+  sources. Under `MIZU_DEBUG` it aborts with file and line; otherwise its
+  expression is not evaluated.
+- `test_hooks.c`, injector call sites and registrations compile only into hook
+  objects. `Pool.dump()["tasks"][*]["waiter"]` is the stale-announce oracle.
+
+| Check | Required behaviour |
+|---|---|
+| `make test-hooks` | Puts in-place `python/` on `PYTHONPATH` because `.venv` is non-editable. Covers task-wrapper/result allocation failures, the `r_attrs` observer, real pool reservation rewrite, frame-pickle int32 geometry boundaries and release assertion no-evaluation. |
+| `make test-debug-hooks` | Runs the full suite with combined debug + hook objects, including the aborting assertion probe. |
+| `make check-release-hooks` | Forces release restoration; rejects injector, stop-hook, view-protection, test-only Arrow and debug assertion symbols; requires production `mizu_arrow_write`. |
+| `tools/test-sanitize.sh` | Builds every binding and vendored TU with debug assertions, hooks and clang ASan/UBSan, then runs the full suite with spawned processes inheriting the runtime. CPython leak detection stays off. |
+
+Set `PYMIZU_SAN_TEST_TARGET` for a focused sanitizer canary; CI runs the full
+suite. Rebuild release before any benchmark report run.
 
 ## Benchmarks
 
-The benchmark scripts are report-only: they print timings and assert nothing. A
-regression verdict comes only from the managed driver,
-`../libmizu/tools/bench.py`, which is shared by mizu, pymizu and libmizu and
-run from this repository's root:
+Run the shared driver from the repository root. Scripts print timings and
+assert nothing; only `ab` determines regressions.
 
 ```sh
 python3 ../libmizu/tools/bench.py list
@@ -52,284 +45,249 @@ python3 ../libmizu/tools/bench.py render
 python3 ../libmizu/tools/bench.py lint
 ```
 
-### Parts
+### Runner and registry
 
-- `benchmarks/mizu-bench.py` — the report and the canonical runner. Importing
-  it starts nothing: `GROUPS` is the row registry, and the report's first
-  sections reduce the same workload closures to a best of three. `--list`,
-  `--group <name> --json` and `--selftest` serve the driver. A row is one loop
-  of a fixed operation count with its own setup and teardown; a group is the
-  rows that share a process, run in registry order (the `map` rows share one
-  pool). Ids, units and directions mirror mizu's registry where the scenario
-  does. The `mapskew`, `mapnative`, `mapspecstream`, `stringlist`, `stringnamed`, `frame`,
-  `framemap`, `framepickle`, `framesend`, `bundle`, `readydrain`, `tensor` and
-  `tensortorch` groups are probation-only. `tensor` times n-D float32 arrays
-  as task arguments, which a release without tensor support sends through
-  the generic fallback, so the rows compare against it. `tensortorch` is the
-  same with `torch.Tensor` arguments and is a separate group because a
-  benchmark arm installs no torch: its rows are `na` there. `channel.ready_drain` is the nonblocking batch allocation
-  row: symmetric zero-timeout `recv_batch` and `_recv_burst` calls each drain
-  one ready item with a larger requested capacity. `frame` and `framemap` are
-  separate groups because the `framemap` rows are `na`
-  against a release that cannot map a `Frame`, which would otherwise take
-  `frame.byname.wide` out of an `ab` against that release. `stringnamed` is
-  separate from `stringlist` for the same reason: an older base declines the
-  named `StringVector`. The report also prints the serialized size of each
-  `framepickle` frame, a count that needs no timing comparison.
-- Each row takes one discarded warm-up sample and five measured ones on
-  `time.perf_counter_ns()`. The count is never sized at run time: a faster arm
-  given a longer batch would be measured on a different workload. Choose a
-  count for a sample of at least 20 ms on the primary host. The runner only
-  reports `min_ms`; the driver applies the 5 ms floor, and the fix for a row
-  under it is a larger count in the row's definition.
-- `tools/bench-arm.sh` — the arm adapter (`list`, `build <source-dir>
-  <arm-dir>`, `run <arm-dir> <runner-arguments>`); the driver calls a runner
-  only through it. An arm is a fresh venv of the interpreter running the
-  driver, checked against the package's `requires-python` floor first. It
-  installs the exact pins of `tools/bench-requirements.txt` from a wheelhouse
-  under the driver's cache, keyed by that file's SHA-256 and the interpreter
-  tag, so a run needs the network only when the key is new; then the package
-  with `--no-index --no-cache-dir --no-build-isolation` under an explicit
-  `SETUPTOOLS_SCM_PRETEND_VERSION` (the release version for a release tag, a
-  local `0.0.0+<identity>` otherwise). Every arm of mizu, pymizu and libmizu is
-  a link-time-optimised build, so the three sets of records describe one build
-  profile. `setup.py` pins `-flto` itself, and the adapter adds it to the
-  compile and link lines anyway, for a release that predates the pin; it fails
-  an arm whose extension compiled without it.
+- `benchmarks/mizu-bench.py` is the report and canonical runner; importing it
+  starts nothing. `GROUPS` is the row registry; `--list`, `--group <name>
+  --json` and `--selftest` serve the driver. Report sections reduce shared
+  workload closures to a best of three.
+- A row is one fixed-count loop with setup and teardown. A group shares a
+  process and runs in registry order; `map` rows share one pool. Ids, units and
+  directions mirror mizu's registry where applicable.
+- Probation-only groups: `mapskew`, `mapnative`, `mapspecstream`, `stringlist`,
+  `stringnamed`, `frame`, `framemap`, `framepickle`, `framesend`, `bundle`,
+  `readydrain`, `tensor` and `tensortorch`.
+- `tensor` times n-D float32 array arguments against the generic fallback in
+  releases without tensor support. `tensortorch` uses `torch.Tensor` arguments;
+  arms install no torch, so its rows are `na`.
+- `channel.ready_drain` compares symmetric zero-timeout `recv_batch` and
+  `_recv_burst` calls draining one ready item with larger requested capacity.
+- Separate `framemap` permits `na` without `Frame` mapping while retaining
+  `frame.byname.wide` in `ab`; separate `stringnamed` accommodates older bases
+  declining the named `StringVector`.
+- The report prints `framepickle` serialized sizes without timing comparison.
+- Each row takes one discarded warm-up and five `time.perf_counter_ns()`
+  samples with a fixed count targeting at least 20 ms on the primary host. The
+  runner reports only `min_ms`; increase the count when the driver's 5 ms floor
+  is not met.
+
+### Arm adapter and records
+
+- `tools/bench-arm.sh` is the driver's only runner adapter. Its interface is
+  `list`, `build <source-dir> <arm-dir>` and `run <arm-dir>
+  <runner-arguments>`.
+- An arm is a fresh venv of the driver's interpreter, checked against
+  `requires-python`. A wheelhouse keyed by `tools/bench-requirements.txt`
+  SHA-256 and interpreter tag supplies exact pins; only a new key needs the
+  network. Package installation uses `--no-index --no-cache-dir
+  --no-build-isolation` and `SETUPTOOLS_SCM_PRETEND_VERSION`: the release
+  version for a release tag, local `0.0.0+<identity>` otherwise.
+- Every mizu, pymizu and libmizu arm requires LTO. The adapter supplies
+  `-flto` for releases predating the `setup.py` pin and rejects extensions
+  compiled without it.
 - The adapter removes ambient import-path, interpreter, compiler, linker, make,
-  pip and search-path variables and the `PYMIZU_DEBUG`, `PYMIZU_TEST_HOOKS` and
-  `PYMIZU_SANITIZE` profiles, fails an arm whose build log shows a debug, hook
-  or sanitizer define, and forces `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and
-  `VECLIB_MAXIMUM_THREADS` to 1 for every runner. The selftest reports the
-  package and extension paths in the controller and one spawned worker
-  (`module_paths` in `benchmarks/tasks.py`) and the adapter checks the
-  installed version.
-- `benchmarks/records/<id>.json` — one record file per platform, and the
-  generated tables in `benchmarks/notes.md`. Only the driver writes either.
-  `MANIFEST.in` prunes `benchmarks`, so neither reaches the sdist.
+  pip and search-path variables plus `PYMIZU_DEBUG`, `PYMIZU_TEST_HOOKS` and
+  `PYMIZU_SANITIZE`. It rejects build logs with debug, hook or sanitizer
+  defines. It forces `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and
+  `VECLIB_MAXIMUM_THREADS` to 1 for every runner.
+- The selftest reports package and extension paths in the controller and one
+  spawned worker through `module_paths` in `benchmarks/tasks.py`; the adapter
+  checks the installed version.
+- Only the driver writes `benchmarks/records/<id>.json` (one per platform) and
+  generated tables in `benchmarks/notes.md`. `MANIFEST.in` prunes `benchmarks`
+  from the sdist.
 
-### Rules
+### Comparison and record rules
 
-- `ab` is the only regression check. It builds the base ref and the working
-  tree as two fresh arms, pairs their invocations group by group and judges
-  each selected row on an exact 99% interval against `--tau` (default 0.05).
-  The guarantee is per row, not family-wise across the rows of a core run.
-- Its exit code is the result's `status`: 0 passed, 1 regressed, 3 inconclusive
-  at 40 pairs, 2 any build, harness or protocol error. Progress and diagnostics
-  are on stderr; `--output` names the versioned result JSON.
-- Every revision comparison that fits the mean-per-operation protocol uses
-  `ab`. A one-off row is registered without the `core` tag and selected with
+- `ab` builds the base ref and working tree as fresh arms, pairs invocations by
+  group and judges each selected row on an exact 99% interval against `--tau`
+  (default 0.05). The guarantee is per row, not family-wise across a core run.
+- `ab` exits 0 passed, 1 regressed, 3 inconclusive at 40 pairs, or 2 for build,
+  harness or protocol errors. Progress and diagnostics use stderr; `--output`
+  names the versioned result JSON.
+- Use `ab` for every revision comparison fitting the mean-per-operation
+  protocol. Register one-off rows without the `core` tag and select them with
   `--row`. There is no arbitrary-command comparison mode.
-- The report sections outside the registry (the map compute, scaling and skew
-  rows, conversion and codec staging, task arguments, the foreign matrix
-  rows, the frame rows, the frame-map shape comparison, the
-  event-driven and executor rows),
-  `mizu-stdlib-bench.py`, the `crosslang-*` scripts and every other
-  unregistered workload are report-only. Their figures may illustrate a
-  diagnostic discussion, but support no regression verdict and no durable
-  before/after comparison claim.
-- Deterministic allocation or operation counts are reported directly, never
-  through a timing comparison.
-- Stored cells are never quoted as verdicts, and values from different record
-  runs are orientation only.
-- Records and generated tables are written only by the driver; raw result paths
-  are not cited in `benchmarks/notes.md`. Its Calibration section is edited by
-  hand.
-- A row is tagged `core` only after it passes an A/A run (`ab --base HEAD` on a
-  clean tree, 20 pairs, default `--tau`) on the primary host and is comparable
-  with the previous release. A row measuring an API absent from that release
-  stays non-core through its first release, remains in the records and can be
-  selected explicitly against a suitable base. It always sits in a
-  probation-only group.
-- Rows of a group may depend on each other's state, so `ab` fails with a
-  harness error when any row of a selected row's group is `na` in one arm or in
-  some invocations only.
-- A pull request that makes a performance claim quotes the `ab` stdout table in
-  its description, with every earlier result when the run was replicated. The
-  release `ab` table goes in the description of the pull request that commits
-  the release record. Changelog entries carry no numbers; their evidence is the
-  pull request.
-- Use `list` to discover rows. `ab` results and records carry the same
-  `protocol`, `runner` and driver provenance; record rows keep their registry
-  tags, which are provenance, not verdicts or current eligibility.
-- Never automatically rerun `ab` until an inconclusive or regressed result
-  passes. An explicit independent replication keeps and reports the earlier
-  results and does not inherit the single-run error budget. Fix a harness error
-  before rerunning.
-- `ab` and `record` can outlast a foreground command limit: run them in the
-  background, monitor the stderr progress and let them finish. On the primary
-  host the default core run takes about 4.5 minutes when no group needs the
-  second stage and about 8.5 when every group does; a group that needs it
-  roughly doubles its share.
-- `record` runs at a pushed `main`, on an unconfined host, with a clean working
-  tree. A later record for another platform need not have `--latest` resolve to
-  `HEAD`.
-- Every record stores the driver's HEAD and exact source digest, so the libmizu
-  checkout that supplies the driver may be on a branch or dirty. A change to
-  the sampling or reduction rules bumps the driver's protocol number; the
-  source digest is not a substitute.
+- Report-only workloads cannot support regression verdicts or durable
+  before/after claims: registry-external map compute, scaling and skew rows;
+  conversion and codec staging; task arguments; foreign matrix rows; frame
+  rows; frame-map shape comparison; event-driven and executor rows;
+  `mizu-stdlib-bench.py`; `crosslang-*` scripts; and every other unregistered
+  workload. Their figures may illustrate diagnostics.
+- Report deterministic allocation or operation counts directly, never through
+  timing comparison. Never quote stored cells as verdicts; values from
+  different record runs are orientation only.
+- Do not cite raw result paths in `benchmarks/notes.md`. Edit only its
+  Calibration section by hand.
+- Tag a row `core` only after a clean-tree A/A run (`ab --base HEAD`, 20 pairs,
+  default `--tau`) passes on the primary host and the row compares with the
+  previous release. Rows for APIs absent there stay non-core through their
+  first release and in probation-only groups, but remain recorded and selectable
+  against a suitable base.
+- Rows in a group may share state. `ab` fails with a harness error if any row
+  in a selected row's group is `na` in one arm or only in some invocations.
+- Performance PRs quote the `ab` stdout table and earlier replicated results;
+  release-record PRs quote the release table. Changelog entries carry no
+  numbers.
+- Use `list` to discover rows. Results and records share `protocol`, `runner`
+  and driver provenance. Recorded registry tags are provenance, not verdicts or
+  current eligibility.
+- Never rerun `ab` automatically until an inconclusive or regressed result
+  passes. Independent replication reports earlier results and does not inherit
+  the single-run error budget. Fix harness errors before rerunning.
+- If `ab` or `record` may outlast a foreground command limit, run it in the
+  background, monitor stderr and let it finish. Primary-host core runs take
+  about 4.5 minutes, or 8.5 minutes when every group needs a second stage.
+- Run `record` at pushed `main`, on an unconfined host with a clean tree. A
+  later platform record need not have `--latest` resolve to `HEAD`.
+- Records store the driver's HEAD and exact source digest; its libmizu checkout
+  may be on a branch or dirty. Sampling or reduction changes bump the protocol
+  number, which the source digest does not replace.
 
-### Release sequence
+### Release benchmark sequence
 
-1. At a clean, pushed `main`, run `ab --base <previous release tag> --output
-<path>` over the default core rows. This catches losses that accumulated below
-`--tau` across the release's changes; the verdict is advisory.
-2. Tag that exact `HEAD` commit as the release, with no source change in
-between.
-3. Run `record --minor <tag> --latest <tag> --release-ab <path>`. A patch
-release (`0.x.y`) keeps `--minor` at the current `0.x.0` tag; a minor release
-(`0.x.0`) names its own tag in both. The flag is the executable pre-record
-check: the result must come from a clean candidate at `HEAD` over the default
-core set under the same protocol, and the new tag must resolve to `HEAD`.
-4. Review every `na` the command prints (one for an API the release has is a
-harness bug), then run `lint`.
-5. Commit the record and the regenerated notes together as a change of their
-own, quoting the step 1 table in the pull request description.
+1. At clean, pushed `main`, run `ab --base <previous release tag> --output
+   <path>` over default core rows for an advisory verdict.
+2. Tag that exact `HEAD` as the release with no intervening source change.
+3. Run `record --minor <tag> --latest <tag> --release-ab <path>`. For `0.x.y`,
+   keep `--minor` at current `0.x.0`; for `0.x.0`, use its tag for both.
+   `--release-ab` requires a clean `HEAD` candidate, default core rows, the
+   same protocol and a new tag resolving to `HEAD`.
+4. Review every printed `na` (an API present in the release must not be `na`),
+   then run `lint`.
+5. Commit record and regenerated notes together; quote the step 1 table in the
+   PR description.
 
-### A new platform
+### Adding a benchmark platform
 
-A platform is one host. Its record file stores the CPU string and the OS family
-of the host that wrote it, and only that host can update it. To add one from
-scratch:
+A platform is one host. Its record stores that host's CPU string and OS family;
+only that host can update it.
 
-1. **Requirements.** macOS or Linux on a 64-bit machine. `git`, a C compiler,
-   and a `python3` that meets `requires-python` and has the `venv` module: the
-   interpreter that runs the driver is the one every arm is built for. The
-   first build for an interpreter and platform downloads the pinned wheels of
-   `tools/bench-requirements.txt` into the cache and needs the network once;
-   later builds do not. Arms and results live under the user cache
-   (`~/Library/Caches/mizu-bench` on macOS, `$XDG_CACHE_HOME/mizu-bench` or
-   `~/.cache/mizu-bench` on Linux; `MIZU_BENCH_CACHE` overrides it), never in
-   the checkout.
-2. **Checkout.** Clone this repository at `main` with its release tags (`git
-   fetch --tags`), and libmizu beside it as `../libmizu`. The sibling only
-   supplies the driver and may sit on any branch. Leave nothing modified or
-   untracked here. `record` refuses a dirty tree, a `HEAD` that is not local
-   `main`, and a `main` that is not pushed.
-3. **Host.** Mains power, no low-power mode, no other workload, and no
-   `taskpolicy`, `nice` or batch scheduler in front of the command. On macOS
-   `record` refuses a confined process and `ab` warns. Linux has no such read,
-   so check the CPU governor and the power profile yourself.
-4. **Registry.** `python3 ../libmizu/tools/bench.py list` must print every row.
-   It proves the adapter and its toolchain work.
-5. **A/A run.** `python3 ../libmizu/tools/bench.py ab --base HEAD --output
-   <path>`, in the background. It builds two arms of the same commit and must
-   end without a harness error (exit 2). A row that comes out inconclusive or
-   regressed here describes the host, not the code: find what else is running,
-   and report the table with the record. Do not rerun until it passes, and do
-   not retag: `core` is decided on the primary host only.
-6. **Platform id.** Lower-case letters, digits and hyphens, naming the machine
-   and the OS family, for example `m4pro-macos`. It becomes the record's file
-   name and the heading of its table. It stays bound to this host: `record`
-   refuses the file on a host that reports another CPU or OS family.
-7. **First record.** `python3 ../libmizu/tools/bench.py record --platform <id>
-   --minor <tag> --latest <tag>`, in the background, with the two tags the
-   other platforms' records hold (or, for the first platform, the current
-   `0.x.0` tag and the latest release tag). Leave `--release-ab` out: it
-   belongs to the release itself, and a later platform need not have the tag at
-   `HEAD`. The command creates `benchmarks/records/<id>.json` and its table in
-   `benchmarks/notes.md`.
-8. **Review and commit.** Review every `na` the command prints, run `python3
-   ../libmizu/tools/bench.py lint`, and commit the record and the notes
-   together as a change of their own, quoting the A/A table in the pull request
-   description.
+1. **Requirements:** use 64-bit macOS or Linux, `git`, a C compiler and
+   `python3` meeting `requires-python` with `venv`. Arms and results use
+   `~/Library/Caches/mizu-bench` on macOS, `$XDG_CACHE_HOME/mizu-bench` or
+   `~/.cache/mizu-bench` on Linux, or `MIZU_BENCH_CACHE`; never the checkout.
+2. **Checkout:** clone this repository at `main` with release tags (`git fetch
+   --tags`) and libmizu as `../libmizu`. The sibling supplies only the driver
+   and may use any branch. Satisfy `record`'s clean, pushed `main` requirements.
+3. **Host:** use mains power, no low-power mode or other workload, and no
+   `taskpolicy`, `nice` or batch scheduler. On macOS, `record` refuses a
+   confined process and `ab` warns. On Linux, check CPU governor and power
+   profile.
+4. **Registry:** run `python3 ../libmizu/tools/bench.py list`; it must print
+   every row, proving the adapter and toolchain work.
+5. **A/A:** run `python3 ../libmizu/tools/bench.py ab --base HEAD --output
+   <path>` in the background and require no harness error (exit 2). For
+   inconclusive or regressed rows, find competing host activity and report the
+   table with the record. Do not rerun until it passes or retag; only the
+   primary host decides `core`.
+6. **Platform id:** use lower-case letters, digits and hyphens naming machine
+   and OS family, for example `m4pro-macos`. It names the record file and table
+   heading and stays bound to the host; `record` refuses a CPU or OS-family
+   mismatch.
+7. **First record:** run `python3 ../libmizu/tools/bench.py record --platform
+   <id> --minor <tag> --latest <tag>` in the background. Reuse other platforms'
+   tags, or current `0.x.0` and latest release for the first platform. Omit the
+   release-only `--release-ab`. This creates `benchmarks/records/<id>.json` and
+   its `benchmarks/notes.md` table.
+8. **Review and commit:** review every `na`, run `python3
+   ../libmizu/tools/bench.py lint`, commit record and notes together, and quote
+   the A/A table in the PR.
 
-From then on the platform is re-measured at each release: run the `record` step
-of the release sequence on that host with `--platform <id>`, which is required
-as soon as there is more than one record file. A new toolchain or OS version
-needs no flag: the next `record` stores it.
+At later releases, run the release `record` step with `--platform <id>`,
+required once multiple record files exist. A new toolchain or OS needs no flag;
+the next `record` stores it.
 
 ## Versioning and extras
 
-The version is tag-derived (`[tool.setuptools_scm]`, no hard-coded
-string): building from the repo needs git metadata (all CI checkouts use
-`fetch-depth: 0`), building from the sdist needs nothing (PKG-INFO).
-`__version__` reads the installed metadata via `importlib.metadata`, with
-a `PackageNotFoundError` fallback to `"0.0.0"`. Extras: `numpy` /
-`cloudpickle` (runtime), `dev` (test/lint/typecheck toolchain, with torch
-for the tensor tests; the lint leg installs the CPU wheel first so the
-extra does not pull the CUDA build), `docs`
-(the render deps; the great-docs toolchain is pinned separately in
-`docs/requirements.txt`), `all` (self-referencing).
+- Versioning is tag-derived through `[tool.setuptools_scm]`, with no hard-coded
+  version. Repository builds need git metadata; all CI checkouts use
+  `fetch-depth: 0`. Sdist builds use `PKG-INFO` and need no metadata.
+- `__version__` reads installed metadata through `importlib.metadata`, falling
+  back from `PackageNotFoundError` to `"0.0.0"`.
+- Extras: `numpy` / `cloudpickle` (runtime); `dev` (test/lint/typecheck and
+  torch, with the CPU wheel installed first to avoid CUDA); `docs` (render
+  dependencies; great-docs is pinned in `docs/requirements.txt`); `all`
+  (self-referencing).
 
 ## Docs build
 
-Docs: great-docs is pinned to a stable release in `docs/requirements.txt`.
-The docs workflow and local builds install the toolchain with
-`pip install -r docs/requirements.txt`, then the render dependencies with
-`pip install -e ".[docs]"`. The
-build puts `python/` on PYTHONPATH, so the render imports pymizu from the
-source tree — the extension must be built in place (`pip install -e .`, or
-`python setup.py build_ext --inplace` after `pip install setuptools`); a
-stale in-place `.so` fails the render with an ImportError against the
-current `__init__.py`. Rendering executes the guide examples (they spawn
-real channel/pool processes), so the render environment additionally needs
-numpy, cloudpickle, and jupyter; the interop page is static (it needs R +
-mizu). A cell's displayed value must be a top-level expression —
-capture results inside `with Pool.create(...)` blocks and echo after.
+Install the pinned toolchain and render dependencies:
 
-## CI
+```sh
+pip install -r docs/requirements.txt
+pip install -e ".[docs]"
+```
 
-`.github/workflows/ci.yml`: a lint leg (ruff check + `ruff format
---check` + pyrefly, with numpy/cloudpickle/pyarrow/polars installed so
-the optional paths typecheck), a standalone vendor-integrity leg needing no
-sibling checkout, a combined debug + hooks full-suite leg, a `torch` leg
-(the other legs install no torch, so the torch cases of
-`tests/test_tensor.py` skip in them; this one installs the CPU wheel from
-PyTorch's index and runs the tensor and interop tests), an sdist leg (the
-sdist must carry the vendored C core and build standalone), and a build matrix
-— ubuntu 3.12/3.15, macos 3.14/3.15, windows 3.13/3.15 — that installs, runs
-an import smoke, and measures coverage (codecov upload from ubuntu
-only). A separate `c-coverage` leg builds the binding C sources with clang
-instrumentation and uploads an lcov report; `c-sanitizers` runs the full suite
-under clang ASan/UBSan with debug assertions and deterministic hook objects.
-All checkouts use
-`fetch-depth: 0`
-so setuptools_scm sees the tags. Windows legs add
-the preinstalled LLVM to PATH for clang-cl. Linux legs run the
-cross-language R tests only when the `CROSSLANG_PAT` secret is set (mizu
-is a private repo; without it the steps skip and the tests probe-skip). They
-install mizu's same-named branch when it exists, falling back to `main`.
+The build puts `python/` on `PYTHONPATH` and imports source pymizu. Build the
+extension with `pip install -e .`, or install setuptools and run
+`python setup.py build_ext --inplace`. A stale in-place `.so` raises
+`ImportError` against current `__init__.py`.
 
-`.github/workflows/docs.yml`: on pushes to main, installs the toolchain from
-`docs/requirements.txt` and the package editable with the `docs` extra,
-runs `great-docs build`, and publishes `docs/_site` to
-GitHub Pages via the gh-pages branch (Pages must be enabled on the repo;
-the custom domain lives in the repo's Pages settings, canonical URLs come
-from `site_url` + `seo.canonical.base_url` in `docs/great-docs.yml`).
+Rendering executes guides and spawns channel/pool processes, requiring numpy,
+cloudpickle and jupyter. The static interop page needs R + mizu. Display cell
+values as top-level expressions: capture results inside `with Pool.create(...)`
+blocks and echo afterward.
 
-`.github/workflows/publish.yml`: the release build. A `v*` tag push
-builds the sdist (twine-checked) and the wheels, then uploads them to
-PyPI through trusted publishing (the `pypi` environment, `id-token:
-write`, no stored token; the publisher must be registered on PyPI for
-this workflow and environment before the first tag). `workflow_dispatch`
-builds the same matrix and skips the upload, for validating before
-tagging. The wheel selection lives in pyproject.toml's
-`[tool.cibuildwheel]`: cp312 through cp315, GIL builds only, on
-manylinux x86_64/aarch64, macOS arm64/x86_64 and Windows amd64/arm64
-(musllinux, i686, win32, PyPy and free-threaded are out). Every wheel
-runs `tools/smoke_wheel.py` from a temporary directory, so the import
-and a pool round trip come from the installed wheel alone. An x86_64
-override inherits the base macOS environment and pins
-`MACOSX_DEPLOYMENT_TARGET` to 10.15, the parker's ulock
-opcode floor: cibuildwheel's own default is 10.13 for cp312-cp313 on
-x86_64, which would tag those wheels installable on systems where the
-park loop spins (arm64's floor is 11.0 already, and a lower value there
-only draws a bump warning). The Windows clang-cl PATH entry goes through
-cibuildwheel's `environment`, which evaluates the value as double-quoted
-bash: the backslashes are doubled or they are stripped; the arm64 runner
-image installs LLVM at the same path. The default Linux image is
-manylinux_2_28, whose glibc 2.28 headers predate `MADV_POPULATE_WRITE`
-(2.35) and `MADV_COLLAPSE` (2.37); the core fallback-defines both in
-internal.h (fixed kernel ABI codes, support probed at run time), so the
-wheels compile the same Linux reservation and huge-folio paths as a
-source build on a current distro.
+## CI and release workflows
 
-publish.yml's actions are pinned to commit SHAs with the version in a
-trailing comment (its publish jobs hold the PyPI OIDC token, so a moved
-tag there would be a supply-chain compromise); ci.yml and docs.yml ride
-the sliding major tags. `.github/dependabot.yml` bumps both forms in one
-grouped monthly PR. The sdist is setuptools_scm's tracked-file set
-narrowed by MANIFEST.in to the package, its tests and tools (agent notes,
-CI, pre-commit and coverage config, the Makefile, the docs sources, the
-agent skill and the benchmarks stay checkout-only).
+### `ci.yml`
+
+- Lint: ruff check, `ruff format --check` and pyrefly, with
+  numpy/cloudpickle/pyarrow/polars installed so optional paths typecheck.
+- Standalone vendor-integrity leg: needs no sibling checkout.
+- Combined debug + hooks leg: full suite.
+- `torch` leg: installs the CPU wheel from PyTorch's index and runs tensor and
+  interop tests. Other legs install no torch, so torch cases in
+  `tests/test_tensor.py` skip there.
+- Sdist leg: verifies the sdist carries the vendored C core and builds
+  standalone.
+- Build matrix: ubuntu 3.12/3.15, macos 3.14/3.15 and windows 3.13/3.15;
+  installs, runs import smoke and measures coverage, uploading to codecov from
+  ubuntu only.
+- `c-coverage`: builds binding C sources with clang instrumentation and
+  uploads an lcov report.
+- `c-sanitizers`: runs the full sanitizer suite.
+- Windows legs add preinstalled LLVM to `PATH` for clang-cl.
+- Linux legs run cross-language R tests only with the `CROSSLANG_PAT` secret;
+  mizu is private, otherwise steps skip and tests probe-skip. They install
+  mizu's same-named branch when present, falling back to `main`.
+
+### `docs.yml`
+
+On `main` pushes, installs `docs/requirements.txt` and the editable `docs`
+extra, runs `great-docs build`, and publishes `docs/_site` through `gh-pages`
+to GitHub Pages. Enable Pages and set the custom domain in repository settings.
+`site_url` + `seo.canonical.base_url` in `docs/great-docs.yml` supply canonical
+URLs.
+
+### `publish.yml`
+
+- A `v*` tag push builds the sdist (twine-checked) and wheels, then uploads to
+  PyPI through trusted publishing using the `pypi` environment and `id-token:
+  write`, with no stored token. Register the publisher on PyPI for this
+  workflow and environment before the first tag.
+- `workflow_dispatch` builds the same matrix but skips upload, for pre-tag
+  validation.
+- `[tool.cibuildwheel]` in `pyproject.toml` selects cp312 through cp315, GIL
+  builds only, on manylinux x86_64/aarch64, macOS arm64/x86_64 and Windows
+  amd64/arm64. Exclude musllinux, i686, win32, PyPy and free-threaded builds.
+- Every wheel runs `tools/smoke_wheel.py` from a temporary directory; import
+  and a pool round trip must use only the installed wheel.
+- The x86_64 macOS override inherits the base environment and pins
+  `MACOSX_DEPLOYMENT_TARGET` to 10.15. Cibuildwheel's 10.13 default for
+  cp312-cp313 x86_64 would admit systems where the park loop spins. Arm64's
+  floor is 11.0; lower values only draw a bump warning.
+- Pass the Windows clang-cl `PATH` entry through cibuildwheel's `environment`.
+  It evaluates the value as double-quoted bash, so double the backslashes or
+  they are stripped. The arm64 runner image installs LLVM at the same path.
+- The manylinux_2_28 glibc 2.28 headers predate `MADV_POPULATE_WRITE` (2.35)
+  and `MADV_COLLAPSE` (2.37). `internal.h` supplies fallback kernel ABI codes
+  and run-time probes, preserving current-distro reservation and huge-folio
+  paths in wheels.
+- Pin `publish.yml` actions to commit SHAs with version comments because its
+  jobs hold the PyPI OIDC token. `ci.yml` and `docs.yml` use sliding major tags.
+  `.github/dependabot.yml` updates both forms in one grouped monthly PR.
+- `MANIFEST.in` narrows setuptools_scm's tracked-file sdist to package, tests
+  and tools. Agent notes, CI, pre-commit and coverage config, Makefile, docs
+  sources, agent skill and benchmarks remain checkout-only.
