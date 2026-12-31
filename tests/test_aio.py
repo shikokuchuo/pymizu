@@ -383,6 +383,27 @@ def test_recv_batch_async_cancelled_batch_skipped(n):
         peer.destroy()
 
 
+def test_recv_batch_async_behind_a_cancelled_single():
+    host, peer = chan_pair()
+    try:
+
+        async def main():
+            f1 = host.recv_async()
+            f2 = host.recv_batch_async(2)
+            f3 = host.recv_async()
+            f1.cancel()
+            for x in ("a", "b", "c"):
+                peer.send(x)
+            assert await asyncio.wait_for(f2, 5) == ["a", "b"]
+            assert await asyncio.wait_for(f3, 5) == "c"
+            assert f1.cancelled()
+
+        asyncio.run(main())
+    finally:
+        host.destroy()
+        peer.destroy()
+
+
 def test_channel_drain_error_fails_waiters():
     host, peer = chan_pair()
     try:

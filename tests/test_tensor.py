@@ -650,6 +650,55 @@ def test_region_view_resends_by_reference(pair):
     assert view.flags == REFHELD
 
 
+@pytest.mark.parametrize("region", [False, True])
+@pytest.mark.parametrize(
+    "stride",
+    [
+        lambda x: x.transpose(2, 0, 1),
+        lambda x: x[:, ::2],
+        lambda x: x[1::3, :, ::5],
+        lambda x: x[:, 1:2, :],
+    ],
+    ids=("transposed", "stepped", "stepped-twice", "narrowed"),
+)
+def test_strided_producer_arrives_with_its_values(stride, region):
+    n = 200 if region else 10
+    x = stride(np.arange(20 * 6 * n, dtype=np.float32).reshape(20, 6, n))
+    fh, fp = foreign_pair(CAPS_T)
+    try:
+        fh.send(_Producer(x))
+        got = fp.recv(timeout=10)
+        assert np.array_equal(np.asarray(got), x)
+    finally:
+        fp.destroy()
+        fh.destroy()
+
+
+def test_tensor_leaf_of_a_nested_list_relays_by_path():
+    x = np.arange(2 * _past("float32"), dtype=np.float32).reshape(2, -1)
+    fh, fp = foreign_pair(CAPS_T)
+    try:
+        fh.send(["head", [1, _Producer(x)], _Producer(x + 1)])
+        leaf = fp.recv(timeout=10)[1][1]
+        ident = _tensor_ref(leaf)
+        assert ident.endswith("[2,2]")
+        fp.send(leaf)
+        back = fh.recv(timeout=10)
+        assert _tensor_ref(back) == ident
+        assert np.array_equal(np.asarray(back), x)
+    finally:
+        fp.destroy()
+        fh.destroy()
+
+
+def test_bfloat16_view_exports_only_through_dlpack():
+    view = _tensor_view(mizt_layout(4, 16, 2, [4], [1], bytes(8)))
+    assert view.dtype == "bfloat16"
+    with pytest.raises(BufferError, match="bfloat16"):
+        memoryview(view)
+    assert '"dltensor"' in repr(view.__dlpack__())
+
+
 def test_corrupt_layouts_are_rejected():
     good = mizt_layout(2, 32, 1, [2], [1], bytes(8))
     assert _tensor_view(good).shape == (2,)
@@ -667,6 +716,46 @@ def test_corrupt_layouts_are_rejected():
     assert _read_stream(stream).tolist() == [0.0, 0.0]
     with pytest.raises(pymizu.MizuError):
         _read_stream(stream[:-1])
+
+
+@pytest.mark.parametrize(
+    ("code", "bits", "dtype"),
+    [
+        (0, 8, "int8"),
+        (0, 16, "int16"),
+        (0, 32, "int32"),
+        (0, 64, "int64"),
+        (1, 8, "uint8"),
+        (1, 16, "uint16"),
+        (1, 32, "uint32"),
+        (1, 64, "uint64"),
+        (2, 16, "float16"),
+        (2, 32, "float32"),
+        (2, 64, "float64"),
+        (5, 64, "complex64"),
+        (5, 128, "complex128"),
+        (6, 8, "bool"),
+    ],
+)
+def test_tensor_view_exports_its_dtype(code, bits, dtype):
+    want = np.array([1, 0, 1], dtype=dtype)
+    view = _tensor_view(mizt_layout(code, bits, 2, [3], [1], want.tobytes()))
+    assert view.dtype == dtype
+    got = np.asarray(view)
+    assert got.dtype == want.dtype
+    assert np.array_equal(got, want)
+
+
+def test_tensor_view_refuses_a_fortran_buffer():
+    data = np.arange(6, dtype=np.float32)
+    view = _tensor_view(mizt_layout(2, 32, 2, [2, 3], [3, 1], data.tobytes()))
+    get_buffer = ctypes.pythonapi.PyObject_GetBuffer
+    get_buffer.argtypes = [ctypes.py_object, ctypes.c_void_p, ctypes.c_int]
+    buf = ctypes.create_string_buffer(256)
+    strides, f_contiguous = 0x18, 0x40
+    with pytest.raises(BufferError, match="Fortran"):
+        get_buffer(view, buf, strides | f_contiguous)
+    assert np.array_equal(np.asarray(view), data.reshape(2, 3))
 
 
 # --- what does not export ----------------------------------------------------

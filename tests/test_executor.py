@@ -173,6 +173,15 @@ def test_burst_resolves_all(pool):
         }
 
 
+def test_burst_of_failures_keeps_each_error(pool):
+    # some of these finish before submit() returns, some after
+    with pymizu.PoolExecutor(pool) as ex:
+        futs = [ex.submit(int, f"bad-{i}") for i in range(200)]
+        for i, fut in enumerate(futs):
+            with pytest.raises(pymizu.TaskError, match=f"'bad-{i}'"):
+                fut.result(timeout=10)
+
+
 def test_full_slot_waits_for_drain_release():
     p = pymizu.Pool.create(1, max_submitters=1, result_slots=1)
     try:

@@ -46,6 +46,7 @@ from tests.helpers import (
     trace_to_file,
     wait_collect_parked,
     wait_guard_held,
+    wait_in_flight,
     wait_until,
     wait_worker_parked,
     warn_then,
@@ -1384,6 +1385,37 @@ def test_retired_worker_lingers_for_uncollected_result():
         assert len(t.collect(timeout=10)) == 100000
         # the keeper dropped: the next lame_duck reap ends the linger
         assert procs[0].wait(timeout=15) == 0
+    finally:
+        p.stop()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGINT differs on Windows")
+def test_interrupted_worker_exits_and_fails_only_its_task():
+    procs = []
+
+    def launcher(token, slot):
+        # a shell's background job starts with SIGINT ignored, and a
+        # worker would inherit that
+        procs.append(
+            subprocess.Popen(
+                [sys.executable, "-m", "pymizu.worker", token, str(slot)],
+                preexec_fn=lambda: signal.signal(
+                    signal.SIGINT, signal.SIG_DFL
+                ),
+            )
+        )
+        return procs[-1]
+
+    p = pymizu.Pool.create(1, launcher=launcher)
+    try:
+        t = p.submit(time.sleep, 30)
+        wait_in_flight(p)
+        procs[0].send_signal(signal.SIGINT)
+        assert procs[0].wait(timeout=10) == 2
+        with pytest.raises(pymizu.WorkerDiedError):
+            t.collect(timeout=10)
+        assert p.spawn_workers(1) == [0]
+        assert p.submit(len, [1, 2, 3]).collect(timeout=10) == 3
     finally:
         p.stop()
 

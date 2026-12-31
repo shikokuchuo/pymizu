@@ -380,6 +380,19 @@ def test_channel_verb_argument_validation(echo):
     assert echo.alive() is False
 
 
+@pytest.mark.parametrize("n", [2**31, 2**70])
+def test_recv_batch_count_past_int_consumes_nothing(n):
+    h, p = chan_pair()
+    try:
+        h.send("kept")
+        with pytest.raises(OverflowError):
+            p.recv_batch(n, 0)
+        assert p.recv(timeout=5) == "kept"
+    finally:
+        h.destroy()
+        p.destroy()
+
+
 def test_channel_unknown_keyword_matches_pyarg(echo):
     if sys.version_info >= (3, 13):
         expected = (
