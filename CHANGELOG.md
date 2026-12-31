@@ -9,16 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A `torch.Tensor` crosses a channel, or a pool as a task argument or result,
-  without pickling, with its dtype, shape and strides intact. Past 32 KB the
-  receiver gets a `torch.Tensor` over shared memory with no copy. Sending a
-  received tensor on moves no data, and one sent on as a numpy array arrives
-  as a numpy array. The receiving process imports torch
-  when the first tensor arrives. A tensor that requires grad, is on another
-  device or is a `torch.Tensor` subclass still pickles.
+  without pickling, with its dtype, shape and values intact. A slice that
+  skips elements arrives contiguous; other layouts keep their strides. Past
+  32 KB the receiver gets a `torch.Tensor` over shared memory with no copy.
+  Sending a received tensor on moves no data, and one sent on as a numpy array
+  arrives as a numpy array. The receiving process imports torch when the first
+  tensor arrives. The dtypes are float16/32/64, bfloat16, int8/16/32/64,
+  uint8/16/32/64, bool and complex64/128. A tensor of another dtype, such as
+  complex32 or float8, still pickles, as does one that requires grad, is on
+  another device or is a `torch.Tensor` subclass.
 - A list, tuple or dict that holds a `torch.Tensor`, sent on a channel or
   returned from a task, crosses without pickling, with its large tensors,
   arrays and `Frame`s over shared memory. The same tensor in two places, or
-  two views of one tensor, arrive as independent tensors.
+  two views of one tensor, arrive as independent tensors, unless it was
+  itself received over shared memory and is sent on unchanged: then both
+  places share that memory.
 - Tensors received over shared memory are writable, and an in-place write is
   visible to every process holding the same tensor. Nothing synchronizes
   concurrent access: use a single writer.

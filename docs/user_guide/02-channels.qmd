@@ -122,7 +122,7 @@ pymizu chooses the cheapest transport for each value:
    A large buffer arrives as a read-only zero-copy view over the shared pages, with no copy and no parse.
    A contiguous buffer below 256 KB instead crosses as one copy into shared memory, which is cheaper than a separate region at those sizes.
    From 256 KB the receive is a view.
-3. A `torch.Tensor`, and a numpy array of any other shape or fixed-width dtype (a matrix, float32, bool, ...), cross as a dense tensor: dtype, shape, and strides exact, with no pickle.
+3. A `torch.Tensor`, and a numpy array of any other shape or [tensor dtype](#tensors) (a matrix, float32, bool, ...), cross as a dense tensor: dtype, shape, and values exact, with no pickle.
    The receiver gets the type that was sent, a `torch.Tensor` or an `ndarray`, and imports torch when the first tensor arrives.
    From 32 KB the receive is a writable view over the shared pages; see [Tensors](#tensors).
 4. A `str` that fits in a slot crosses as raw UTF-8.
@@ -140,7 +140,7 @@ Test a received value with `pymizu.is_remote_error(x)`; raise it to propagate th
 
 ## Tensors
 
-A tensor sent between two Python processes keeps its dtype, shape, and strides, and is never pickled:
+A tensor sent between two Python processes keeps its dtype, shape, and values, and does not pickle:
 
 ```python
 import torch
@@ -155,15 +155,29 @@ Below 32 KB the tensor travels inside the message and the receiver gets its own 
 Sending a received tensor on, unchanged, moves no data: the next process maps the same memory.
 A slice or a reshape of it is sent as a copy.
 
+The strides are kept when the elements span no more memory than a contiguous copy would: a contiguous, transposed, permuted, or expanded tensor arrives with the strides it had.
+A slice that skips elements spans more than that, so only its own elements are sent and it arrives C-contiguous.
+For example, `x[:, :3]` of a 4 by 6 tensor has strides `(6, 1)` and arrives with strides `(3, 1)`.
+
 A received tensor is writable, and it aliases the shared memory, never the sender's original tensor.
 An in-place write is seen by every process that holds the same tensor.
 pymizu does not synchronize those writes: let one process write at a time, or call `.clone()` for a private copy.
 
-Every fixed-width dtype crosses, including float16, bfloat16, bool, and the complex types.
-A numpy array that is not one-dimensional, or whose dtype is not one of the five in point 2 above, takes the same path and arrives as an `ndarray`.
+These dtypes cross:
+
+| Kind | dtypes |
+|----|----|
+| Floating point | float16, float32, float64, bfloat16 |
+| Signed integer | int8, int16, int32, int64 |
+| Unsigned integer | uint8, uint16, uint32, uint64 |
+| Boolean | bool |
+| Complex | complex64, complex128 |
+
+A numpy array of one of these dtypes that is not one-dimensional, or whose dtype is not one of the five in point 2 above, takes the same path and arrives as an `ndarray`.
 These still pickle, exactly as before:
 
 - a tensor that requires grad (call `.detach()` to send the values without pickling), and a tensor on a GPU or another device (call `.cpu()`);
+- a tensor of any other dtype, such as complex32 or one of the float8 types;
 - a subclass of `torch.Tensor`, such as `torch.nn.Parameter`, so that it arrives with its own type;
 - a tensor inside any other object, or in a container beside a value that is not listed below;
 - a numpy array that is not C-contiguous, or is an `ndarray` subclass.
@@ -176,8 +190,10 @@ ch.send({"x": x, "labels": [x[:10], 3], "step": 7})
 
 It can nest up to four levels deep, with at most 64 elements in each list, tuple, or dict, and can also hold numbers, strings, `bytes`, `None`, C-contiguous numpy arrays, and [`Frame`](`pymizu.Frame`)s.
 Its large values share one region of shared memory, which stays allocated while the receiver keeps any of them.
-Each tensor arrives with its own memory: the same tensor in two places, or two views of one tensor, no longer share after the send.
+Each tensor that is copied into the message arrives with its own memory: the same tensor in two places, or two views of one tensor, no longer share after the send.
 When that sharing matters, send the tensor once and rebuild the views on the other side.
+A tensor that was itself received over shared memory is not copied when it is sent on unchanged, so it still shares: in two places, both arrive over the same memory, and a write through one is seen through the other.
+Call `.clone()` on it first to send independent copies.
 
 Without torch installed, a tensor from a peer arrives as a numpy array.
 A bfloat16 tensor, which numpy cannot hold, arrives as a plain view object instead, as does any tensor when numpy is missing too.

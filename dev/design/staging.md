@@ -211,7 +211,8 @@ Compaction bound: a DLPack or buffer source whose strided span is at most its
 dense bytes (compact, permuted, broadcast) is written as it is, with the
 producer's strides on the wire. A larger span (a step or inner slice) is
 gathered in C order, one `memcpy` per innermost contiguous run, so the bytes
-copied never exceed `numel * itemsize`. A view re-sends its span whole.
+copied never exceed `numel * itemsize`, and the receiver sees C-contiguous
+strides. A view re-sends its span whole.
 
 Gates:
 
@@ -364,9 +365,12 @@ task's where a task converts:
 - A container met twice pickles, under the codec's own alias rule
   (`codec_seen`).
 
-A tensor met twice, or two views of one torch storage, is written per
-occurrence and arrives as independent tensors, as in a task's arguments.
-Pickle would keep them sharing.
+Each by-value occurrence is written on its own: a tensor met twice, or two
+views of one torch storage, arrive as independent tensors, as in a task's
+arguments. Pickle would keep them sharing. Occurrences that go by reference
+(`PYMIZU_TAG_TENSORREF`: the exact bytes and geometry of one live region) name
+the same region, so they arrive sharing it with each other and with the
+sender. A slice or reshape of a received tensor is by value.
 
 Anything outside the grammar, such as a tensor that requires grad, a tensor
 subclass, a device tensor or an arbitrary object, pickles the whole

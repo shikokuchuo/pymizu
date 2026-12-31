@@ -227,6 +227,7 @@ def test_shapes_and_the_compaction_bound(pair, case):
     out = _send(pair, x)
     assert out.shape == x.shape
     assert torch.equal(out, x)
+    assert list(out.stride()) == strides
     view = _tensor_view(_layout(x))
     assert list(view.shape) == list(x.shape)
     assert list(view.strides) == strides
@@ -1551,6 +1552,17 @@ def test_container_tensors_arrive_independent(pair):
     a, b, c = _send(pair, (t, t, t[:2]))
     a[0] = 1.0
     assert (float(b[0]), float(c[0]), float(t[0])) == (0.0, 0.0, 0.0)
+
+
+@needs_torch
+def test_container_relays_of_one_region_share_it(pair):
+    h, p = pair
+    live = _send(pair, torch.zeros(_past("float32")))
+    assert p.send([live, live, live[1:]]) is None
+    a, b, c = h.recv(timeout=10)
+    assert _tensor_ref(a) == _tensor_ref(b) == _tensor_ref(live)
+    a[1] = 1.0
+    assert (float(b[1]), float(live[1]), float(c[0])) == (1.0, 1.0, 0.0)
 
 
 @needs_torch
