@@ -4,7 +4,7 @@ Stage a map for repeated runs and return a [PreparedMap](../reference/PreparedMa
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1425-L1462)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1428-L1465)
 
 ``` python
 Pool.map_prepare(

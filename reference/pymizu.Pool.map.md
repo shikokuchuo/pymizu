@@ -4,7 +4,7 @@ Map `fn` over `x` on the pool.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1136-L1362)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1139-L1365)
 
 ``` python
 Pool.map(

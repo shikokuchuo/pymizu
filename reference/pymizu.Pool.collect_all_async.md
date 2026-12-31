@@ -4,7 +4,7 @@ Return an `asyncio.Future` that resolves when every task finishes.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1116-L1134)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1119-L1137)
 
 ``` python
 Pool.collect_all_async(tasks)

@@ -323,7 +323,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <div class="sourceCode" id="cb3"><pre class="sourceCode pythonsignature"><code class="sourceCode pythonsignature"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cancel</span>()</span></code></pre></div>
 </div>
 <div class="doc-text">
-<p>Advisory only, and never interrupts: a queued task is skipped, and a running one completes with its result dropped. Returns True when this call cancelled the task, False in every other case.</p>
+<p>Advisory only, and never interrupts: a queued task is skipped, and a running one completes with its result dropped. Returns True when this call cancelled the task, False in every other case. A cancelled task raises pymizu.CancelledError from collect() from then on, and collect_any() / collect_all() report it at once with its <a href="../reference/pymizu.Factor.index.html" class="gdls-link gdls-code">index</a>.</p>
 </div>
 <div id="pymizu.Task.collect">
 

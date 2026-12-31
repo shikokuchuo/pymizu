@@ -37,7 +37,7 @@ Usage
 cancel()
 ```
 
-Advisory only, and never interrupts: a queued task is skipped, and a running one completes with its result dropped. Returns True when this call cancelled the task, False in every other case.
+Advisory only, and never interrupts: a queued task is skipped, and a running one completes with its result dropped. Returns True when this call cancelled the task, False in every other case. A cancelled task raises pymizu.CancelledError from collect() from then on, and collect_any() / collect_all() report it at once with its [index](../reference/pymizu.Factor.index.md).
 
 ### collect()
 

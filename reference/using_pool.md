@@ -4,7 +4,7 @@ Use `pool` as the default for the with block, then restore.
 
 Usage
 
-[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1756-L1775)
+[Source](https://github.com/shikokuchuo/pymizu/blob/main/python/pymizu/__init__.py#L1761-L1780)
 
 ``` python
 using_pool(pool)
