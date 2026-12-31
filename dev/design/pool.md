@@ -47,6 +47,15 @@ Role guards fence only parking/producing verbs.
 Stop raises GIL-guarded `stopping` and waits for in-flight drain; every `pool_get` parks on that word until stop returns.
 Any-thread cancel, state, and task finalizer short-circuit to the released-pool answer.
 
+## Cancel and stop outcomes
+
+- A worker frees a cancelled slot (CANCEL to FREE) at its skip or publish; core then reads the handle as collected. A successful `Task.cancel()` therefore sets `cancelled` on the handle.
+- `task_cancelled()`: that flag, or the pool's `stopped`. Such a handle is terminal with no core call: `collect()` raises `CancelledError`, `collect_async()` settles a fresh waiter with it, and `state` reads `cancel`.
+- `tasks_get` records the first cancelled handle. `collect_any` hands core only the handles ahead of it, timeout 0, then reports the cancel with its index.
+- `collect_all` raises at once, consuming only the reported handle: the first ERR/CANCEL/LOST ahead of the cancelled handle, else the cancel. DIED ahead is not claimed: a take-back can still make it a result.
+- Cancels with no flag (owner stop or death seen by an attached submitter) can still read as collected.
+- `Pool.stop()` sets `stopped`; the core handle stays allocated, released. The submit family, `_worker_ident` and `_map_caps` unwrap through `pool_get_running` and raise `StoppedError`. Inspection verbs keep the closed-handle `MizuError`.
+
 ## Private constants
 
 - `_pymizu` exposes canonical private `MIZU_*`/`PYMIZU_*` integers plus `MIZU_MORSEL_T_TARGET`; `_pymizu.pyi` matches.

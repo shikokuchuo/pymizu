@@ -22,6 +22,7 @@ Public verbs: `Channel.recv_async()` and `async for` (terminal sentinels); `awai
 ### Ordering and lifetime rules
 
 - Enrollment announces `_task_notify(tasks, 1)`, probes only new tasks, arms, then re-checks only that enrollment. Published tasks settle at the call site; every other slot's publish rides the armed word's wake.
+- `_tasks_enroll(tasks, any, settle_cancelled)`: any/all collections pass `settle_cancelled`, so a set holding an already cancelled task (`task_cancelled`, see `pool.md`) returns ready with nothing flagged or announced and the settle collect reports `CancelledError`. Maps do not pass it.
 - Resolve, reject, or detach withdraws every announce and restores each slot's one-writer regime, making detached tasks blocking-collectible. Future cancellation only detaches, never cancels task or map.
 - The pool arm is sticky when the pump empties the set; a wake finding no enrollment disarms, costing one spurious pass per idle period. Teardown and loop changes also disarm; detaches never do.
 - Enrolled tasks carry C `async_pending` and refuse blocking collects or re-enrollment with "one consumer per result"; promise-armed map handles refuse blocking `collect()`. Executor announces omit the flag: an outside collect claims the wake, and its future fails with "already collected" next wake.

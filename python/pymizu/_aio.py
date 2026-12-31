@@ -595,7 +595,9 @@ def _enroll_collection(
     fut = _WaiterFuture()
     c = _Collection(kind, list(tasks), fut, finish, pre_scan, ondetach)
     ready = (
-        st.pool_h._tasks_enroll(c.tasks, c.kind == "any") if c.tasks else False
+        st.pool_h._tasks_enroll(c.tasks, c.kind == "any", c.kind != "map")
+        if c.tasks
+        else False
     )
     try:
         if ready:

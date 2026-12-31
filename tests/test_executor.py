@@ -412,7 +412,7 @@ def test_cancelled_claim_race_recovers():
         f1 = ex.submit(square, 1)  # ... so f1 is still queued here
         assert f1.cancel()  # the claim skip frees it CANCEL->FREE
         deadline = time.monotonic() + 5
-        while f1._task.state != "collected":
+        while p.info()["tasks"]["cancel"] != 0:
             assert time.monotonic() < deadline
             time.sleep(0.01)
         f2 = ex.submit(square, 2)
@@ -503,7 +503,7 @@ def test_create_owns_pool():
     assert ex.submit(square, 4).result(timeout=5) == 16
     pool = ex._pool
     ex.shutdown()
-    with pytest.raises(pymizu.MizuError, match="closed"):
+    with pytest.raises(pymizu.StoppedError):
         pool.submit(square, 2)
 
 

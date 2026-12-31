@@ -589,7 +589,7 @@ def test_submit_runner_ring_full_raises():
                 p._h._submit_runner(runner, timeout=0)
         blocker.collect(timeout=10)
         p.stop()
-        with pytest.raises(pymizu.MizuError, match="pool handle is closed"):
+        with pytest.raises(pymizu.StoppedError):
             p._h._submit_runner(runner, timeout=0)
     finally:
         p.stop()
@@ -1296,7 +1296,7 @@ def test_stop_idempotent_and_stopped(pool):
     assert pool.stop(timeout=5) is True
     assert pool.stop(timeout=5) is True
     # the controller's own handle is dead after its stop
-    with pytest.raises(pymizu.MizuError, match="closed"):
+    with pytest.raises(pymizu.StoppedError):
         pool.submit(len, [1])
     # an attached submitter reads the shutdown flag as StoppedError
     value = ReduceAndSleep(1)
@@ -1562,6 +1562,79 @@ def test_collect_any_all_other_pool_handle(pool):
         assert t.collect(timeout=5) == 1
     finally:
         other.stop()
+
+
+def freed_cancelled(pool):
+    """A cancelled task whose slot its worker has already freed."""
+    task = pool.submit(time.sleep, 0.2)
+    wait_in_flight(pool)
+    assert task.cancel() is True
+    wait_until(lambda: pool.info()["tasks"]["cancel"] == 0)
+    return task
+
+
+def test_cancelled_task_stays_cancelled_once_its_slot_is_freed(pool):
+    gone = freed_cancelled(pool)
+    assert gone.state == "cancel"
+    for _ in range(2):
+        with pytest.raises(pymizu.CancelledError):
+            gone.collect(timeout=0)
+    assert gone.cancel() is False
+
+
+def test_collect_any_reports_a_freed_cancelled_task_behind_results(pool):
+    gone = freed_cancelled(pool)
+    pending = pool.submit(time.sleep, 0.3)
+    with pytest.raises(pymizu.CancelledError) as exc_info:
+        pool.collect_any([pending, gone], timeout=10)
+    assert exc_info.value.index == 1
+    assert pending.collect(timeout=10) is None
+    done = pool.submit(len, [1])
+    wait_until(lambda: done.state == "ok")
+    assert pool.collect_any([done, gone], timeout=10) == (0, 1)
+
+
+def test_collect_all_reports_a_freed_cancelled_task_without_waiting(pool):
+    gone = freed_cancelled(pool)
+    pending = pool.submit(time.sleep, 0.5)
+    start = time.monotonic()
+    with pytest.raises(pymizu.CancelledError) as exc_info:
+        pool.collect_all([pending, gone], timeout=10)
+    assert time.monotonic() - start < 0.4
+    assert exc_info.value.index == 1
+    assert pending.collect(timeout=10) is None
+
+
+def test_collect_all_reports_a_failure_ahead_of_a_freed_cancelled_task(pool):
+    gone = freed_cancelled(pool)
+    ok = pool.submit(len, [1])
+    failed = pool.submit(raise_long, "boom")
+    wait_until(lambda: failed.state == "err")
+    with pytest.raises(pymizu.TaskError, match="boom") as exc_info:
+        pool.collect_all([ok, failed, gone], timeout=10)
+    assert exc_info.value.index == 1
+    assert ok.collect(timeout=10) == 1
+
+
+def test_stopped_controller_handle_reports_by_class():
+    p = pymizu.Pool.create(1)
+    t1 = p.submit(time.sleep, 0.2)
+    t2 = p.submit(len, [1])
+    assert p.stop(timeout=10) is True
+    with pytest.raises(pymizu.StoppedError):
+        p.submit(len, [1])
+    with pytest.raises(pymizu.StoppedError):
+        p.submit_batch([len])
+    with pytest.raises(pymizu.StoppedError):
+        p.map(len, [[1], [2]])
+    assert t1.state == "cancel"
+    with pytest.raises(pymizu.CancelledError):
+        t1.collect(timeout=0)
+    for collect in (p.collect_any, p.collect_all):
+        with pytest.raises(pymizu.CancelledError) as exc_info:
+            collect([t1, t2], timeout=0)
+        assert exc_info.value.index == 0
+    assert t1.cancel() is False
 
 
 def test_submit_batch_on_a_stopped_pool():

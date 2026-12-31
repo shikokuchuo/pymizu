@@ -112,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Collecting a task cancelled with `Task.cancel()` now always raises
+  `CancelledError`. It previously raised `MizuError` once a worker had passed
+  the task.
+- After `Pool.stop()`, submitting to the pool now raises `StoppedError` and
+  collecting one of its tasks raises `CancelledError`.
 - `Task.collect_async()`, `Pool.collect_all_async()`,
   `Pool.collect_any_async()` and awaited maps on a pool joined with
   `Pool.attach()` now raise `CancelledError` when the process that created the
