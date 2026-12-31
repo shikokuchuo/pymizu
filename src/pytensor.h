@@ -78,6 +78,29 @@ mizu_py_tensor_kind mizu_py_tensor_classify(PyObject *obj, unsigned accept,
                                             mizu_py_tensor_src *src,
                                             mizu_py_tensor_ref *ref);
 
+/* The sources of one value's tensors, in walk order, held from the first walk
+   that builds them, so a value that is sized, then written, exports each
+   tensor once and both walks see the same bytes. */
+struct mizu_py_tensor_walk_s {
+  struct mizu_py_tensor_held_s *head;
+  struct mizu_py_tensor_held_s **at;   /* the running walk's place */
+  mizu_py_tensor_src last;             /* a source that is not held */
+  int has_last;
+};
+
+void mizu_py_tensor_walk_init(mizu_py_tensor_walk *w);
+/* Every walk of the value starts here. */
+void mizu_py_tensor_walk_rewind(mizu_py_tensor_walk *w);
+void mizu_py_tensor_walk_clear(mizu_py_tensor_walk *w);
+/* mizu_py_tensor_classify for the walk's next tensor. The walk owns *src,
+   which is good until the next call. An object other than the one the last
+   walk met here is classified afresh. */
+mizu_py_tensor_kind mizu_py_tensor_walk_next(mizu_py_tensor_walk *w,
+                                             PyObject *obj, unsigned accept,
+                                             uint32_t caps,
+                                             const mizu_py_tensor_src **src,
+                                             mizu_py_tensor_ref *ref);
+
 /* A buffer as a source: 0 built, -1 no MIZT form, with src->why set. It
    borrows v unless the caller hands it over with adopt. */
 int mizu_py_tensor_src_buffer(const Py_buffer *v, mizu_py_tensor_src *src);

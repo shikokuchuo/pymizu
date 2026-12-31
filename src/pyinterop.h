@@ -398,6 +398,9 @@ typedef enum {
   PY_STAGE_DECLINE = -1
 } mizu_py_stage_rc;
 
+/* The tensor sources one stage shares between its walks (pytensor.h). */
+typedef struct mizu_py_tensor_walk_s mizu_py_tensor_walk;
+
 /* The top-level layout dispatch (stage_impl's foreign order, after the
    Arrow front-ends, before the 'I' writer): a list[str | None] or
    StringVector past the zc floor as one MIZS region (labels included), a
@@ -408,7 +411,8 @@ typedef enum {
    fallback), 1 a raised MizuError past the checkout. */
 mizu_py_stage_rc pymizu_stage_layout(PyObject *obj, mizu_slot_hdr *hdr,
                                      uint8_t *payload, uint32_t inline_max,
-                                     mizu_handle *h, uint32_t peer_caps);
+                                     mizu_handle *h, uint32_t peer_caps,
+                                     mizu_py_tensor_walk *tensors);
 
 /* Module init: stash the shared MizuError, add _layout_leaf. */
 int mizu_py_layout_register(PyObject *m, PyObject *mizu_error);
@@ -421,7 +425,8 @@ int mizu_py_layout_register(PyObject *m, PyObject *mizu_error);
    (DeclinedError set) or another exception. */
 mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
                                  uint8_t *payload, uint32_t inline_max,
-                                 mizu_handle *h, uint32_t caps);
+                                 mizu_handle *h, uint32_t caps,
+                                 mizu_py_tensor_walk *tensors);
 
 /* This binding's capability mask and identity word, the one binding fill
    (channel and pool). */

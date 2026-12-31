@@ -273,15 +273,19 @@ void mizu_py_tensor_src_adopt(mizu_py_tensor_src *src, const Py_buffer *v) {
   src->has_view = 1;
 }
 
+static void src_move(mizu_py_tensor_src *dst, const mizu_py_tensor_src *src) {
+  *dst = *src;
+  dst->desc.shape = dst->shape;
+  if (src->desc.strides != NULL) dst->desc.strides = dst->strides;
+}
+
 mizu_py_tensor_src *mizu_py_tensor_src_own(mizu_py_tensor_src *src) {
   mizu_py_tensor_src *own = PyMem_Malloc(sizeof *own);
   if (own == NULL) {
     mizu_py_tensor_src_clear(src);
     return NULL;
   }
-  *own = *src;
-  own->desc.shape = own->shape;
-  if (src->desc.strides != NULL) own->desc.strides = own->strides;
+  src_move(own, src);
   return own;
 }
 
@@ -589,6 +593,82 @@ mizu_py_tensor_kind mizu_py_tensor_classify(PyObject *obj, unsigned accept,
     return built < 0 ? PY_TENSOR_KIND_DECLINED : PY_TENSOR_KIND_RAISED;
   return ref != NULL && src_ref(src, caps, ref) ? PY_TENSOR_KIND_REF :
     PY_TENSOR_KIND_VALUE;
+}
+
+typedef struct mizu_py_tensor_held_s {
+  struct mizu_py_tensor_held_s *next;
+  PyObject *obj;
+  mizu_py_tensor_src src;
+} tensor_held;
+
+void mizu_py_tensor_walk_init(mizu_py_tensor_walk *w) {
+  w->head = NULL;
+  w->at = &w->head;
+  w->has_last = 0;
+}
+
+void mizu_py_tensor_walk_rewind(mizu_py_tensor_walk *w) {
+  w->at = &w->head;
+}
+
+static void walk_drop_last(mizu_py_tensor_walk *w) {
+  if (w->has_last) mizu_py_tensor_src_clear(&w->last);
+  w->has_last = 0;
+}
+
+/* Drops what the running walk has not met. */
+static void walk_truncate(mizu_py_tensor_walk *w) {
+  tensor_held *e = *w->at;
+  *w->at = NULL;
+  while (e != NULL) {
+    tensor_held *next = e->next;
+    mizu_py_tensor_src_clear(&e->src);
+    Py_DECREF(e->obj);
+    PyMem_Free(e);
+    e = next;
+  }
+}
+
+void mizu_py_tensor_walk_clear(mizu_py_tensor_walk *w) {
+  walk_drop_last(w);
+  mizu_py_tensor_walk_rewind(w);
+  walk_truncate(w);
+}
+
+mizu_py_tensor_kind mizu_py_tensor_walk_next(mizu_py_tensor_walk *w,
+                                             PyObject *obj, unsigned accept,
+                                             uint32_t caps,
+                                             const mizu_py_tensor_src **src,
+                                             mizu_py_tensor_ref *ref) {
+  tensor_held *e = *w->at;
+  if (e != NULL && e->obj == obj && (caps & MIZU_CAP_MIZT) != 0) {
+    w->at = &e->next;
+    *src = &e->src;
+    return ref != NULL && src_ref(&e->src, caps, ref) ? PY_TENSOR_KIND_REF :
+      PY_TENSOR_KIND_VALUE;
+  }
+  walk_drop_last(w);
+  *src = &w->last;
+  /* the export may drop obj's last reference before it is held */
+  Py_INCREF(obj);
+  const mizu_py_tensor_kind kind =
+    mizu_py_tensor_classify(obj, accept, caps, &w->last, ref);
+  w->has_last = kind == PY_TENSOR_KIND_REF || kind == PY_TENSOR_KIND_VALUE;
+  /* a buffer's source costs no export, and is a tensor only by reference */
+  e = w->has_last && !w->last.has_view ? PyMem_Malloc(sizeof *e) : NULL;
+  if (e == NULL) {
+    Py_DECREF(obj);
+    return kind;
+  }
+  walk_truncate(w);
+  e->next = NULL;
+  e->obj = obj;
+  src_move(&e->src, &w->last);
+  w->has_last = 0;
+  *w->at = e;
+  w->at = &e->next;
+  *src = &e->src;
+  return kind;
 }
 
 /* REFHELD before the identifier goes out, then the sender's home pinned:

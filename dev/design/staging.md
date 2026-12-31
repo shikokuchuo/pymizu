@@ -255,7 +255,15 @@ before REFHELD is set. The sender's object is pinned with `mizu_stage_pin`
 until consumer-done, so dropping it right after the send cannot release the
 region before the receiver's own count lands.
 
-The 'I' writer (`ixw_tensor`) exports a nested tensor once per walk and emits
+The layout tree and the 'I' writer walk a value more than once: to size it, to
+write it, and again when the first declines to the second. The walks share a
+`mizu_py_tensor_walk` (`stage_interchange`, `pymizu_ix_stage_task`), which
+holds each built source in walk order, so a tensor exports once and is written
+from the bytes that were sized. A walk that meets another object at that place
+exports afresh and drops the rest. A source that could not be held is only
+exported again.
+
+The 'I' writer (`ixw_tensor`) emits
 a 0x14 leaf by value or, in a task stream, a live view's bytes as a 0x13 ref.
 Past the zc gate a by-value tensor is also a candidate for the task stream's
 one checkout, like a buffer: the selected one is written as its own MIZT
@@ -263,7 +271,7 @@ region (`mizu_py_tensor_region_stage`) and crosses as a 0x13 ref.
 
 The layout tree writer in `src/layout.c` writes a tensor in a foreign list,
 tuple or dict as a tensor leaf (`leaf_tensor`), so the tree needs
-`MIZU_CAP_MIZT`. Each pass exports the tensor again. A live view in a tree is
+`MIZU_CAP_MIZT`. A live view in a tree is
 written by value.
 
 ## Task frames

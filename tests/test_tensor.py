@@ -927,20 +927,52 @@ def test_foreign_container_holds_tensors_in_one_region():
 def test_container_changed_by_an_export_is_not_published():
     fh, fp = foreign_pair(CAPS_T)
     try:
-        exports = []
         big = np.zeros((2, _past("float32")), dtype=np.float32)
-
-        def shrink_on_write():
-            exports.append(None)
-            if len(exports) == 2:
-                del x[1:]
-
-        x = [_Producer(big, shrink_on_write), _Producer(big)]
+        x = [_Producer(big), _Producer(big, lambda: x.pop())]
         with pytest.raises(pymizu.MizuError, match="size/capacity"):
             fh.send(x)
         assert fp.recv(timeout=0) is pymizu.TIMEOUT
         assert fh.send([_Producer(big), 1]) is None
         assert fp.recv(timeout=10)[1] == 1
+    finally:
+        fh.destroy()
+        fp.destroy()
+
+
+@pytest.mark.parametrize("n", [2, 1000, _past("float32")])
+def test_foreign_container_exports_a_tensor_once(n):
+    fh, fp = foreign_pair(CAPS_T)
+    try:
+        exports = []
+        a = np.arange(2 * n, dtype=np.float32).reshape(2, n)
+        x = _Producer(a, lambda: exports.append(None))
+        # the same tensor twice, then one of another shape
+        y = _Producer(a.T, lambda: exports.append(None))
+        fh.send([x, {"k": x}, y])
+        out = fp.recv(timeout=10)
+        assert len(exports) == 3
+        for got, want in ((out[0], a), (out[1]["k"], a), (out[2], a.T)):
+            assert np.array_equal(np.asarray(got), want)
+        # a refused value holds nothing
+        refs = sys.getrefcount(x)
+        with pytest.raises(pymizu.DeclinedError, match="no portable home"):
+            fh.send([x, object()])
+        assert sys.getrefcount(x) == refs
+    finally:
+        fh.destroy()
+        fp.destroy()
+
+
+def test_foreign_export_that_changes_a_later_element():
+    fh, fp = foreign_pair(CAPS_T)
+    try:
+        a = np.ones((2, 3), dtype=np.float32)
+        x = [_Producer(a, lambda: x.__setitem__(1, _Producer(2 * a))), None, 0]
+        x[1] = _Producer(a)
+        fh.send(x)
+        out = fp.recv(timeout=10)
+        assert np.array_equal(np.asarray(out[0]), a)
+        assert np.array_equal(np.asarray(out[1]), 2 * a)
     finally:
         fh.destroy()
         fp.destroy()
@@ -1310,8 +1342,7 @@ def test_spec_passes_one_large_tensor_by_region(pool):
 
 
 @needs_torch
-def test_spec_exports_a_tensor_once_per_walk(pool, monkeypatch):
-    # the 'I' writer sizes, then writes
+def test_spec_exports_a_tensor_once(pool, monkeypatch):
     calls = []
     export = torch.Tensor.__dlpack__
 
@@ -1328,11 +1359,12 @@ def test_spec_exports_a_tensor_once_per_walk(pool, monkeypatch):
         out = pool.submit(spec).collect(timeout=30)
         return out, len(calls)
 
-    small = torch.ones(3)
-    fresh, value_calls = exports(small)
-    relayed, ref_calls = exports(big)
-    assert (fresh, relayed) == ([None], [_tensor_ref(big)])
-    assert ref_calls == value_calls
+    assert exports(torch.ones(3)) == ([None], 1)
+    assert exports(big) == ([_tensor_ref(big)], 1)
+    (ident,), calls_made = exports(torch.ones(_past("float32")))
+    assert ident is not None and calls_made == 1
+    # too long for a slot with no zero-copy candidate: sized, then rewritten
+    assert exports(torch.ones(1000)) == ([None], 1)
 
 
 @needs_torch

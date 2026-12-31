@@ -187,6 +187,7 @@ typedef struct {
      recorded for the caller's arithmetic selection */
   ixp_plan *plan;
   int plan_suppress;
+  mizu_py_tensor_walk *tensors;   /* set by every writer that walks values */
 } ixw;
 
 // The corpus's ref marker ---------------------------------------------------------
@@ -6551,43 +6552,41 @@ static void ixw_tensor_refuse(ixw *w, mizu_py_tensor_kind kind,
    exact bytes are the 0x13 leaf; anything else is the 0x14 leaf by value,
    recorded as a zero-copy candidate past the gate. */
 static int ixw_tensor(ixw *w, PyObject *obj, unsigned accept) {
-  mizu_py_tensor_src src;
+  const mizu_py_tensor_src *src;
   mizu_py_tensor_ref ref;
-  const mizu_py_tensor_kind kind = mizu_py_tensor_classify(
-    obj, accept, w->caps, &src, w->refs && w->h != NULL ? &ref : NULL);
+  const mizu_py_tensor_kind kind = mizu_py_tensor_walk_next(
+    w->tensors, obj, accept, w->caps, &src,
+    w->refs && w->h != NULL ? &ref : NULL);
   if (kind == PY_TENSOR_KIND_NONE) return 0;
   if (kind == PY_TENSOR_KIND_REF) {
     ixw_ref(w, ref.shm, ref.id, ref.len);
   } else if (kind == PY_TENSOR_KIND_VALUE) {
     const int candidate = ixw_plan_open(w) &&
-      (uint64_t) src.span >= (uint64_t) mizu_py_zc_gate(w->inline_max);
+      (uint64_t) src->span >= (uint64_t) mizu_py_zc_gate(w->inline_max);
     if (candidate) w->dst = NULL;
     const size_t start = w->total;
-    IXW_PUT(w, mizu_py_tensor_ix_put(IXW_DST(w), &src));
+    IXW_PUT(w, mizu_py_tensor_ix_put(IXW_DST(w), src));
     if (candidate) ixw_plan_add(w, obj, start);
   } else {
-    ixw_tensor_refuse(w, kind, &src);
-    return 1;
+    ixw_tensor_refuse(w, kind, src);
   }
-  mizu_py_tensor_src_clear(&src);
   return 1;
 }
 
 /* The plan's candidate when it is a tensor: one MIZT region. */
 static void ixw_zc_tensor(ixw *w, PyObject *obj) {
-  mizu_py_tensor_src src;
-  const mizu_py_tensor_kind kind = mizu_py_tensor_classify(
-    obj, PY_TENSOR_VIEW | PY_TENSOR_DLPACK, w->caps, &src, NULL);
+  const mizu_py_tensor_src *src;
+  const mizu_py_tensor_kind kind = mizu_py_tensor_walk_next(
+    w->tensors, obj, PY_TENSOR_VIEW | PY_TENSOR_DLPACK, w->caps, &src, NULL);
   if (kind == PY_TENSOR_KIND_NONE) {
     ixw_decline(w, "the recorded zero-copy node is no longer eligible");
     return;
   }
   if (kind != PY_TENSOR_KIND_VALUE) {
-    ixw_tensor_refuse(w, kind, &src);
+    ixw_tensor_refuse(w, kind, src);
     return;
   }
-  const mizu_shm *shm = mizu_py_tensor_region_stage(&src, w->h);
-  mizu_py_tensor_src_clear(&src);
+  const mizu_shm *shm = mizu_py_tensor_region_stage(src, w->h);
   if (shm == NULL) {
     w->abandon = 1;
     w->decline = 1;
@@ -8232,6 +8231,7 @@ done:
 // Entry points ---------------------------------------------------------------------
 
 static void ixw_stream(ixw *w, PyObject *obj) {
+  mizu_py_tensor_walk_rewind(w->tensors);
   IXW_PUT(w, mizu_ix_put_header(IXW_DST(w)));
   ixw_node(w, obj);
 }
@@ -8312,6 +8312,7 @@ static void ixw_task_fields(ixw *w, const char *code, Py_ssize_t code_n,
 static void ixw_task(ixw *w, const char *code, Py_ssize_t code_n, int kind,
                      PyObject *args, PyObject *kwargs, uint32_t target,
                      uint64_t ident) {
+  mizu_py_tensor_walk_rewind(w->tensors);
   IXW_PUT(w, mizu_ix_put_header(IXW_DST(w)));
   IXW_PUT(w, mizu_ix_put_task(IXW_DST(w), (int) target, kind, ident));
   ixw_task_fields(w, code, code_n, args, kwargs);
@@ -8333,6 +8334,8 @@ mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
   }
   PyObject *code = NULL, *kind_o = NULL, *args = NULL, *kwargs = NULL;
   mizu_py_stage_rc rc = PY_STAGE_RAISED;
+  mizu_py_tensor_walk tensors;
+  mizu_py_tensor_walk_init(&tensors);
   code = PyObject_GetAttrString(spec, "code");
   kind_o = PyObject_GetAttrString(spec, "kind");
   args = PyObject_GetAttrString(spec, "args");
@@ -8375,6 +8378,7 @@ mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     w.dst = payload;
     w.limit = inline_max;
     w.plan = &plan;
+    w.tensors = &tensors;
     ixw_task(&w, code_s, code_n, (int) kind, args, kwargs,
              MIZU_IDENT_LANG(word), ident);
     if (w.decline) {
@@ -8507,6 +8511,7 @@ mizu_py_stage_rc pymizu_ix_stage_task(PyObject *spec, mizu_slot_hdr *hdr,
     rc = PY_STAGE_OK;
   }
 out:
+  mizu_py_tensor_walk_clear(&tensors);
   Py_XDECREF(code);
   Py_XDECREF(kind_o);
   Py_XDECREF(args);
@@ -8837,6 +8842,7 @@ static void ixw_map_desc(ixw *w, const char *code, Py_ssize_t code_n,
   /* refs on: a view constant or a view x crosses as a ref —
      the worker's map context owns the resolved view between morsels */
   w->refs = 1;
+  mizu_py_tensor_walk_rewind(w->tensors);
   IXW_PUT(w, mizu_ix_put_header(IXW_DST(w)));
   IXW_PUT(w, mizu_ix_put_list_begin(IXW_DST(w), 2));
   IXW_PUT(w, mizu_ix_put_task(IXW_DST(w), (int) target, kind, ident));
@@ -8883,7 +8889,7 @@ static void ixw_job_run(ixw *w, const ixw_job *j) {
 /* The size pass over the prepared writer, then the write pass into an
    exact buffer, as bytes; the conversion warnings raise after the write
    completes. */
-static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang) {
+static PyObject *ixw_bytes_run(ixw *w, const ixw_job *j, uint32_t warn_lang) {
   ixw_job_run(w, j);
   if (w->decline) {
     ixw_raise(w);
@@ -8916,6 +8922,15 @@ static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang) {
     Py_DECREF(out);
     return NULL;
   }
+  return out;
+}
+
+static PyObject *ixw_bytes(ixw *w, const ixw_job *j, uint32_t warn_lang) {
+  mizu_py_tensor_walk tensors;
+  mizu_py_tensor_walk_init(&tensors);
+  w->tensors = &tensors;
+  PyObject *out = ixw_bytes_run(w, j, warn_lang);
+  mizu_py_tensor_walk_clear(&tensors);
   return out;
 }
 
@@ -9104,7 +9119,11 @@ static size_t ix_test_stream_emit(PyObject *obj, uint8_t *dst, size_t cap) {
   w.dst = dst;
   w.limit = cap;
   w.caps = MIZU_PY_CAPS;
+  mizu_py_tensor_walk tensors;
+  mizu_py_tensor_walk_init(&tensors);
+  w.tensors = &tensors;
   ixw_stream(&w, obj);
+  mizu_py_tensor_walk_clear(&tensors);
   return w.decline || w.overflow || w.total == 0 ? 0 : w.total;
 }
 
@@ -9476,13 +9495,15 @@ out:
    reservation half-written — the core rolls it back). */
 mizu_py_stage_rc pymizu_ix_stage(PyObject *obj, mizu_slot_hdr *hdr,
                                  uint8_t *payload, uint32_t inline_max,
-                                 mizu_handle *h, uint32_t caps) {
+                                 mizu_handle *h, uint32_t caps,
+                                 mizu_py_tensor_walk *tensors) {
   ixw w;
   memset(&w, 0, sizeof(w));
   memcpy(w.root, "x", 2);
   w.dst = payload;
   w.limit = inline_max;
   w.caps = caps;
+  w.tensors = tensors;
   ixw_stream(&w, obj);
   if (w.decline) {
     ixw_raise(&w);

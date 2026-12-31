@@ -3051,6 +3051,23 @@ static mizu_py_stage_rc stage_tensor(PyObject *obj, unsigned accept,
   return rc;
 }
 
+/* The layout tiers, then the 'I' writer. Every walk of the value shares its
+   tensors, so each exports once however many tiers it takes. */
+static mizu_py_stage_rc stage_interchange(PyObject *obj, mizu_slot_hdr *hdr,
+                                          uint8_t *payload,
+                                          uint32_t inline_max, mizu_handle *h,
+                                          uint32_t peer_caps) {
+  mizu_py_tensor_walk tensors;
+  mizu_py_tensor_walk_init(&tensors);
+  mizu_py_stage_rc rc = pymizu_stage_layout(obj, hdr, payload, inline_max, h,
+                                            peer_caps, &tensors);
+  if (rc == PY_STAGE_DECLINE)
+    rc = pymizu_ix_stage(obj, hdr, payload, inline_max, h, peer_caps,
+                         &tensors);
+  mizu_py_tensor_walk_clear(&tensors);
+  return rc;
+}
+
 static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
                                    uint8_t *payload, uint32_t inline_max,
                                    mizu_handle *h, uint32_t peer_lang,
@@ -3112,13 +3129,8 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
       obj, hdr, payload, inline_max, peer_caps, foreign);
     if (frc == 0) return 0;
     if (frc > 0) return 1;
-    if (foreign) {
-      const mizu_py_stage_rc lrc = pymizu_stage_layout(
-        obj, hdr, payload, inline_max, h, peer_caps);
-      if (lrc == 0) return 0;
-      if (lrc > 0) return 1;
-      return pymizu_ix_stage(obj, hdr, payload, inline_max, h, peer_caps);
-    }
+    if (foreign)
+      return stage_interchange(obj, hdr, payload, inline_max, h, peer_caps);
   }
   {
     /* a region-backed Frame re-sent whole: the region name (REF, the
@@ -3303,11 +3315,7 @@ static mizu_py_stage_rc stage_impl(PyObject *obj, mizu_slot_hdr *hdr,
        (a no-cap peer, a below-floor value, churn, a non-exact dtype, a
        region failure). The subclass guard rides the leaf classification:
        a masked array's maskless buffer export never reaches the tier */
-    int lrc = pymizu_stage_layout(obj, hdr, payload, inline_max, h,
-                                  peer_caps);
-    if (lrc == 0) return 0;
-    if (lrc > 0) return 1;   /* the defensive raise, never a decline */
-    return pymizu_ix_stage(obj, hdr, payload, inline_max, h, peer_caps);
+    return stage_interchange(obj, hdr, payload, inline_max, h, peer_caps);
   }
   if (Py_TYPE(obj) == &MizuCallFrameType) {
     /* the spec submit (Pool.submit of a pymizu.call): the task stream
