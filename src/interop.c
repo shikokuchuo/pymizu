@@ -6549,8 +6549,10 @@ static void ixw_tensor_refuse(ixw *w, mizu_py_tensor_kind kind,
 }
 
 /* 0 when obj is not a tensor under accept. In a task stream a live view's
-   exact bytes are the 0x13 leaf; anything else is the 0x14 leaf by value,
-   recorded as a zero-copy candidate past the gate. */
+   exact bytes are the 0x13 leaf when it can carry the sender's home; anything
+   else is the 0x14 leaf by value, recorded as a zero-copy candidate past the
+   gate. A buffer is never recorded: ixw_node writes a buffer candidate as a
+   plain array. */
 static int ixw_tensor(ixw *w, PyObject *obj, unsigned accept) {
   const mizu_py_tensor_src *src;
   mizu_py_tensor_ref ref;
@@ -6558,10 +6560,10 @@ static int ixw_tensor(ixw *w, PyObject *obj, unsigned accept) {
     w->tensors, obj, accept, w->caps, &src,
     w->refs && w->h != NULL ? &ref : NULL);
   if (kind == PY_TENSOR_KIND_NONE) return 0;
-  if (kind == PY_TENSOR_KIND_REF) {
+  if (kind == PY_TENSOR_KIND_REF && mizu_py_tensor_ref_keeps_home(&ref)) {
     ixw_ref(w, ref.shm, ref.id, ref.len);
-  } else if (kind == PY_TENSOR_KIND_VALUE) {
-    const int candidate = ixw_plan_open(w) &&
+  } else if (kind == PY_TENSOR_KIND_REF || kind == PY_TENSOR_KIND_VALUE) {
+    const int candidate = ixw_plan_open(w) && !src->has_view &&
       (uint64_t) src->span >= (uint64_t) mizu_py_zc_gate(w->inline_max);
     if (candidate) w->dst = NULL;
     const size_t start = w->total;

@@ -34,14 +34,21 @@ typedef struct {
   const char *why;    /* the decline reason, a static string */
 } mizu_py_tensor_src;
 
-/* A live view's identifier, not NUL-terminated, the region it names, and the
-   home of the object that is sent (0 keeps the layout's). */
+/* A live view's identifier, not NUL-terminated, the region it names, the
+   home of the object that is sent (0 keeps the layout's), and the layout's. */
 typedef struct {
   mizu_shm *shm;
   uint8_t len;
   uint8_t home;
+  uint8_t layout_home;
   char id[MIZU_REF_ID_MAX];
 } mizu_py_tensor_ref;
+
+/* Whether a reference with no home field still arrives as the type sent. */
+static inline int mizu_py_tensor_ref_keeps_home(
+  const mizu_py_tensor_ref *ref) {
+  return ref->home == MIZU_TENSOR_HOME_NONE || ref->home == ref->layout_home;
+}
 
 /* 1 when torch is loaded, so a value can hold a torch.Tensor. */
 int mizu_py_torch_present(void);

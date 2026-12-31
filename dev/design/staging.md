@@ -250,10 +250,13 @@ home of the object that was sent (`MIZU_AUX_REF_HOME`), not the region's: 1
 for a `torch.Tensor`, 2 for an `ndarray`, a `_TensorView`'s own, and 0 for a
 `memoryview`, which keeps the layout's. The 0x13 ref leaf and the MIZL remote
 leaf have no home field, so a tensor that crosses in either one takes the
-layout's home. The capability check comes
-before REFHELD is set. The sender's object is pinned with `mizu_stage_pin`
-until consumer-done, so dropping it right after the send cannot release the
-region before the receiver's own count lands.
+layout's home. The 'I' writer therefore emits the 0x13 leaf only when the
+sender's home is 0 or the layout's (`mizu_py_tensor_ref_keeps_home`), and
+writes any other by value. A layout with home 0 differs from every sender's
+home but 0, because each reader picks its own type for it. The capability
+check comes before REFHELD is set. The sender's object is pinned with
+`mizu_stage_pin` until consumer-done, so dropping it right after the send
+cannot release the region before the receiver's own count lands.
 
 The layout tree and the 'I' writer walk a value more than once: to size it, to
 write it, and again when the first declines to the second. The walks share a
@@ -264,10 +267,14 @@ exports afresh and drops the rest. A source that could not be held is only
 exported again.
 
 The 'I' writer (`ixw_tensor`) emits
-a 0x14 leaf by value or, in a task stream, a live view's bytes as a 0x13 ref.
+a 0x14 leaf by value or, in a task stream, a live view's bytes as a 0x13 ref
+when that keeps the sender's home.
 Past the zc gate a by-value tensor is also a candidate for the task stream's
 one checkout, like a buffer: the selected one is written as its own MIZT
-region (`mizu_py_tensor_region_stage`) and crosses as a 0x13 ref.
+region (`mizu_py_tensor_region_stage`) and crosses as a 0x13 ref. A buffer over
+a live view that goes by value for its home is not a candidate, because the
+buffer candidate's writer would make it a plain array: its bytes stay in the
+stream.
 
 The layout tree writer in `src/layout.c` writes a tensor in a foreign list,
 tuple or dict as a tensor leaf (`leaf_tensor`), so the tree needs

@@ -1320,6 +1320,55 @@ def test_spec_task_arguments(pool):
     ident = _tensor_ref(big)
     spec = pymizu.call("tests.helpers.tensor_refs", big, [big[:2]])
     assert pool.submit(spec).collect(timeout=30) == [ident, None]
+    spec = pymizu.call("tests.helpers.tensor_report", big)
+    assert pool.submit(spec).collect(timeout=30) == [
+        ["Tensor", "torch.float32", list(big.shape), float(big.sum())]
+    ]
+
+
+@needs_torch
+@pytest.mark.parametrize("n", [16, _past("float32")])
+@pytest.mark.parametrize("home", ["torch", "numpy"])
+def test_spec_relays_arrive_as_the_type_sent(pool, home, n):
+    # a leaf of a shared region has an identifier at either size
+    leaf = torch.arange(2 * n, dtype=torch.float32).reshape(2, n)
+    if home == "numpy":
+        leaf = leaf.numpy()
+    box = [torch.ones(_past("float32")), leaf]
+    kept = pool.submit(identity, box).collect(timeout=30)[1]
+    x = kept.numpy() if home == "torch" else torch.from_numpy(kept)
+    ident = _tensor_ref(kept)
+    assert ident is not None and _tensor_ref(x) == ident
+    before = _pickle_dump_count()
+    spec = pymizu.call("tests.helpers.tensor_report", x, k=x)
+    row = [type(x).__name__, str(x.dtype), [2, n], float(x.sum())]
+    assert pool.submit(spec).collect(timeout=30) == [row, row]
+    spec = pymizu.call("tests.helpers.tensor_refs", x, k=x)
+    assert ident not in pool.submit(spec).collect(timeout=30)
+    # only a torch.Tensor past the gate takes a region of its own
+    spec = pymizu.call("tests.helpers.tensor_refs", x)
+    (own,) = pool.submit(spec).collect(timeout=30)
+    assert own != ident
+    assert (own is not None) == (home == "numpy" and n > 16)
+    # sent as it arrived, or as a memoryview, it keeps its identifier
+    spec = pymizu.call(
+        "tests.helpers.tensor_refs", kept, memoryview(np.asarray(kept))
+    )
+    assert pool.submit(spec).collect(timeout=30) == [ident, ident]
+    assert _pickle_dump_count() == before
+
+
+@needs_torch
+def test_spec_relay_of_a_region_without_a_home(pool):
+    x = _Producer(np.ones(_past("float32"), dtype=np.float32))
+    kept = pool.submit(pymizu.call("tests.helpers.identity", x)).collect(30)
+    assert _tensor_ref(kept) is not None
+    a = np.asarray(kept)
+    for y in (a, torch.from_numpy(a)):
+        spec = pymizu.call("tests.helpers.tensor_report", y)
+        assert pool.submit(spec).collect(timeout=30) == [
+            [type(y).__name__, str(y.dtype), list(y.shape), float(y.sum())]
+        ]
 
 
 @needs_torch

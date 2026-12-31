@@ -4396,8 +4396,10 @@ def test_r_task_receives_a_large_tensor_by_region(r_mizu):
         first = _pymizu._tensor_ref(y)
         assert first is not None
         assert np.array_equal(np.asarray(y), x)
-        # the worker's result is the argument's region, not a second copy
-        again = pool.submit(pymizu.call(source="x", x=y)).collect(60)
+        # the worker's result is the argument's region, not a second copy; a
+        # memoryview because the region has no home and y's own type is one
+        relay = pymizu.call(source="x", x=memoryview(np.asarray(y)))
+        again = pool.submit(relay).collect(60)
         assert _pymizu._tensor_ref(again) == first
 
 

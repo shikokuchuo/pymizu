@@ -532,6 +532,7 @@ static int src_ref(const mizu_py_tensor_src *src, uint32_t caps,
     return 0;
   int path = 0;
   ref->home = src->desc.home;
+  ref->layout_home = g.home;
   return live_ident(e, ref, &path) &&
     (!path || (caps & MIZU_CAP_MIZL) != 0);
 }
