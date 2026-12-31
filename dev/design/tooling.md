@@ -126,7 +126,8 @@ python3 ../libmizu/tools/bench.py lint
   against a suitable base.
 - Rows in a group may share state. `ab` fails with a harness error if any row
   in a selected row's group is `na` in one arm or only in some invocations.
-- Performance PRs quote the `ab` stdout table and earlier replicated results;
+- Every PR that changes `src/` or `python/` quotes the `ab` stdout table, run
+  before the push whatever the change is for, and earlier replicated results;
   release-record PRs quote the release table. Changelog entries carry no
   numbers.
 - Use `list` to discover rows. Results and records share `protocol`, `runner`
