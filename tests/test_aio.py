@@ -893,6 +893,42 @@ def test_collect_async_cancel_restores_collectibility(pool):
     asyncio.run(main())
 
 
+def freed_cancelled(pool):
+    task = pool.submit(sleep_ident, 0.2)
+    wait_in_flight(pool)
+    assert task.cancel() is True
+    wait_until(lambda: pool.info()["tasks"]["cancel"] == 0)
+    return task
+
+
+def test_async_collects_reject_a_freed_cancelled_task(pool):
+    async def main():
+        gone = freed_cancelled(pool)
+        with pytest.raises(pymizu.CancelledError):
+            await gone.collect_async()
+        pending = pool.submit(sleep_ident, 0.3)
+        with pytest.raises(pymizu.CancelledError) as exc_info:
+            await pool.collect_any_async([gone, pending])
+        assert exc_info.value.index == 0
+        with pytest.raises(pymizu.CancelledError) as exc_info:
+            await pool.collect_all_async([pending, gone])
+        assert exc_info.value.index == 1
+        assert pending.collect(timeout=10) == 0.3
+
+    asyncio.run(main())
+
+
+def test_collect_async_after_the_controller_stop_is_cancelled():
+    async def main():
+        p = pymizu.Pool.create(1)
+        task = p.submit(sleep_ident, 0.2)
+        assert p.stop(timeout=10) is True
+        with pytest.raises(pymizu.CancelledError):
+            await task.collect_async()
+
+    asyncio.run(main())
+
+
 def test_blocking_collect_refuses_armed_task(pool):
     async def main():
         task = pool.submit(square, 5)
@@ -1007,10 +1043,10 @@ def test_singles_verbs_validate_arguments(pool):
 
 def test_tasks_enroll_validates_arguments(pool):
     task = pool.submit(square, 5)
-    with pytest.raises(TypeError, match="1 or 2 arguments"):
+    with pytest.raises(TypeError, match="1 to 3 arguments"):
         pool._h._tasks_enroll()
-    with pytest.raises(TypeError, match="1 or 2 arguments"):
-        pool._h._tasks_enroll([task], False, False)
+    with pytest.raises(TypeError, match="1 to 3 arguments"):
+        pool._h._tasks_enroll([task], False, False, False)
     with pytest.raises(TypeError, match="not a task handle"):
         pool._h._tasks_enroll([task, object()])
     assert task.collect(timeout=5) == 25

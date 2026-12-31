@@ -409,7 +409,7 @@ def test_pool_stop_excludes_polls_and_reads(tmp_path):
     assert at - start > TASK_S / 2
     with pytest.raises(pymizu.MizuError):
         pool.info()
-    assert t.state == "collected"
+    assert t.state == "cancel"
     assert t.cancel() is False
     pool.destroy()
 

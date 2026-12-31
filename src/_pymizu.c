@@ -291,6 +291,11 @@ static PyObject *caught_new_steal(PyObject *exc) {   /* steals exc */
   return (PyObject *) c;
 }
 
+static PyObject *caught_cancelled(void) {
+  return caught_new_steal(PyObject_CallFunction(
+    MizuCancelledError, "s", "pymizu: task cancelled or pool stopped"));
+}
+
 // Task frames (the Pool.submit payload marker) --------------------------------
 
 /* A plain tuple subclass, items 0/1/2 = fn/args/kwargs, no extra fields.
@@ -6897,8 +6902,7 @@ static PyObject *read_impl(const mizu_slot_hdr *hdr, const uint8_t *payload,
     return caught_new_steal(exc);
   }
   case MIZU_RS_CANCEL:
-    return caught_new_steal(PyObject_CallFunction(
-      MizuCancelledError, "s", "pymizu: task cancelled or pool stopped"));
+    return caught_cancelled();
   case MIZU_RS_DIED:
     return caught_new_steal(worker_died_of(ctx));
   case MIZU_RS_LOST:
@@ -8876,6 +8880,9 @@ typedef struct {
   PyObject *pool;      /* keeps the pool handle alive */
   unsigned async_pending;  /* an asyncio consumer enrolled: blocking
                               collects refuse (one consumer per result) */
+  unsigned cancelled;      /* cancel() won: the worker frees the slot at its
+                              skip or publish, after which the core reads
+                              the handle as collected */
 } MizuTask;
 
 /* One entry per enrolled single-task asyncio waiter, the R registry's
@@ -8898,6 +8905,8 @@ typedef struct {
   unsigned stopping;   /* a stop's core call is in flight (GIL-guarded):
                           the stop gate (pool_stop_gate) holds every other
                           verb off the mapping it releases */
+  unsigned stopped;    /* stop() released the core handle, which stays
+                          allocated and answers as a closed handle */
   mizu_role role;
   MizuViewCache *vcache;
   PyObject *trace_fn;
@@ -9018,6 +9027,19 @@ static mizu_pool *pool_get(MizuPool *self) {
   if (p == NULL && !PyErr_Occurred())
     PyErr_SetString(PyExc_ValueError, "pymizu: pool handle is closed");
   return p;
+}
+
+/* The submit family's unwrap. */
+static mizu_pool *pool_get_running(MizuPool *self) {
+  if (self->stopped) {
+    PyErr_SetString(MizuStoppedError, "pymizu: pool stopped");
+    return NULL;
+  }
+  return pool_get(self);
+}
+
+static int task_cancelled(const MizuTask *t) {
+  return t->cancelled || ((const MizuPool *) t->pool)->stopped;
 }
 
 static PyObject *pool_raise(mizu_pool *p) {
@@ -9193,6 +9215,11 @@ static PyObject *caught_or_value(PyObject *v, size_t index, int with_index) {
   return NULL;
 }
 
+static PyObject *raise_cancelled(size_t index, int with_index) {
+  PyObject *box = caught_cancelled();
+  return box == NULL ? NULL : caught_or_value(box, index, with_index);
+}
+
 // Task handles -------------------------------------------------------------------
 
 static MizuTask *task_wrap(MizuPool *pool, const mizu_task *t) {
@@ -9224,6 +9251,7 @@ typedef struct {
   mizu_task inline_ts[16];
   mizu_task *ts;
   size_t n;
+  size_t cancelled;   /* the first handle already cancelled; n when none */
 } MizuTaskArray;
 
 static void tasks_dispose(MizuTaskArray *tasks) {
@@ -9258,12 +9286,15 @@ static MizuPool *tasks_get(MizuPool *self, PyObject *arg,
   mizu_task *ts = tasks->ts;
   MizuPool *pool = NULL;
   PyObject **items = PySequence_Fast_ITEMS(seq);
+  tasks->cancelled = (size_t) n;
   for (Py_ssize_t i = 0; i < n; i++) {
     MizuTask *t = (MizuTask *) items[i];
     if (Py_TYPE(t) != &MizuTaskType) {
       PyErr_SetString(PyExc_TypeError, "pymizu: not a task handle");
       goto fail;
     }
+    if (tasks->cancelled == (size_t) n && task_cancelled(t))
+      tasks->cancelled = (size_t) i;
     if (check_async && t->async_pending) {
       PyErr_SetString(MizuError,
                       "pymizu: task has a pending async consumer — one "
@@ -9672,7 +9703,7 @@ static PyObject *Pool_exec_submit(MizuPool *self, PyObject *const *args,
     return NULL;
   PyObject *payload = slots[0];
   PyObject *tmo = slots[1] != NULL ? slots[1] : Py_None;
-  mizu_pool *p = pool_get(self);
+  mizu_pool *p = pool_get_running(self);
   if (p == NULL) return NULL;
   double ms;
   if (timeout_ms_of(tmo, &ms) < 0) return NULL;
@@ -9850,7 +9881,7 @@ static PyObject *pool_submit_impl(MizuPool *self, PyObject *const *args,
     return NULL;
   PyObject *payload = slots[0];
   PyObject *tmo = slots[1] != NULL ? slots[1] : Py_None;
-  mizu_pool *p = pool_get(self);
+  mizu_pool *p = pool_get_running(self);
   if (p == NULL) return NULL;
   double ms;
   if (timeout_ms_of(tmo, &ms) < 0) return NULL;
@@ -9896,7 +9927,7 @@ join).");
 
 static PyObject *Pool_worker_ident(MizuPool *self,
                                    PyObject *Py_UNUSED(args)) {
-  mizu_pool *p = pool_get(self);
+  mizu_pool *p = pool_get_running(self);
   if (p == NULL) return NULL;
   MizuHandleCtx *hctx = (MizuHandleCtx *) self->vcache;
   if (hctx->pool_ident == 0)
@@ -9943,7 +9974,7 @@ static PyObject *Pool_submit_batch(MizuPool *self, PyObject *const *args,
     return NULL;
   PyObject *seq = slots[0];
   PyObject *tmo = slots[1] != NULL ? slots[1] : Py_None;
-  mizu_pool *p = pool_get(self);
+  mizu_pool *p = pool_get_running(self);
   if (p == NULL) return NULL;
   double ms;
   if (timeout_ms_of(tmo, &ms) < 0) return NULL;
@@ -10069,10 +10100,15 @@ static PyObject *Pool_collect_any(MizuPool *self, PyObject *const *args,
   MizuPool *pool = tasks_get(self, seq, &tasks, 1);
   if (pool == NULL) return NULL;
   mizu_task *ts = tasks.ts;
-  size_t n = tasks.n;
+  /* a cancelled handle is terminal already: only the handles ahead of it
+     can report first, and only if one is terminal now */
+  const size_t cancelled = tasks.cancelled;
+  const int has_cancelled = cancelled < tasks.n;
+  size_t n = has_cancelled ? cancelled : tasks.n;
+  if (has_cancelled) ms = 0;
   void *v = NULL;
   size_t idx = 0;
-  mizu_status st = MIZU_OK;
+  mizu_status st = MIZU_TIMEOUT;
   int err = 0;
   mizu_pool *p = self->core;
   const int parks = ms != 0;
@@ -10081,7 +10117,7 @@ static PyObject *Pool_collect_any(MizuPool *self, PyObject *const *args,
     return NULL;
   }
   double slice = ms < 0 ? MIZU_PY_WAIT_SLICE_MS : ms;
-  for (;;) {
+  while (n > 0) {
     POOL_CALL(self, p, st, mizu_pool_collect_any(p, ts, n, &idx, &v, slice), err);
     if (err) break;
     if (st != MIZU_TIMEOUT || ms >= 0 || self->core == NULL) break;
@@ -10090,6 +10126,7 @@ static PyObject *Pool_collect_any(MizuPool *self, PyObject *const *args,
   tasks_dispose(&tasks);
   if (err) return NULL;
   if (st == MIZU_TIMEOUT) {
+    if (has_cancelled) return raise_cancelled(cancelled, 1);
     if (ms < 0) {
       pool_get(self);
       return NULL;
@@ -10111,6 +10148,32 @@ static PyObject *Pool_collect_any(MizuPool *self, PyObject *const *args,
   return out;
 }
 
+/* The set holds a cancelled handle, so it can only fail: the first failure
+   by position raises at once and nothing else is consumed. Ahead of the
+   cancelled handle only an outcome that is final now counts — DIED is left
+   out because a take-back can still turn it into a result, which a claim
+   here would then consume. */
+static PyObject *collect_all_cancelled(MizuPool *self,
+                                       const MizuTaskArray *tasks) {
+  mizu_pool *p = self->core;
+  for (size_t i = 0; !self->stopped && i < tasks->cancelled; i++) {
+    const int tst = mizu_pool_task_state(p, &tasks->ts[i]);
+    if (tst != MIZU_RS_ERR && tst != MIZU_RS_CANCEL && tst != MIZU_RS_LOST)
+      continue;
+    void *v = NULL;
+    mizu_status st = MIZU_OK;
+    int err = 0;
+    POOL_CALL(self, p, st, mizu_pool_collect(p, &tasks->ts[i], &v, 0), err);
+    /* the call may have run a deferred teardown: p is not read again */
+    if (err) return NULL;
+    if (st == MIZU_OK && Py_TYPE((PyObject *) v) == &MizuCaughtType)
+      return caught_or_value((PyObject *) v, i, 1);
+    if (st == MIZU_OK) Py_DECREF((PyObject *) v);
+    break;
+  }
+  return raise_cancelled(tasks->cancelled, 1);
+}
+
 PyDoc_STRVAR(pool_collect_all_doc,
 "collect_all(tasks, timeout=None) -> list | sentinel\n\n\
 Wait until every task is terminal; return all values in input order. On\n\
@@ -10118,7 +10181,9 @@ the first non-OK outcome by position it raises with an `index` attribute\n\
 — only the reported handle is consumed; every other, the results ahead\n\
 of it included, stays collectible. A result that fails to read raises\n\
 with `index` and a `values` attribute carrying the consumed prefix.\n\
-pymizu.TIMEOUT consumes nothing.");
+pymizu.TIMEOUT consumes nothing. A task already cancelled with cancel()\n\
+cannot succeed, so the call does not wait for the others: it raises at\n\
+once, for that task or for one ahead of it that has already failed.");
 
 static PyObject *Pool_collect_all(MizuPool *self, PyObject *const *args,
                                   Py_ssize_t nargs, PyObject *kwnames) {
@@ -10135,6 +10200,11 @@ static PyObject *Pool_collect_all(MizuPool *self, PyObject *const *args,
   if (pool == NULL) return NULL;
   mizu_task *ts = tasks.ts;
   size_t n = tasks.n;
+  if (tasks.cancelled < n) {
+    PyObject *r = collect_all_cancelled(self, &tasks);
+    tasks_dispose(&tasks);
+    return r;
+  }
   PyObject *out = PyList_New((Py_ssize_t) n);
   if (out == NULL) {
     tasks_dispose(&tasks);
@@ -10301,7 +10371,9 @@ Orderly shutdown, controller only: broadcast shutdown, wake every parked\n\
 participant, cancel all pending tasks (blocked collectors raise\n\
 pymizu.CancelledError), then wait up to `timeout` seconds for clean worker\n\
 exits and unlink. False on expiry — the workers still exit on their own.\n\
-Idempotent; the handle is dead afterwards.");
+Idempotent; the handle is dead afterwards: a submit raises\n\
+pymizu.StoppedError and collecting one of its tasks raises\n\
+pymizu.CancelledError.");
 
 static PyObject *Pool_stop(MizuPool *self, PyObject *const *args,
                            Py_ssize_t nargs, PyObject *kwnames) {
@@ -10354,8 +10426,9 @@ static PyObject *Pool_stop(MizuPool *self, PyObject *const *args,
   role_leave(&self->waiter_active);
   role_leave(&self->producer_active);
   if (err) return NULL;
-  /* the handle stays alive (a post-stop submit reads the shutdown flag as
-     StoppedError); the finalizer's destroy is a no-op after */
+  /* the handle stays alive, released; the finalizer's destroy is a no-op
+     after */
+  self->stopped = 1;
   return PyBool_FromLong(st == MIZU_OK);
 }
 
@@ -10844,7 +10917,7 @@ A map's batch-sizing inputs in one read pass. A worker's first nested map\n\
 claims its submitter slot here, exactly as a first nested submit does.");
 
 static PyObject *Pool_map_caps(MizuPool *self, PyObject *Py_UNUSED(args)) {
-  mizu_pool *p = pool_get(self);
+  mizu_pool *p = pool_get_running(self);
   if (p == NULL) return NULL;
   uint32_t live, free_rs, inj_cap, inline_entry;
   if (mizu_pool_map_caps(p, &free_rs, &inj_cap, &inline_entry, &live) != 0)
@@ -10926,7 +10999,7 @@ static PyObject *Pool_notify_arm(MizuPool *self, PyObject *args) {
   if (!PyArg_ParseTuple(args, "OO:_notify_arm", &loop, &cb))
     return NULL;
   if (notify_drain_check(cb) < 0) return NULL;
-  mizu_pool *p = pool_get(self);
+  mizu_pool *p = pool_get_running(self);
   if (p == NULL) return NULL;
   MizuNotify *rec = self->notify;
   if (rec == NULL) {
@@ -10980,24 +11053,30 @@ static PyObject *Pool_task_notify(MizuPool *self, PyObject *args) {
 }
 
 PyDoc_STRVAR(pool_tasks_enroll_doc,
-"_tasks_enroll(tasks, any=False) -> bool\n\n\
+"_tasks_enroll(tasks, any=False, settle_cancelled=False) -> bool\n\n\
 The asyncio enrollment (pymizu._aio), fused: flag every task's\n\
 async-consumer marker and announce NOTIFY on its slot, all-or-nothing —\n\
 a task with a pending async consumer raises with nothing flagged or\n\
 announced. After the announce fence, return whether any (any=true) or all\n\
-tasks are terminal, reusing the enrollment's task array without allocating.");
+tasks are terminal, reusing the enrollment's task array without allocating.\n\
+With settle_cancelled, a set holding an already cancelled task returns True\n\
+with nothing flagged or announced: the settle collect reports it.");
 
 static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *const *args,
                                    Py_ssize_t nargs) {
-  if (nargs < 1 || nargs > 2) {
+  if (nargs < 1 || nargs > 3) {
     PyErr_Format(PyExc_TypeError,
-                 "_tasks_enroll() takes 1 or 2 arguments (%zd given)", nargs);
+                 "_tasks_enroll() takes 1 to 3 arguments (%zd given)", nargs);
     return NULL;
   }
-  int any = 0;
-  if (nargs == 2) {
+  int any = 0, settle_cancelled = 0;
+  if (nargs >= 2) {
     any = PyObject_IsTrue(args[1]);
     if (any < 0) return NULL;
+  }
+  if (nargs == 3) {
+    settle_cancelled = PyObject_IsTrue(args[2]);
+    if (settle_cancelled < 0) return NULL;
   }
   PyObject *seq =
     PySequence_Fast(args[0], "pymizu: expected a task sequence");
@@ -11007,6 +11086,11 @@ static PyObject *Pool_tasks_enroll(MizuPool *self, PyObject *const *args,
   if (pool == NULL) {
     Py_DECREF(seq);
     return NULL;
+  }
+  if (settle_cancelled && tasks.cancelled < tasks.n) {
+    tasks_dispose(&tasks);
+    Py_DECREF(seq);
+    Py_RETURN_TRUE;
   }
   PyObject **items = PySequence_Fast_ITEMS(seq);
   for (size_t i = 0; i < tasks.n; i++)
@@ -11259,6 +11343,7 @@ static PyObject *Task_collect(MizuTask *self, PyObject *const *args,
   }
   double ms;
   if (timeout_ms_of(tmo, &ms) < 0) return NULL;
+  if (task_cancelled(self)) return raise_cancelled(0, 0);
   /* the executor's drain settles with collect(0) alongside an outside
      blocking collect by design: polls stay unguarded */
   const int parks = ms != 0;
@@ -11296,7 +11381,9 @@ PyDoc_STRVAR(task_cancel_doc,
 "cancel() -> bool\n\n\
 Advisory only, and never interrupts: a queued task is skipped, and a\n\
 running one completes with its result dropped. Returns True when this\n\
-call cancelled the task, False in every other case.");
+call cancelled the task, False in every other case. A cancelled task\n\
+raises pymizu.CancelledError from collect() from then on, and\n\
+collect_any() / collect_all() report it at once with its `index`.");
 
 static PyObject *Task_cancel(MizuTask *self, PyObject *Py_UNUSED(args)) {
   MizuPool *pool = (MizuPool *) self->pool;
@@ -11308,13 +11395,16 @@ static PyObject *Task_cancel(MizuTask *self, PyObject *Py_UNUSED(args)) {
     mizu_task t = { self->word };
     cancelled = mizu_pool_cancel(pool->core, &t);
   }
+  if (cancelled) self->cancelled = 1;
   return PyBool_FromLong(cancelled);
 }
 
 static PyObject *Task_state_get(MizuTask *self, void *Py_UNUSED(closure)) {
   MizuPool *pool = (MizuPool *) self->pool;
   const char *state = "dropped";
-  if (self->word != 0 && pool->core != NULL && pool->stopping) {
+  if (self->word != 0 && pool->core != NULL && task_cancelled(self)) {
+    state = "cancel";
+  } else if (self->word != 0 && pool->core != NULL && pool->stopping) {
     state = "collected";   /* the released pool's answer (FREE), as after */
   } else if (self->word != 0 && pool->core != NULL &&
              pool->self_pid == mizu_self_pid()) {
@@ -11411,6 +11501,19 @@ static PyObject *Task_collect_async(MizuTask *self,
                     "pymizu: task has a pending async consumer — one "
                     "consumer per result");
     return NULL;
+  }
+  if (task_cancelled(self)) {
+    PyObject *box = caught_cancelled();
+    PyObject *fut = box != NULL ? PyObject_CallNoArgs(aio_waiter_type) : NULL;
+    if (fut == NULL) {
+      Py_XDECREF(box);
+      return NULL;
+    }
+    if (aio_settle(fut, box) < 0) {
+      Py_DECREF(fut);
+      return NULL;
+    }
+    return fut;
   }
   mizu_pool *p = pool_get(pool);
   if (p == NULL) return NULL;

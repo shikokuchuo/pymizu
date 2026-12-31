@@ -1079,7 +1079,10 @@ class Pool:
             consumed, and every other handle, including the results ahead of
             it, stays collectible. A result that fails to read raises with
             ``index`` and a ``values`` attribute carrying the consumed prefix.
-            The `TIMEOUT` sentinel consumes nothing.
+            The `TIMEOUT` sentinel consumes nothing. A task already cancelled
+            with `cancel()` cannot succeed, so the call does not wait for the
+            others: it raises at once, for that task or for one ahead of it
+            that has already failed.
 
         Raises
         ------
@@ -1520,7 +1523,9 @@ class Pool:
 
         Tell the workers to exit, cancel pending tasks, wait up to
         ``timeout`` seconds for clean exits, and release the shared
-        memory. Safe to call more than once.
+        memory. Safe to call more than once. Afterwards a submit on this
+        handle raises `StoppedError`, and collecting one of its tasks
+        raises `CancelledError`.
 
         Returns
         -------
