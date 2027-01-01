@@ -2691,11 +2691,15 @@ Test a received value with `pymizu.is_remote_error(x)`; raise it to propagate th
 A tensor sent between two Python processes keeps its dtype, shape, and values, and does not pickle:
 
 ```python
+import pymizu
 import torch
 
-x = torch.arange(1_000_000, dtype=torch.float32).reshape(1000, 1000)
-ch.send(x)
-y = ch.recv(timeout=5)    # a torch.Tensor over shared memory: no copy
+with pymizu.Channel.create("ch.send(ch.recv())") as ch:
+    x = torch.arange(20_000, dtype=torch.float32).reshape(200, 100)
+    ch.send(x)
+    y = ch.recv(timeout=30)  # a torch.Tensor over shared memory: no copy
+
+print(y.shape)               # torch.Size([200, 100])
 ```
 
 The send copies the tensor into shared memory once, and the receive copies nothing.
@@ -2859,6 +2863,19 @@ A task that returns a tensor it received sends it back without copying.
 A task that returns a list, tuple, or dict of tensors does not pickle either, under the [channel's rules](channels.qmd#tensors).
 A large one-dimensional float64 or integer array, or a [`Frame`](`pymizu.Frame`), joins that region too. Such an array is writable there; as the only large argument of a task it arrives read-only.
 A worker imports torch when its first tensor arrives; importing it in the worker beforehand moves that cost out of the first task.
+
+Both the argument and the result take the tensor path in this example:
+
+```python
+import pymizu
+import torch
+
+with pymizu.Pool.create(2) as pool:
+    x = torch.ones(200, 100)
+    y = pool.submit(torch.softmax, x, dim=1).collect(timeout=30)
+
+print(y.shape)  # torch.Size([200, 100])
+```
 
 ## Frames as task arguments
 
@@ -3418,9 +3435,20 @@ echo(sv).dimnames                  # (('r1', 'r2'), ('c1', 'c2', 'c3'))
 Slices, copies, pickle round trips, and other rebuilds drop `StringVector` labels so they cannot describe changed data.
 
 A `torch.Tensor` crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts.
-So does any other array that exports DLPack and has neither the buffer protocol nor an Arrow export.
+The R peer behind `echo()` does not import torch: it receives a backend-neutral `mizu_tensor` and sends it on unchanged, so the return trip carries only a reference to the same region:
+
+```python
+import torch
+
+x = torch.arange(40_000, dtype=torch.float32).reshape(200, 200)
+back = echo(x)
+type(back) is torch.Tensor   # True
+torch.equal(back, x)         # True
+```
+
+To compute on the tensor in R, `mizu_as_torch()` exposes the received `mizu_tensor` as an R torch tensor without copying.
+Any other array that exports DLPack and has neither the buffer protocol nor an Arrow export takes the same path.
 Its strides follow the rule in [Tensors](channels.qmd#tensors): a slice that skips elements arrives contiguous, and any other layout is kept.
-R receives a `mizu_tensor`, which `mizu_as_torch()` converts to an R torch tensor without copying.
 The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send.
 R torch has no `uint16`, `uint32`, or `uint64` type: R can send such a tensor on but not convert it.
 A numpy array is not a tensor here: it crosses as an R vector or array, as shown above.

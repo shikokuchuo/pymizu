@@ -116,11 +116,15 @@ An uncaught error in the peer crosses as a value, not a raised exception: a [pym
 A tensor sent between two Python processes keeps its dtype, shape, and values, and does not pickle:
 
 ``` python
+import pymizu
 import torch
 
-x = torch.arange(1_000_000, dtype=torch.float32).reshape(1000, 1000)
-ch.send(x)
-y = ch.recv(timeout=5)    # a torch.Tensor over shared memory: no copy
+with pymizu.Channel.create("ch.send(ch.recv())") as ch:
+    x = torch.arange(20_000, dtype=torch.float32).reshape(200, 100)
+    ch.send(x)
+    y = ch.recv(timeout=30)  # a torch.Tensor over shared memory: no copy
+
+print(y.shape)               # torch.Size([200, 100])
 ```
 
 The send copies the tensor into shared memory once, and the receive copies nothing. Below 32 KB the tensor travels inside the message and the receiver gets its own copy. Sending a received tensor on, unchanged, moves no data: the next process maps the same memory. A slice or a reshape of it is sent as a copy.

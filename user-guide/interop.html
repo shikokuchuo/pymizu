@@ -87,7 +87,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-c93025ad43199b37c97217bfed81a3d5.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-b8e68d4586fb39b636a9406a424cddd8.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-c15a1fcf344c03266a64c7c512905311.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -127,6 +127,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <style id="gd-wide-layout-vars">:root{--gd-wide-content-scale:1.5;--gd-wide-sidebar-scale:1.2;}</style>
 <script src="../theme-init.js"></script>
 <meta name="gd-scale-to-fit" data-selectors="[&quot;table&quot;]" data-min-scale="0.5">
+<meta name="gd-logo-tooltip" content="<code>v0.1.1</code><br>Released 2026-11-12">
 <style>:root{--gd-nav-prefix-api:"API";--gd-nav-prefix-cli:"CLI";--gd-nav-prefix-mcp:"MCP";}</style>
 <link rel="canonical" href="https://shikokuchuo.net/pymizu/user-guide/interop.html">
 <meta property="og:url" content="https://shikokuchuo.net/pymizu/user-guide/interop.html">
@@ -167,6 +168,10 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
   <li class="nav-item">
     <a class="nav-link" href="../reference/index.html"> 
 <span class="menu-text">Reference</span></a>
+  </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="../changelog.html"> 
+<span class="menu-text">Changelog</span></a>
   </li>  
 </ul>
             <ul class="navbar-nav navbar-nav-scroll ms-auto">
@@ -366,22 +371,29 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>sv.axis_names <span class="op">=</span> (<span class="st">"row"</span>, <span class="st">"column"</span>)</span>
 <span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>echo(sv).dimnames                  <span class="co"># (('r1', 'r2'), ('c1', 'c2', 'c3'))</span></span></code></pre></div>
 <p>Slices, copies, pickle round trips, and other rebuilds drop <a href="../reference/StringVector.html#pymizu.StringVector" class="gdls-link gdls-code">StringVector</a> labels so they cannot describe changed data.</p>
-<p>A <code>torch.Tensor</code> crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts. So does any other array that exports DLPack and has neither the buffer protocol nor an Arrow export. Its strides follow the rule in <a href="../user-guide/channels.html#tensors">Tensors</a>: a slice that skips elements arrives contiguous, and any other layout is kept. R receives a <code>mizu_tensor</code>, which <code>mizu_as_torch()</code> converts to an R torch tensor without copying. The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send. R torch has no <code>uint16</code>, <code>uint32</code>, or <code>uint64</code> type: R can send such a tensor on but not convert it. A numpy array is not a tensor here: it crosses as an R vector or array, as shown above. A tensor that R sends back arrives as a <code>torch.Tensor</code> when the R side held a torch tensor, and otherwise as a <code>torch.Tensor</code> if torch is already imported, else a numpy array. R sends the values of a torch tensor without its autograd graph, so it arrives with <code>requires_grad</code> false. It arrives C-contiguous, unless it is a tensor R received and sent on unchanged, which keeps its layout. Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in <a href="../user-guide/channels.html#tensors">Tensors</a>.</p>
+<p>A <code>torch.Tensor</code> crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts. The R peer behind <code>echo()</code> does not import torch: it receives a backend-neutral <code>mizu_tensor</code> and sends it on unchanged, so the return trip carries only a reference to the same region:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>x <span class="op">=</span> torch.arange(<span class="dv">40_000</span>, dtype<span class="op">=</span>torch.float32).reshape(<span class="dv">200</span>, <span class="dv">200</span>)</span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>back <span class="op">=</span> echo(x)</span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="bu">type</span>(back) <span class="kw">is</span> torch.Tensor   <span class="co"># True</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>torch.equal(back, x)         <span class="co"># True</span></span></code></pre></div>
+<p>To compute on the tensor in R, <code>mizu_as_torch()</code> exposes the received <code>mizu_tensor</code> as an R torch tensor without copying. Any other array that exports DLPack and has neither the buffer protocol nor an Arrow export takes the same path. Its strides follow the rule in <a href="../user-guide/channels.html#tensors">Tensors</a>: a slice that skips elements arrives contiguous, and any other layout is kept. The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send. R torch has no <code>uint16</code>, <code>uint32</code>, or <code>uint64</code> type: R can send such a tensor on but not convert it. A numpy array is not a tensor here: it crosses as an R vector or array, as shown above. A tensor that R sends back arrives as a <code>torch.Tensor</code> when the R side held a torch tensor, and otherwise as a <code>torch.Tensor</code> if torch is already imported, else a numpy array. R sends the values of a torch tensor without its autograd graph, so it arrives with <code>requires_grad</code> false. It arrives C-contiguous, unless it is a tensor R received and sent on unchanged, which keeps its layout. Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in <a href="../user-guide/channels.html#tensors">Tensors</a>.</p>
 </section>
 <section id="what-doesnt-cross" class="level1">
 <h1>What doesn’t cross</h1>
 <p>Some values have no equivalent on the other side. pymizu declines them at send time with a <a href="../reference/DeclinedError.html#pymizu.DeclinedError" class="gdls-link gdls-code">DeclinedError</a> (a subclass of <code>TypeError</code>) that names the offending value on its <code>path</code> and <code>reason</code> attributes. The channel stays usable:</p>
-<div class="sourceCode" id="cb6"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> decimal</span>
-<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
-<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>tbl <span class="op">=</span> pa.table({<span class="st">"price"</span>: pa.array([decimal.Decimal(<span class="st">"1.5"</span>)])})</span>
-<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="cf">try</span>:</span>
-<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>    ch.send(tbl)</span>
-<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a><span class="cf">except</span> pymizu.DeclinedError <span class="im">as</span> e:</span>
-<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(e)</span>
-<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>    <span class="co"># pymizu: value is not portable to the peer (column 'price': an Arrow type</span></span>
-<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a>    <span class="co"># with no portable home (format 'd:2,1'))</span></span>
-<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>ch.close()</span></code></pre></div>
+<div class="sourceCode" id="cb7"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> decimal</span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pyarrow <span class="im">as</span> pa</span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>tbl <span class="op">=</span> pa.table({<span class="st">"price"</span>: pa.array([decimal.Decimal(<span class="st">"1.5"</span>)])})</span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a><span class="cf">try</span>:</span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    ch.send(tbl)</span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a><span class="cf">except</span> pymizu.DeclinedError <span class="im">as</span> e:</span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>    <span class="bu">print</span>(e)</span>
+<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a>    <span class="co"># pymizu: value is not portable to the peer (column 'price': an Arrow type</span></span>
+<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a>    <span class="co"># with no portable home (format 'd:2,1'))</span></span>
+<span id="cb7-11"><a href="#cb7-11" aria-hidden="true" tabindex="-1"></a>ch.close()</span></code></pre></div>
 <p>From Python, also declined: Arrow nested, <code>time</code>, and <code>interval</code> columns. An Arrow <code>uint8</code> column <em>with nulls</em> is a <code>TypeError</code>: an R raw vector has no <code>NA</code>.</p>
 <p>From R: a <code>POSIXlt</code> time and S4 objects stay on R’s side. So does a named <code>Date</code> or <code>POSIXct</code>, since names travel only on plain atomic vectors, character vectors, and factors. Among data frames: a data.table, a groupedData-style frame (a formula attribute), and a column that is itself a labeled matrix.</p>
 <p>Live objects are deliberately outside the transport: callables, generators, modules, object proxies, and attribute access would require an RPC dispatcher with liveness and reentrancy rules. For remote computation, use <a href="../reference/call.html#pymizu.call" class="gdls-link"><code>pymizu.call()</code></a> or <code>mizu_call()</code> specs, including <code>.source =</code> tasks; use channels to stream values.</p>
@@ -397,37 +409,37 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="mixed-language-pools" class="level1">
 <h1>Mixed-language pools</h1>
 <p>A pool’s workers can be R processes: <a href="../reference/r_launcher.html#pymizu.r_launcher" class="gdls-link gdls-code">pymizu.r_launcher()</a> spawns them, and <a href="../reference/call.html#pymizu.call" class="gdls-link gdls-code">pymizu.call()</a> builds a language-neutral task — a qualified <code>"pkg::fn"</code> name for R or <code>"mod.fn"</code> for Python, or a <code>source=</code> string, plus constant arguments:</p>
-<div class="sourceCode" id="cb7"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> numpy <span class="im">as</span> np</span>
-<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>
-<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>pool <span class="op">=</span> pymizu.Pool.create(<span class="dv">4</span>, launcher<span class="op">=</span>pymizu.r_launcher())</span>
-<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>t <span class="op">=</span> pool.submit(pymizu.call(<span class="st">"stats::quantile"</span>, np.arange(<span class="fl">101.0</span>),</span>
-<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>                            probs<span class="op">=</span>np.array([<span class="fl">0.25</span>, <span class="fl">0.5</span>, <span class="fl">0.75</span>]), names<span class="op">=</span><span class="va">False</span>))</span>
-<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(t.collect())                  <span class="co"># [ 25.  50.  75.]</span></span>
-<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a>t2 <span class="op">=</span> pool.submit(pymizu.call(source<span class="op">=</span><span class="st">"y &lt;- x * 2</span><span class="ch">\n</span><span class="st">y + 1"</span>, x<span class="op">=</span><span class="dv">20</span>))</span>
-<span id="cb7-9"><a href="#cb7-9" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(t2.collect())                 <span class="co"># 41</span></span>
-<span id="cb7-10"><a href="#cb7-10" aria-hidden="true" tabindex="-1"></a>pool.stop()</span></code></pre></div>
+<div class="sourceCode" id="cb8"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> numpy <span class="im">as</span> np</span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pymizu</span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a>pool <span class="op">=</span> pymizu.Pool.create(<span class="dv">4</span>, launcher<span class="op">=</span>pymizu.r_launcher())</span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>t <span class="op">=</span> pool.submit(pymizu.call(<span class="st">"stats::quantile"</span>, np.arange(<span class="fl">101.0</span>),</span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>                            probs<span class="op">=</span>np.array([<span class="fl">0.25</span>, <span class="fl">0.5</span>, <span class="fl">0.75</span>]), names<span class="op">=</span><span class="va">False</span>))</span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(t.collect())                  <span class="co"># [ 25.  50.  75.]</span></span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a>t2 <span class="op">=</span> pool.submit(pymizu.call(source<span class="op">=</span><span class="st">"y &lt;- x * 2</span><span class="ch">\n</span><span class="st">y + 1"</span>, x<span class="op">=</span><span class="dv">20</span>))</span>
+<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(t2.collect())                 <span class="co"># 41</span></span>
+<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a>pool.stop()</span></code></pre></div>
 <p>Unnamed arguments become positional, keyword arguments named, matching R’s calling convention. A <code>source=</code> task runs in a fresh environment with keyword arguments bound as names and positional arguments as <code>_1</code>, <code>_2</code>, …; the result is the value of the last expression.</p>
 <p>On an R-worker pool, submitting a plain Python callable raises an error naming <a href="../reference/call.html#pymizu.call" class="gdls-link gdls-code">pymizu.call()</a>. Task errors cross as <a href="../reference/TaskError.html#pymizu.TaskError" class="gdls-link gdls-code">TaskError</a> with the R error type preserved in <code>remote_type</code>. Arguments follow the same rules as channel payloads, zero-copy included: a large array crosses as one shared view, and an array that is already a received view crosses as its name alone. A pool’s workers all run one language — mixing R and Python workers in one pool is not supported. The reverse direction works the same way: <code>mizu::mizu_pool()</code> with <code>mizu::mizu_py_launcher()</code>, and <code>mizu::mizu_submit_call()</code> with <code>mizu::mizu_call()</code> specs.</p>
 </section>
 <section id="mapping-over-a-foreign-pool" class="level1">
 <h1>Mapping over a foreign pool</h1>
 <p>To map an R function over Python data, pass a <a href="../reference/call.html#pymizu.call" class="gdls-link gdls-code">pymizu.call()</a> spec as the <code>fn</code> of <a href="../reference/pymizu.Pool.map.html" class="gdls-link gdls-code">Pool.map()</a> or <a href="../reference/pymizu.Pool.map_prepare.html" class="gdls-link gdls-code">Pool.map_prepare()</a> on an R-worker pool. <code>mizu::mizu_map()</code> mirrors this in R:</p>
-<div class="sourceCode" id="cb8"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> numpy <span class="im">as</span> np</span>
-<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>rng <span class="op">=</span> np.random.default_rng(<span class="dv">0</span>)</span>
-<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a>x <span class="op">=</span> np.arange(<span class="fl">50.0</span>)</span>
-<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>y <span class="op">=</span> <span class="dv">1</span> <span class="op">+</span> <span class="dv">2</span> <span class="op">*</span> x <span class="op">+</span> rng.normal(scale<span class="op">=</span><span class="dv">5</span>, size<span class="op">=</span><span class="dv">50</span>)</span>
-<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>folds <span class="op">=</span> [</span>
-<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a>    {<span class="st">"x"</span>: xf, <span class="st">"y"</span>: yf}</span>
-<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> xf, yf <span class="kw">in</span> <span class="bu">zip</span>(x.reshape(<span class="dv">5</span>, <span class="dv">10</span>), y.reshape(<span class="dv">5</span>, <span class="dv">10</span>))</span>
-<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a>]</span>
-<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a>pool <span class="op">=</span> pymizu.Pool.create(<span class="dv">4</span>, launcher<span class="op">=</span>pymizu.r_launcher())</span>
-<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a>pool.<span class="bu">map</span>(pymizu.call(<span class="st">"stats::median"</span>), <span class="bu">list</span>(y.reshape(<span class="dv">5</span>, <span class="dv">10</span>))).collect()</span>
-<span id="cb8-13"><a href="#cb8-13" aria-hidden="true" tabindex="-1"></a>pool.<span class="bu">map</span>(pymizu.call(source<span class="op">=</span><span class="st">"summary(lm(y ~ x, as.data.frame(x)))$r.squared"</span>),</span>
-<span id="cb8-14"><a href="#cb8-14" aria-hidden="true" tabindex="-1"></a>         folds, template<span class="op">=</span>np.empty(<span class="dv">1</span>)).collect()</span>
-<span id="cb8-15"><a href="#cb8-15" aria-hidden="true" tabindex="-1"></a>pool.stop()</span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre class="sourceCode python"><code class="sourceCode python"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> numpy <span class="im">as</span> np</span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>rng <span class="op">=</span> np.random.default_rng(<span class="dv">0</span>)</span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>x <span class="op">=</span> np.arange(<span class="fl">50.0</span>)</span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>y <span class="op">=</span> <span class="dv">1</span> <span class="op">+</span> <span class="dv">2</span> <span class="op">*</span> x <span class="op">+</span> rng.normal(scale<span class="op">=</span><span class="dv">5</span>, size<span class="op">=</span><span class="dv">50</span>)</span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a>folds <span class="op">=</span> [</span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a>    {<span class="st">"x"</span>: xf, <span class="st">"y"</span>: yf}</span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> xf, yf <span class="kw">in</span> <span class="bu">zip</span>(x.reshape(<span class="dv">5</span>, <span class="dv">10</span>), y.reshape(<span class="dv">5</span>, <span class="dv">10</span>))</span>
+<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>]</span>
+<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a>pool <span class="op">=</span> pymizu.Pool.create(<span class="dv">4</span>, launcher<span class="op">=</span>pymizu.r_launcher())</span>
+<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a>pool.<span class="bu">map</span>(pymizu.call(<span class="st">"stats::median"</span>), <span class="bu">list</span>(y.reshape(<span class="dv">5</span>, <span class="dv">10</span>))).collect()</span>
+<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>pool.<span class="bu">map</span>(pymizu.call(source<span class="op">=</span><span class="st">"summary(lm(y ~ x, as.data.frame(x)))$r.squared"</span>),</span>
+<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>         folds, template<span class="op">=</span>np.empty(<span class="dv">1</span>)).collect()</span>
+<span id="cb9-15"><a href="#cb9-15" aria-hidden="true" tabindex="-1"></a>pool.stop()</span></code></pre></div>
 <p>Each element becomes the spec’s first positional argument (or binds as <code>x</code> for a <code>source=</code> spec). Put constant arguments in the spec itself; the map’s own <code>args=</code> and <code>kwargs=</code> stay empty. <code>template=</code> and <code>collect=</code> work unchanged, and a per-element error crosses with its <a href="../reference/pymizu.Factor.index.html" class="gdls-link gdls-code">index</a>. Seeds must be integers in R’s 32-bit range. Each worker language derives its own random streams from the seed, so results are reproducible per worker language but not identical across languages.</p>
 </section>
 <section id="the-dtype-matrix" class="level1">

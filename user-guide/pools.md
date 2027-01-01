@@ -24,6 +24,19 @@ A task callable travels by pickle, so under the standard pickle it must be an im
 
 A `torch.Tensor` argument, and a numpy array with more than one dimension or a dtype such as float32, crosses without pickling, as on a [channel](channels.md#tensors). When any of them is larger than 32 KB, all the tensors of one `submit()` call are written into a single shared-memory region and the worker's callable reads them in place. An argument outside the forms on the channel page, such as an arbitrary object, still sends the whole task as a pickle. That region stays allocated while a worker keeps any one of its tensors, so a task that stores a small tensor from a large batch keeps the whole batch in memory; store a `.clone()` instead. A task that returns a tensor it received sends it back without copying. A task that returns a list, tuple, or dict of tensors does not pickle either, under the [channel's rules](channels.md#tensors). A large one-dimensional float64 or integer array, or a [`Frame`](../reference/Frame.md#pymizu.Frame), joins that region too. Such an array is writable there; as the only large argument of a task it arrives read-only. A worker imports torch when its first tensor arrives; importing it in the worker beforehand moves that cost out of the first task.
 
+Both the argument and the result take the tensor path in this example:
+
+``` python
+import pymizu
+import torch
+
+with pymizu.Pool.create(2) as pool:
+    x = torch.ones(200, 100)
+    y = pool.submit(torch.softmax, x, dim=1).collect(timeout=30)
+
+print(y.shape)  # torch.Size([200, 100])
+```
+
 ## Frames as task arguments
 
 A [`Frame`](../reference/Frame.md#pymizu.Frame) argument follows the same rule: past the size floor it crosses as one shared-memory region, and the worker's callable reads it in place, as on a channel. Below the floor it pickles (the worker gets a copy), as it does with a complex column, which has no Arrow type. Several such frames, or a frame beside a large array or tensor, are written into one region together, and a small frame beside any of them joins it. A frame that was itself received in shared memory, from a channel or as a task result, crosses by its existing region instead and is not written again. A frame that arrived in a region with other arguments is the exception: it has no region of its own, so sending it on writes it again.

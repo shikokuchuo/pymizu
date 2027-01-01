@@ -104,7 +104,18 @@ echo(sv).dimnames                  # (('r1', 'r2'), ('c1', 'c2', 'c3'))
 
 Slices, copies, pickle round trips, and other rebuilds drop [StringVector](../reference/StringVector.md#pymizu.StringVector) labels so they cannot describe changed data.
 
-A `torch.Tensor` crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts. So does any other array that exports DLPack and has neither the buffer protocol nor an Arrow export. Its strides follow the rule in [Tensors](channels.md#tensors): a slice that skips elements arrives contiguous, and any other layout is kept. R receives a `mizu_tensor`, which `mizu_as_torch()` converts to an R torch tensor without copying. The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send. R torch has no `uint16`, `uint32`, or `uint64` type: R can send such a tensor on but not convert it. A numpy array is not a tensor here: it crosses as an R vector or array, as shown above. A tensor that R sends back arrives as a `torch.Tensor` when the R side held a torch tensor, and otherwise as a `torch.Tensor` if torch is already imported, else a numpy array. R sends the values of a torch tensor without its autograd graph, so it arrives with `requires_grad` false. It arrives C-contiguous, unless it is a tensor R received and sent on unchanged, which keeps its layout. Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in [Tensors](channels.md#tensors).
+A `torch.Tensor` crosses to an R peer that reads tensors, with its dtype, shape, and values, at the top level and inside lists and dicts. The R peer behind `echo()` does not import torch: it receives a backend-neutral `mizu_tensor` and sends it on unchanged, so the return trip carries only a reference to the same region:
+
+``` python
+import torch
+
+x = torch.arange(40_000, dtype=torch.float32).reshape(200, 200)
+back = echo(x)
+type(back) is torch.Tensor   # True
+torch.equal(back, x)         # True
+```
+
+To compute on the tensor in R, `mizu_as_torch()` exposes the received `mizu_tensor` as an R torch tensor without copying. Any other array that exports DLPack and has neither the buffer protocol nor an Arrow export takes the same path. Its strides follow the rule in [Tensors](channels.md#tensors): a slice that skips elements arrives contiguous, and any other layout is kept. The dtypes that cross are listed there too; a tensor of any other dtype, one that requires grad, or one on another device raises an error at send. R torch has no `uint16`, `uint32`, or `uint64` type: R can send such a tensor on but not convert it. A numpy array is not a tensor here: it crosses as an R vector or array, as shown above. A tensor that R sends back arrives as a `torch.Tensor` when the R side held a torch tensor, and otherwise as a `torch.Tensor` if torch is already imported, else a numpy array. R sends the values of a torch tensor without its autograd graph, so it arrives with `requires_grad` false. It arrives C-contiguous, unless it is a tensor R received and sent on unchanged, which keeps its layout. Past 32 KB the receive is a writable view over shared memory, under the single-writer rule in [Tensors](channels.md#tensors).
 
 ## What doesn't cross
 
