@@ -21,11 +21,12 @@ Channels and work-stealing task pools run over POSIX shared memory (Linux, macOS
 pymizu is built on [libmizu](https://github.com/shikokuchuo/libmizu), a C library for lock-free shared-memory IPC.
 [mizu](https://github.com/shikokuchuo/mizu) binds the same core for R, so Python and R can talk to each other.
 
-- Zero-copy numpy arrays and Arrow interchange (pyarrow, polars, pandas, duckdb)
-- Drop-in `concurrent.futures.Executor` — real `Future`s, `wait`, `as_completed`, `asyncio.wrap_future`
-- Event-driven asyncio — `await` tasks and maps, `async for` and `recv_async()` on channels — wake-ups as data arrives, no polling threads
-- Reproducible parallel random numbers (`seed=`) — identical results for any worker count or steal order
-- Nested parallel maps — a task can map over its own pool, deadlock-free
+- Zero-copy numpy arrays and Arrow data (pyarrow, polars, pandas, duckdb)
+- Native CPU torch tensors without pickle
+- Drop-in `concurrent.futures.Executor` with real `Future`s
+- Event-driven asyncio with awaitable tasks, maps, and channel receives
+- Reproducible parallel random numbers with `seed=`
+- Nested, deadlock-free parallel maps
 
 > **Lifecycle: experimental.** The API is not yet stable and we may make changes in response to feedback.
 
@@ -121,6 +122,13 @@ with pymizu.Pool.create(4) as pool:
     m = pool.map(abs, range(-5, 5))
     print(m.collect())
 ```
+
+## Torch tensors
+
+Send CPU torch tensors through channels and task pools without pickle, including between Python and R.
+Large tensors arrive as writable `torch.Tensor`s over shared memory, without a receive-side copy.
+
+Learn more in [Channels](https://shikokuchuo.net/pymizu/user-guide/channels.html#tensors).
 
 ## R interop
 
