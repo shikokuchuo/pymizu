@@ -641,6 +641,51 @@ def test_done_callbacks_run_on_listener_thread(pool):
     assert seen and seen[0] is not main
 
 
+def test_empty_drain_disarm_serializes_submit(pool, monkeypatch, tmp_path):
+    ex = pymizu.PoolExecutor(pool)
+    first_marker = tmp_path / "first"
+    second_marker = tmp_path / "second"
+    first = ex.submit(wait_for_file, str(first_marker))
+    entered = threading.Event()
+    release = threading.Event()
+    submitted = threading.Event()
+    orig_disarm = ex._disarm
+    orig_exec_submit = ex._exec_submit
+
+    def blocking_disarm():
+        entered.set()
+        assert release.wait(5)
+        orig_disarm()
+
+    def recording_exec_submit(fn, args, kwargs):
+        result = orig_exec_submit(fn, args, kwargs)
+        submitted.set()
+        return result
+
+    monkeypatch.setattr(ex, "_disarm", blocking_disarm)
+    monkeypatch.setattr(ex, "_exec_submit", recording_exec_submit)
+    try:
+        first_marker.touch()
+        assert first.result(timeout=5) == str(first_marker)
+        assert entered.wait(5)
+        with concurrent.futures.ThreadPoolExecutor(1) as tp:
+            pending = tp.submit(ex.submit, wait_for_file, str(second_marker))
+            if ex._cond.acquire(blocking=False):
+                ex._cond.release()
+                assert submitted.wait(5)
+            release.set()
+            second = pending.result(timeout=5)
+        second_marker.touch()
+        wait_until(lambda: second._task.state in ("ok", "collected"))
+        assert second.result(timeout=5) == str(second_marker)
+    finally:
+        first_marker.touch()
+        second_marker.touch()
+        release.set()
+        ex._drain()
+        ex.shutdown()
+
+
 def test_drain_reentry_skips(pool, monkeypatch):
     # a drain already running holds the lock: a concurrent call returns
     # at once, covered by the running drain's re-check pass
