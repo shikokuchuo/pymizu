@@ -158,6 +158,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   completed chunk regions on Python workers.
 - `cancel()` on a collected map handle no longer disrupts a later run
   of the same prepared map.
+- A `PoolExecutor` no longer leaves task futures unresolved when a submission
+  races its transition to idle.
 - Closing a chunked `PoolExecutor.map()` result iterator now reliably cancels
   its pending chunks.
 - An allocation failure during `PoolExecutor` submission no longer leaves

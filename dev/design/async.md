@@ -38,6 +38,7 @@ Public verbs: `Channel.recv_async()` and `async for` (terminal sentinels); `awai
 - `_TaskFuture.cancel()` immediately detaches from the outstanding set; a cancelled queued task frees CANCEL->FREE without publishing or waking.
 - `submit()` uses `_exec_submit` to fuse submit, slot announce, and terminal re-check in C; the facade path retains `call` specs and callable gate. Terminal-at-submit resolves inline.
 - One `_tasks_collect_terminal` scans the outstanding snapshot, collects each terminal task at 0, and captures per-row exceptions; Python pops the dict and calls `_resolve` per result.
+- The empty-outstanding check and disarm hold `_cond` throughout, serializing with `submit()`: a submission either enters the snapshot or rearms after the disarm, so an idle transition cannot strand its future.
 
 ## Owner death
 

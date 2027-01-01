@@ -467,9 +467,9 @@ class PoolExecutor(_Executor):
                     return
                 with self._cond:
                     items = list(self._outstanding.items())
-                if not items:
-                    self._disarm()
-                    return
+                    if not items:
+                        self._disarm()
+                        return
                 try:
                     results = self._collect_terminal([t for _, t in items])
                 except Exception as e:
