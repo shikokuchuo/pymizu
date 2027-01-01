@@ -2,7 +2,7 @@
   "skills": [
     {
       "name": "pymizu",
-      "description": "Write correct Python code for async and parallel computing with pymizu: task pools, parallel map, channels and asyncio over shared memory on one machine. Use when the user wants to run Python code in parallel or in the background, speed up a loop, escape the GIL with processes, use asyncio or concurrent.futures, share data with Python or R processes, or convert from multiprocessing, joblib, Ray or Dask. Single machines only: pymizu has no remote workers.",
+      "description": "Write correct Python code for async and parallel computing with pymizu: task pools, parallel map, channels and asyncio over shared memory on one machine. Use when running Python code in parallel or in the background, speeding up a loop, escaping the GIL with processes, using asyncio or concurrent.futures, sharing numpy arrays, torch tensors or data frames with Python or R processes, calling R from Python, or converting from multiprocessing, joblib, Ray or Dask. One machine only: pymizu has no remote workers.",
       "files": [
         "SKILL.md"
       ]

@@ -16,14 +16,14 @@ Charlie Gao. Author.
 @Manual{,
   title = {pymizu: Thread-speed async and parallel Python over shared memory},
   author = {Charlie Gao},
-  year = {2026},
+  year = {2027},
   url = {https://shikokuchuo.net/pymizu/},
 }
 ```
 
 ### APA
 
-Gao, C. (2026). *pymizu: Thread-speed async and parallel Python over shared memory* (Version ) \[Computer software\]. https://shikokuchuo.net/pymizu/
+Gao, C. (2027). *pymizu: Thread-speed async and parallel Python over shared memory* (Version ) \[Computer software\]. https://shikokuchuo.net/pymizu/
 
 ### RIS
 
@@ -31,7 +31,7 @@ Gao, C. (2026). *pymizu: Thread-speed async and parallel Python over shared memo
 TY  - COMP
 TI  - pymizu: Thread-speed async and parallel Python over shared memory
 AU  - Gao, Charlie
-PY  - 2026
+PY  - 2027
 UR  - https://shikokuchuo.net/pymizu/
 ER  - 
 ```
