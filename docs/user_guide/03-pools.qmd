@@ -39,6 +39,19 @@ A task that returns a list, tuple, or dict of tensors does not pickle either, un
 A large one-dimensional float64 or integer array, or a [`Frame`](`pymizu.Frame`), joins that region too. Such an array is writable there; as the only large argument of a task it arrives read-only.
 A worker imports torch when its first tensor arrives; importing it in the worker beforehand moves that cost out of the first task.
 
+Both the argument and the result take the tensor path in this example:
+
+```python
+import pymizu
+import torch
+
+with pymizu.Pool.create(2) as pool:
+    x = torch.ones(200, 100)
+    y = pool.submit(torch.softmax, x, dim=1).collect(timeout=30)
+
+print(y.shape)  # torch.Size([200, 100])
+```
+
 ## Frames as task arguments
 
 A [`Frame`](`pymizu.Frame`) argument follows the same rule: past the size floor it crosses as one shared-memory region, and the worker's callable reads it in place, as on a channel.
